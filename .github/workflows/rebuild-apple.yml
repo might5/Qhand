@@ -42,7 +42,7 @@ concurrency:
 
 env:
   QHAND_SERVER: ${{ vars.QHAND_SERVER || 'speedqhand.igeet.cn:4433' }}
-  QHAND_SERVER_FP: ${{ vars.QHAND_SERVER_FP || '5c1e5ad85089bfa938b8b7f5008076c42ad6dfe3aee5e623300ef93d0efa8fbe' }}
+  QHAND_SERVER_FP: ${{ vars.QHAND_SERVER_FP || '18cd38147cd7ede8bb33e4fc78eea8ba3f970833bce3662cb339fe9bb12e7ea5' }}
   CARGO_TERM_COLOR: always
   XCODE_VERSION: "27.2"
   TAG: ${{ github.event.inputs.tag }}

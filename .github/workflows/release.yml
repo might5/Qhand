@@ -61,7 +61,7 @@ env:
   QHAND_UPDATE_REPO: ${{ github.repository }}
   # 仓库没配 Variables 时回退到线上中继（本 fork 专用；上游要求 Variables 必须配置）
   QHAND_SERVER: ${{ vars.QHAND_SERVER || 'speedqhand.igeet.cn:4433' }}
-  QHAND_SERVER_FP: ${{ vars.QHAND_SERVER_FP || '5c1e5ad85089bfa938b8b7f5008076c42ad6dfe3aee5e623300ef93d0efa8fbe' }}
+  QHAND_SERVER_FP: ${{ vars.QHAND_SERVER_FP || '18cd38147cd7ede8bb33e4fc78eea8ba3f970833bce3662cb339fe9bb12e7ea5' }}
   CARGO_TERM_COLOR: always
   # macOS / iOS 用的 Xcode（xcode-27 机器上装着的版本之一），和开发时用的一致
   XCODE_VERSION: "27.2"
