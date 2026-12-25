@@ -3720,7 +3720,7 @@ checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
 name = "qhand"
-version = "0.4.12-rc.3"
+version = "1.0.0-rc.3"
 dependencies = [
  "anyhow",
  "arboard",

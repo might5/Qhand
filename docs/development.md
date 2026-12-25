@@ -179,6 +179,6 @@ Anything the user may see that crosses the network or comes from the Rust side i
 
 The source is `assets/icon.png` (exported from the design, a 1024 rounded master; `assets/icon.svg` wraps the same artwork for the README and the console favicon). After changing it, run `npx tauri icon ../assets/icon.png -o src-tauri/icons` in `client/`. These are not produced by `tauri icon` and are copied in from the design separately:
 
-- `src-tauri/icons/tray.png`, `tray-mac.png`: the Windows tray uses the transparent-background colour artwork; the macOS menu bar uses a black + alpha template image (the system inverts it to match the bar)
+- `src-tauri/icons/tray.png`, `tray-mac.png`: the Windows tray uses the transparent-background colour artwork; the macOS menu bar uses the same artwork on a transparent background at 18 pt @4x (72×72, artwork filling 84%, all four corners alpha=0), displayed at 18 pt high. Do not go back to a black + alpha template image: at 18 pt the ring is a hairline and reads as a half circle in the menu bar
 - `ios/Qhand/Assets.xcassets/AppIcon.appiconset/AppIcon-Dark.png`: the iOS dark appearance icon
 - `android/app/src/main/res/mipmap-*/ic_launcher_foreground.png`: adaptive-icon foreground, transparent artwork centred inside the 66/108 safe area

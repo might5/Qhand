@@ -3,6 +3,21 @@
 格式：每个版本一节，标题写成 `## vX.Y.Z` 或 `## vX.Y.Z-rc.N`。
 发布时 `.github/workflows/release.yml` 会把与 tag 同名的那一节插到 Release 说明的最前面，所以标题必须和 tag 完全一致。
 
+## v1.0.0-rc.3 — 2026-12-25
+
+收尾品牌配色：全端换成新图标的那套金色，Mac 菜单栏图标不再只剩半圆。
+
+### 修复
+
+- **macOS 菜单栏图标只剩半圆**：rc.2 用的模板图（纯黑 + alpha）在菜单栏 18pt 的实际显示尺寸下，黄色圆环只剩一圈细线，看着像个残缺的半月，认不出是什么。现在 Mac 菜单栏改用与 Windows 托盘同一份图案——浅米色圆角底板 + 黄色圆环、四角透明，做成 18pt @4x（72×72，图案占 84%、四角 alpha=0），菜单栏按 18pt 高显示，和 Windows 托盘是同一个样子；不再是模板图，也就不跟菜单栏明暗反色。未连接时整体压到 45% 透明度，状态照样看得出。
+- **Android TV 横幅**：`drawable-xhdpi` / `drawable-xxhdpi` 的 `tv_banner.png` 重出（320×180、640×360），四角 `#1C1C1C` 无白边，图标与文字中心差 1px。
+
+### 变更
+
+- **全端配色换成新品牌金**：旧蓝紫（`#7B5CFF` / `#4C7DFF` / `#12D3EE`）全部换成金（`#D99A2B` / `#F2C63A` / `#FBE89F`），accent `#E5B845`、warn `#F0923C`、good `#4FB98A`、bad `#F26574`，唯一底色 `#1C1C1C`；改动覆盖 macOS（`Theme.swift`）、Android（`Theme.kt`、`colors.xml`）、桌面控制台（`styles.css`、`glass.rs`）、Web 控制台与登录页（`login.rs`）。`--ok` 调到 `#9f5a0d` 以过 WCAG 2.2 AA。
+- **桌面标题栏与设置「关于」、Web 登录页显示旧图**：这两处此前内联手绘的蓝紫渐变 SVG，现在都改成读新图标（`client/public/logo.png`，256×256）。
+- 版本号进到 `1.0.0-rc.3`，Android `versionCode` 1000003，可直接覆盖安装 rc.2。
+
 ## v1.0.0-rc.2 — 2026-12-25
 
 把 rc.1 漏掉的图标补全，让四个平台的图标真正出自同一张源图。

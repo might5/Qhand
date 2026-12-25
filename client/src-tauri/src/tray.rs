@@ -15,8 +15,9 @@ use qhand_link::{Problem, ServerState};
 
 const TRAY_ID: &str = "qhand";
 static ICON_PNG: &[u8] = include_bytes!("../icons/tray.png");
-/// macOS 的菜单栏用模板图（纯黑 + alpha）：系统按菜单栏明暗自动反色，和旁边的图标才是一个色系；
-/// 彩色方块图标只留给 Windows / Linux 的托盘。
+/// macOS 的菜单栏图标和 Windows 的托盘用同一份图案（浅米色圆角底板 + 黄色圆环，四角透明），
+/// 不用模板图：模板图只剩纯黑 + alpha，环在 18pt 下细得像个半圆，菜单栏里认不出来。
+/// 这里只是把同一张图做到 18pt @4x（72×72），菜单栏按 18pt 高显示，缩小后和 Windows 托盘一个样。
 #[cfg(target_os = "macos")]
 static ICON_MAC_PNG: &[u8] = include_bytes!("../icons/tray-mac.png");
 
@@ -47,7 +48,7 @@ fn icon_offline() -> Image<'static> {
     .clone()
 }
 
-/// macOS 菜单栏图标：模板图本身只有 alpha，未连接时把 alpha 压下去（半透明）来区分状态。
+/// macOS 菜单栏图标：和 Windows 托盘同一张彩色透明底图，未连接时整体压到 45% 透明度来区分状态。
 #[cfg(target_os = "macos")]
 fn icon_mac(dim: bool) -> Image<'static> {
     static ONLINE: OnceLock<Image<'static>> = OnceLock::new();
@@ -124,9 +125,6 @@ pub fn create(app: &AppHandle) -> tauri::Result<TrayIcon> {
     #[cfg(target_os = "linux")]
     let builder = builder.temp_dir_path(crate::ephemeral::process_dir().join("tray"));
     let builder = builder.icon(icon_for(false));
-    // 模板图：系统自动按菜单栏的明暗反色，不用为浅色/深色各准备一套
-    #[cfg(target_os = "macos")]
-    let builder = builder.icon_as_template(true);
     builder
         .tooltip("Qhand")
         .menu(&build_menu(app, &st)?)
@@ -453,10 +451,10 @@ pub fn refresh(app: &AppHandle, st: &AppStatus) {
     } else {
         st.controller == ServerState::Connected
     };
-    // macOS 必须用 set_icon_with_as_template：单独 set_icon 会把 NSImage 的模板标记重置成
-    // false（tray-icon 内部固定传 false），刷新一次之后图标就不再跟随菜单栏明暗反色，
-    // 深色壁纸下黑图标直接看不见。这一步把图标和模板标记一起设置，顺便避免闪一下。
-    let _ = tray.set_icon_with_as_template(Some(icon_for(online)), cfg!(target_os = "macos"));
+    // 图标不再是模板图（彩色透明底，和 Windows 托盘同一张），这里仍用 set_icon_with_as_template
+    // 显式把模板标记置成 false：单独 set_icon 走的是同一个 false，留着这一句是为了刷新时图标和
+    // 标记一起设置，避免闪一下。
+    let _ = tray.set_icon_with_as_template(Some(icon_for(online)), false);
     let code_line = |code: u32| {
         let code = qhand_proto::format_code(code);
         tr!("控制码 {code}", "Control code {code}")
