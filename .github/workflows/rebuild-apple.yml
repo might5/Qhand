@@ -41,7 +41,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  QHAND_SERVER: ${{ vars.QHAND_SERVER || '39.105.40.56:4433' }}
+  QHAND_SERVER: ${{ vars.QHAND_SERVER || 'speedqhand.igeet.cn:4433' }}
   QHAND_SERVER_FP: ${{ vars.QHAND_SERVER_FP || '5c1e5ad85089bfa938b8b7f5008076c42ad6dfe3aee5e623300ef93d0efa8fbe' }}
   CARGO_TERM_COLOR: always
   XCODE_VERSION: "27.2"

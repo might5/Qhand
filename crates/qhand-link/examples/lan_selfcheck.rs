@@ -51,7 +51,7 @@ fn main() {
         let host_online = Arc::new(|code: u32| println!("[hostOnline] {code}"));
         let svc = Arc::new(ControllerService::start(
             Arc::new(LinkConfig {
-                server: "qhand.igeet.cn:4433".into(),
+                server: "speedqhand.igeet.cn:4433".into(),
                 trust: Trust::FirstUse(Arc::new(qhand_link::net::MemoryTrust::default())),
                 name: "selfcheck".into(),
                 os: "macOS".into(),

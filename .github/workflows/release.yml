@@ -10,7 +10,12 @@
 #   Variables（可选）：QHAND_SERVER     中转服务器地址，如 relay.example.com:4433
 #                      QHAND_SERVER_FP  服务器证书的 SHA-256 指纹（64 位十六进制）
 #                      不配置时回退到下面 RELAY_FALLBACK_* 的默认值（本 fork 的线上中继，与已发布客户端里编译进去的一致）
-#   Secrets（Android 发布签名；必须配置，否则本次发版直接失败——缺密钥库时出的包每次签名都不同，
+#   Secrets（发布签名；以下两组都必须配置，缺任一组本次发版直接失败）：
+#            macOS：APPLE_CERTIFICATE / APPLE_CERTIFICATE_PASSWORD（固定自签 Code Signing 证书）、
+#                   APPLE_SIGNING_IDENTITY。TCC（屏幕录制/辅助功能）授权绑定的是证书身份，
+#                   ad-hoc 签名绑定二进制哈希，每次构建都变，用户每更新一次都要重新授权，
+#                   所以缺证书时不再降级出包，直接失败。
+#            Android（缺密钥库时出的包每次签名都不同，
 #            手机只能卸载重装，用户数据每次清零）：
 #                      QHAND_KEYSTORE            keystore 文件（p12）的 base64（base64 -i qhand-release.p12 | tr -d '\n'）
 #                      QHAND_KEYSTORE_PASSWORD   keystore 密码
@@ -55,7 +60,7 @@ env:
   # 自动更新：客户端编译进这个仓库，从它的 Releases 检查新版本（-rc 版本也是一次发布）
   QHAND_UPDATE_REPO: ${{ github.repository }}
   # 仓库没配 Variables 时回退到线上中继（本 fork 专用；上游要求 Variables 必须配置）
-  QHAND_SERVER: ${{ vars.QHAND_SERVER || '39.105.40.56:4433' }}
+  QHAND_SERVER: ${{ vars.QHAND_SERVER || 'speedqhand.igeet.cn:4433' }}
   QHAND_SERVER_FP: ${{ vars.QHAND_SERVER_FP || '5c1e5ad85089bfa938b8b7f5008076c42ad6dfe3aee5e623300ef93d0efa8fbe' }}
   CARGO_TERM_COLOR: always
   # macOS / iOS 用的 Xcode（xcode-27 机器上装着的版本之一），和开发时用的一致
