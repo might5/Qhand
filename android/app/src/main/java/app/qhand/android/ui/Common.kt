@@ -76,11 +76,18 @@ import app.qhand.android.ui.theme.Mono
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-/** 应用标志：与启动器图标同一张图（浅米色圆角方块 + 黄色圆环） */
+/**
+ * 应用标志：与启动器图标同一张图（浅米色圆角方块 + 黄色圆环）
+ *
+ * 用 `drawable-nodpi/ic_logo.png` 这张位图，**不要**改成 `R.mipmap.ic_launcher`：从 Android 8.0 起
+ * `mipmap-anydpi-v26/ic_launcher.xml` 是自适应图标（adaptive-icon），Compose 的 painterResource
+ * 解码不了它，会抛「Only VectorDrawables and rasterized asset types are supported」把应用直接崩掉
+ * （Android 14 的电视上实测启动即闪退）。
+ */
 @Composable
 fun Logo(size: Dp = 36.dp) {
     Image(
-        painterResource(R.mipmap.ic_launcher),
+        painterResource(R.drawable.ic_logo),
         null,
         Modifier
             .size(size)
