@@ -146,6 +146,9 @@ pub enum Cmd {
     LanRefresh,
     /// 换局域网发现的档位（`off` / `receive-only` / `full`）
     LanMode { mode: String },
+    /// 界面看不看得见「附近」：`false` 把发现层停下（别在看不见的时候一直收广播），
+    /// `true` 恢复配置里的档位。和 [`Cmd::LanMode`] 的区别是不用知道档位是多少
+    LanWatch { on: bool },
     /// 局域网上直接连 `addr`（"附近"里的一台）：`addr` 是 [`crate::lan::Device::addr`] 或手输的 `IP:端口`。
     /// 和 `connect` 一样回复 `SessionInfo`，只是没有服务器、没有控制码
     ConnectLan {
@@ -239,6 +242,10 @@ impl Ctl {
             Cmd::LanPeers => return ok(self.lan.peers()),
             Cmd::LanRefresh => {
                 self.lan.refresh();
+                return ok(());
+            }
+            Cmd::LanWatch { on } => {
+                self.lan.set_watching(on);
                 return ok(());
             }
             Cmd::LanMode { mode } => {

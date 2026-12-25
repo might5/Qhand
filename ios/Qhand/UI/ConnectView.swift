@@ -25,9 +25,12 @@ struct ConnectView: View {
             // iOS 26 起搜索钮默认会并回主胶囊：这里显式要求「选中搜索档就激活搜索框」，
             // 尽量让它保持独立按钮的形态（系统行为，形态不由 App 决定，只能如实说明）
             .modifier(SearchTabActivation())
-        // 切到「附近」时让对方马上报一次：刚进首页时看到的是上一轮缓存的列表
+        // 切到「附近」时让对方马上报一次：刚进首页时看到的是上一轮缓存的列表。
+        // 发现层也跟着这一档开关：停在远程页时不用一直收广播（见 `ControllerClient.setLanWatching`）
         .onChange(of: tab) { _, now in
-            if now == .near { app.controller.refreshPeers() }
+            let near = now == .near
+            app.controller.setLanWatching(near)
+            if near { app.controller.refreshPeers() }
         }
         // 重命名以前塞在 alert 里（HIG — Alerts：alert 只做确认/极短输入，复杂输入用表单）：
         // 现在和「添加设备」共用同一张 sheet，改成一颗带标题栏的小表单
@@ -1297,12 +1300,15 @@ struct ServerPill: View {
     /// 选完「加哪一种」之后交给首页：远程控制码 / 局域网地址
     let onAdd: (AddDeviceSheet.Mode) -> Void
 
-    /// 三种连接状态各自的点色 / 文案 / 是否在转
-    private var state: (color: Color, text: String, spinning: Bool) {
+    /// 三种连接状态各自的点色 / 文案。
+    /// **不放转圈**：`ProgressView` 是无限动画，一直让 Core Animation 按刷新率出帧，
+    /// 首页静止也降不下来；而「转」这个动作本身不传达任何信息，点色加文案已经说清了。
+    /// 「连接中」挂太久也由 `ControllerClient.connectingTimeout` 兜底落成离线
+    private var state: (color: Color, text: String) {
         switch app.controller.server {
-        case .connected: return (Home.good, L.t("server_online"), false)
-        case .connecting: return (Home.warn, L.t("server_connecting"), true)
-        case .disconnected: return (Home.bad, L.t("server_offline"), false)
+        case .connected: return (Home.good, L.t("server_online"))
+        case .connecting: return (Home.warn, L.t("server_connecting"))
+        case .disconnected: return (Home.bad, L.t("server_offline"))
         }
     }
 
@@ -1314,14 +1320,10 @@ struct ServerPill: View {
             Button(L.t("add_lan")) { onAdd(.lan) }
         } label: {
             HStack(spacing: 5) {
-                if s.spinning {
-                    ProgressView().controlSize(.mini)
-                } else {
-                    Circle().fill(s.color)
-                        .frame(width: 8, height: 8)
-                        // HIG — Accessibility：状态已由文案表达，状态点是纯视觉冗余，读屏不重复念
-                        .accessibilityHidden(true)
-                }
+                Circle().fill(s.color)
+                    .frame(width: 8, height: 8)
+                    // HIG — Accessibility：状态已由文案表达，状态点是纯视觉冗余，读屏不重复念
+                    .accessibilityHidden(true)
                 Text(s.text)
                     .lineLimit(1)
                 Image(systemName: "plus")

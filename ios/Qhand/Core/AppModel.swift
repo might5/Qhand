@@ -76,7 +76,8 @@ final class AppModel {
         prompt = Prompt(title: title, message: message, primary: primary, secondary: secondary, run: action)
     }
 
-    @ObservationIgnored private var phaseWatch: Timer?
+    /// 兜底轮询 `hostLive` 的那颗一次性 Timer（见 `scheduleLiveWatch`）
+    @ObservationIgnored private var liveWatch: Timer?
 
     /// 连接看门狗：从开始连，到第一帧画面真正上屏，最多等这么久（秒）。
     /// 三端同一口径（Android 见 `SessionActivity` 的 `SESSION_TIMEOUT_MS`，桌面端见 `session.ts` 的
@@ -98,11 +99,30 @@ final class AppModel {
         hostLive = HostLive.load()
         IPC.observe(IPC.hostLive) { [weak self] in self?.hostLive = HostLive.load() }
         // 扩展被系统停掉时来不及说：隔一会儿看一下状态是不是太旧了
-        Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+        scheduleLiveWatch()
+    }
+
+    /// 排下一次兜底轮询。
+    ///
+    /// 主刷新路径是上面那条 Darwin 通知，这里只补"扩展被系统停了、来不及说"的情况。
+    /// 间隔跟着状态走：`isLive` 的判据本身就是 `updated` 在 6 秒内（见 `HostLive`），
+    /// 所以活着的时候用 2 秒（刚被停掉要尽快反映到界面），其余 6 秒——
+    /// 静止时没必要每 2 秒唤醒一次主线程去读一个不会变的值。
+    ///
+    /// 用一次性 `Timer` 在自己回调里重排，是因为 `repeats: true` 的间隔定死，改不了。
+    private func scheduleLiveWatch() {
+        let interval: TimeInterval = (hostLive?.isLive == true) ? 2 : 6
+        let timer = Timer(timeInterval: interval, repeats: false) { [weak self] _ in
             guard let self else { return }
             let live = HostLive.load()
             if live != self.hostLive { self.hostLive = live }
+            self.scheduleLiveWatch()
         }
+        // 允许系统把它往后挪一点，好和别的唤醒合并
+        timer.tolerance = interval / 4
+        // `.common`：拖表、滚列表时照常到点
+        RunLoop.main.add(timer, forMode: .common)
+        liveWatch = timer
     }
 
     static func deviceName(_ s: AppSettings) -> String {

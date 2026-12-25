@@ -97,6 +97,9 @@ enum Commands {
     static func lanRefresh() -> JSON { ["cmd": "lanRefresh"] }
     /// 换局域网发现的档位：`off` / `receive-only` / `full`
     static func lanMode(_ mode: String) -> JSON { ["cmd": "lanMode", "mode": mode] }
+    /// 界面看不看得见「附近」：`false` 让发现层停下（收广播也要 socket 和唤醒），
+    /// `true` 恢复配置档位。和 `lanMode` 的区别是不需要知道档位是多少
+    static func lanWatch(_ on: Bool) -> JSON { ["cmd": "lanWatch", "on": on] }
 
     static func input(_ sid: UInt32, _ events: [JSON]) -> JSON { var c = cmd("input", sid); c["events"] = events; return c }
     static func settings(_ sid: UInt32, _ q: Quality) -> JSON { var c = cmd("settings", sid); c["settings"] = q.json; return c }

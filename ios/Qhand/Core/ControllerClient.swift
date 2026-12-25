@@ -23,6 +23,20 @@ final class ControllerClient {
     @ObservationIgnored private var hostOnlineHandlers: [UUID: (String) -> Void] = [:]
     @ObservationIgnored private var serverHandlers: [UUID: (ServerState) -> Void] = [:]
 
+    /// 「连接中」的兜底时限：进这一态后最多挂这么久，到点还没落定就按离线显示。
+    /// 和 `AppModel.connectTimeout` 那个 20 秒不是一回事（那是远程会话连第一帧的看门狗），
+    /// 只是数值取齐，让用户看到的「等 20 秒」是一套耐心
+    private static let connectingTimeout: TimeInterval = 20
+    /// 兜底计时（`nil` = 没在计时）
+    @ObservationIgnored private var connectingDeadline: DispatchWorkItem?
+
+    /// 界面是不是正停在「附近」：只有这时才让发现层去收广播（见 `setLanWatching`）。
+    /// 记下来是因为 ctl 会被停掉重建（回前台、会话收尾），`start` 之后要按这个愿望补发一次
+    @ObservationIgnored private var lanWatching = false
+    /// 局域网这几件事（开关档位、催一次、取列表）排在同一条串行队列上：
+    /// 切到「附近」时要先开发现层再取列表，顺序错了先取回来是空表
+    @ObservationIgnored private let lanQueue = DispatchQueue(label: "qhand.lan", qos: .utility)
+
     init(settings: @escaping () -> AppSettings, learnTrust: @escaping (String, String) -> Void) {
         self.settings = settings
         self.learnTrust = learnTrust
@@ -56,7 +70,7 @@ final class ControllerClient {
     func refreshPeers() {
         let h = handle
         guard h != 0 else { return }
-        DispatchQueue.global(qos: .utility).async {
+        lanQueue.async {
             _ = Native.ctlCall(h, Json.string(Commands.lanRefresh()))
             let r = Json.parse(Native.ctlCall(h, Json.string(Commands.lanPeers())))
             guard let ok = r?.arr("ok") else { return }
@@ -64,6 +78,26 @@ final class ControllerClient {
             DispatchQueue.main.async {
                 if self.peers != list { self.peers = list }
             }
+        }
+    }
+
+    /// 界面是不是正停在「附近」：只有这时才让 Rust 的发现层去收广播，离开就关掉。
+    ///
+    /// 手机上发现层默认「只看不发」（`LanDiscovery::ReceiveOnly`），但一直收广播也是常驻的
+    /// mDNS 浏览 + UDP 广播 socket：停在远程页、设置页的时候完全用不上。关掉之后
+    /// 发现层会把 socket 和周期性广播都停掉（见 `qhand_link::discover` 的 `run`）。
+    ///
+    /// 只改 iOS：Rust 侧 `lanWatch` 是新增命令，Android 不发它，行为照旧
+    func setLanWatching(_ on: Bool) {
+        lock.lock()
+        let changed = lanWatching != on
+        lanWatching = on
+        let h = _handle
+        lock.unlock()
+        // 没在跑（后台待着、设置没填）：只记下愿望，`start` 起完会补发一次
+        guard changed, h != 0 else { return }
+        lanQueue.async {
+            _ = Native.ctlCall(h, Json.string(Commands.lanWatch(on)))
         }
     }
 
@@ -128,8 +162,14 @@ final class ControllerClient {
             let h = try Native.ctlStart(Json.string(cfg))
             _handle = h
             _state = .connecting
+            let watching = lanWatching
             lock.unlock()
             setState(.connecting, error: nil)
+            // 新起的这个 ctl 里发现层是按配置档位建的（手机上默认只看不发）：界面此刻没停在
+            // 「附近」的话，让它马上关掉——App 一启动就常驻收广播是白白耗电
+            lanQueue.async {
+                _ = Native.ctlCall(h, Json.string(Commands.lanWatch(watching)))
+            }
             let t = Thread { [weak self] in self?.pump(h) }
             t.name = "qhand-ctl-events"
             t.start()
@@ -144,12 +184,18 @@ final class ControllerClient {
         lock.lock()
         let h = _handle
         _handle = 0
-        _state = .connecting
+        _state = .disconnected(Problem(kind: "stopped", detail: nil))
         lock.unlock()
         if h != 0 {
             DispatchQueue.global().async { Native.ctlStop(h) }
         }
-        DispatchQueue.main.async { self.server = .connecting }
+        // 主动停掉就是「没有正在进行的连接」，原来这里置 `connecting`：
+        // 于是回前台 / 会话收尾停一次，胶囊就挂上「连接中」的转圈，一直转到下次 start 报状态才停。
+        // 这正是首页静止时那颗转圈常驻的来源之一，改成如实报离线
+        DispatchQueue.main.async {
+            self.server = .disconnected(Problem(kind: "stopped", detail: nil))
+            self.cancelConnectingWindow()
+        }
     }
 
     private func setState(_ s: ServerState, error: String?) {
@@ -161,7 +207,35 @@ final class ControllerClient {
         DispatchQueue.main.async {
             self.server = s
             self.startError = error
+            // 真进了 `connecting` 才起兜底，出了这一态立刻撤掉：
+            // 不然一个残留的计时器会在连上之后把胶囊改成「离线」
+            if case .connecting = s {
+                self.beginConnectingWindow()
+            } else {
+                self.cancelConnectingWindow()
+            }
         }
+    }
+
+    /// 给「连接中」挂上 20 秒兜底。**已经在计时就不重置**——Rust 那边掉线后会自动重连，
+    /// `connecting` 会反复上报，每报一次就顺延的话这个 20 秒永远到不了点
+    private func beginConnectingWindow() {
+        guard connectingDeadline == nil else { return }
+        let w = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.connectingDeadline = nil
+            guard case .connecting = self.server else { return }
+            // 不往 `startError` 里塞：这不是「设置不全」那种要跳设置页的错误，
+            // 只是这次没连上，胶囊显示离线就够
+            self.server = .disconnected(Problem(kind: "timeout", detail: nil))
+        }
+        connectingDeadline = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.connectingTimeout, execute: w)
+    }
+
+    private func cancelConnectingWindow() {
+        connectingDeadline?.cancel()
+        connectingDeadline = nil
     }
 
     private func pump(_ h: Int64) {

@@ -50,6 +50,10 @@ use crate::tasks::OwnedTask;
 /// 多久广播一次自己：够快（别人 3 秒内看见），又不至于吵（一个包几十字节）
 const ANNOUNCE_EVERY: Duration = Duration::from_secs(3);
 
+/// 关掉档位之后多久醒一次：这时不发广播、表也清空了，实际什么都等不到，
+/// 睡久一点让手机别每 3 秒被叫醒一次（改档位、催刷新都会立刻叫醒它）
+const IDLE_EVERY: Duration = Duration::from_secs(3600);
+
 /// 启动发现要的东西
 pub struct Options {
     /// 本机的身份公钥：指纹由它算（不是秘密，见 [`fingerprint`]）
@@ -278,9 +282,8 @@ async fn run(inner: Arc<Inner>, mut mode: watch::Receiver<LanDiscovery>) {
     let mut applied_port: u16 = 0;
     let mut ch = Channels::default();
     let mut buf = vec![0u8; broadcast::BUF];
-    let mut ticker = tokio::time::interval(ANNOUNCE_EVERY);
-    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    ticker.tick().await; // 第一次不等到点
+    // 下一次周期唤醒的时刻（广播 + 清超时）：进循环先跑一次，之后按档位和表里有没有东西定
+    let mut next_tick = tokio::time::Instant::now();
 
     loop {
         // ── 按档位、按能力，决定开什么、关什么 ──
@@ -325,6 +328,8 @@ async fn run(inner: Arc<Inner>, mut mode: watch::Receiver<LanDiscovery>) {
             applied = Some(want);
             applied_caps = caps_now;
             applied_port = port_now;
+            // 刚换了档位：从这一刻起重新按广播周期转（原来是 Off 在长睡，恢复要马上生效）
+            next_tick = tokio::time::Instant::now() + ANNOUNCE_EVERY;
             if !want.browsing() {
                 // 关掉了：表清空，界面也不该再显示局域网设备
                 inner.table.lock().expect("peer table poisoned").clear();
@@ -354,19 +359,23 @@ async fn run(inner: Arc<Inner>, mut mode: watch::Receiver<LanDiscovery>) {
                 }
             }
             // 周期：报自己 + 清理超时的
-            _ = ticker.tick() => {
+            _ = tokio::time::sleep_until(next_tick) => {
                 if let (Some(udp), Some(msg), Some(m)) = (&ch.udp, inner.announce(), applied) {
                     if m.advertising() {
                         udp.send(&msg.encode()).await;
                     }
                 }
-                let removed = filter::expire(
-                    &mut inner.table.lock().expect("peer table poisoned"),
-                    PEER_TIMEOUT,
-                );
-                if removed > 0 {
+                let removed = {
+                    let mut table = inner.table.lock().expect("peer table poisoned");
+                    let removed = filter::expire(&mut table, PEER_TIMEOUT);
+                    (removed, table.is_empty())
+                };
+                if removed.0 > 0 {
                     inner.publish();
                 }
+                // 没什么可等的时候就长睡（见 `IDLE_EVERY`）：表里还有人要超时、或者正要广播才按 3 秒转
+                let busy = applied.is_some_and(|m| m.advertising()) || !removed.1;
+                next_tick = tokio::time::Instant::now() + if busy { ANNOUNCE_EVERY } else { IDLE_EVERY };
             }
             // mDNS 看见的
             found = next_mdns(&ch.browser) => {

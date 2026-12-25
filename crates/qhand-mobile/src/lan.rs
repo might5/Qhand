@@ -52,6 +52,8 @@ pub struct Lan {
     discover: Arc<Discover>,
     /// 档位（改它马上生效，见 `qhand_link::discover::Discover::set_mode` 的对端 watch）
     mode: watch::Sender<LanDiscovery>,
+    /// 配置里给的档位：界面关掉「附近」之后再打开，恢复的是它（见 [`Lan::set_watching`]）
+    base: LanDiscovery,
     /// 把变化推成事件的任务：丢掉 `Lan` 时一起停
     task: tokio::task::JoinHandle<()>,
 }
@@ -108,6 +110,7 @@ impl Lan {
         Self {
             discover,
             mode: tx,
+            base: mode,
             task,
         }
     }
@@ -120,6 +123,17 @@ impl Lan {
     /// 让所有人马上报一次（打开"附近"、点刷新）：不用等下一个广播周期
     pub fn refresh(&self) {
         self.discover.refresh();
+    }
+
+    /// 界面看不看得见「附近」：看不见的时候不用一直收广播。
+    ///
+    /// 收广播要一条 mDNS 浏览和一个 UDP socket，还要每 [`qhand_link::discover`] 的周期醒一次；
+    /// 手机停在远程页、设置页时这些全是白费。关掉（`false`）就是档位退到 [`LanDiscovery::Off`]，
+    /// 发现层会把两条通道都 drop 掉、表清空；再打开（`true`）恢复配置里那个档位。
+    ///
+    /// 只有 iOS 会调（`lanWatch` 命令）：Android 那边不发，行为照旧。
+    pub fn set_watching(&self, on: bool) {
+        self.set_mode(if on { self.base } else { LanDiscovery::Off });
     }
 
     /// 换个档位，马上生效
