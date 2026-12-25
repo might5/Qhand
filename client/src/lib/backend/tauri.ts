@@ -22,7 +22,9 @@ import type {
   SavedDevice,
   ServerConfig,
   ServerSettings,
+  Papers,
   Prefs,
+  SavedPaper,
   Settings,
   SettingsSnapshot,
   UpdateStatus,
@@ -106,6 +108,14 @@ const prefs: Prefs = {
   set: (key, value) => invoke<void>("prefs_set", { key, value }),
 };
 
+/** 首页设备卡的真壁纸：桌面版一台一张 JPEG 存在本用户目录下的 `papers/` 里（见 src-tauri/src/papers.rs），
+ *  控制台关掉再打开，设备卡不用重新连一次也有封面（见 lib/wallpaper.ts） */
+const papers: Papers = {
+  load: () => invoke<SavedPaper[]>("papers_load"),
+  save: (key, image) => invoke<void>("papers_save", { key, data: image }),
+  forget: (key) => invoke<void>("papers_forget", { key }),
+};
+
 /**
  * 「控制与配对」里的那两个码（见 src-tauri/src/lib.rs 的 host_codes）：控制码连上中转服务器才有、
  * 配对码要等被控端启动，都在 Rust 的运行状态里，变了由 Rust 发 host-codes-changed。
@@ -170,6 +180,7 @@ class DesktopConsole extends ConsoleLink implements Backend {
   readonly serverSettings = serverSettings;
   readonly settings = settings;
   readonly prefs = prefs;
+  readonly papers = papers;
   readonly hostCodes = hostCodes;
   readonly hostControllers = hostControllers;
   readonly hostPaired = hostPaired;

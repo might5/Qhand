@@ -15,6 +15,7 @@ import app.qhand.android.controller.RemoteSession
 import app.qhand.android.core.CrashLog
 import app.qhand.android.core.Multicast
 import app.qhand.android.core.Native
+import app.qhand.android.data.DevicePapers
 import app.qhand.android.data.DeviceStore
 import app.qhand.android.data.GameStore
 import app.qhand.android.data.HostCodeStore
@@ -59,6 +60,9 @@ class QhandApp : Application() {
         Multicast.acquire(this)
         settings = SettingsStore(this)
         devices = DeviceStore(this)
+        // 首页设备卡的真壁纸（上次连上时被控端发来的缩略图）：把盘上那份读回来，
+        // 进程被系统回收之后再打开 App，卡片不用重新连一次也有壁纸（见 DevicePapers.init）
+        DevicePapers.init(this)
         hostCodes = HostCodeStore(this)
         pairing = PairingStore(this)
         games = GameStore(this)

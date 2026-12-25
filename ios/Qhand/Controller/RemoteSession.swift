@@ -1195,18 +1195,27 @@ enum VideoFit {
 
 /// 被控端报上来的桌面壁纸缩略图：那台电脑真实的桌面背景，首页的设备卡封面用它。
 ///
-/// 壁纸跟着会话走：连上之后被控端发一次缩略图（`SessionEvent::Wallpaper`），按控制码记在内存里；
-/// 没连过的设备没有这张图，卡片退回该系统的渐变底。不写进本机设备列表——几十 KB 的图丢了没什么，
-/// 下次连上就有。和 Android `DevicePapers`、桌面端 `lib/wallpaper.ts` 同一个做法。
+/// 壁纸跟着会话走：连上之后被控端发一次缩略图（`SessionEvent::Wallpaper`），按控制码记下来；
+/// 没连过的设备没有这张图，卡片退回该系统的渐变底。
+///
+/// 收下来的图**同时写一份到盘上**（`papers/<键>.jpg`，见 [`PapersDisk`]）：
+/// 只在内存里存的话，iOS 划掉后台、系统回收进程之后就没了，下次打开 App 设备卡是空底，
+/// 得重新连一次才有壁纸——设备列表还在，封面却空了，看着就是「壁纸没存住」。
+/// 启动时把盘上那份读回来，之后由下一次连接的新缩略图覆盖（被控端每次连上都会发）。
+/// 和 Android `DevicePapers`、桌面端 `lib/wallpaper.ts` 同一个做法。
 @Observable
 final class DevicePapers {
     static let shared = DevicePapers()
 
-    /// 最多记几台：连着连很多台时别一直往上涨
+    /// 最多记几台：连着连很多台时别一直往上涨（盘上也只留这么多张，见 `store`）
     private static let max = 16
 
     private(set) var papers: [String: UIImage] = [:]
     private var order: [String] = []
+
+    init() {
+        loadFromDisk()
+    }
 
     func paper(for code: String) -> UIImage? { papers[code] }
 
@@ -1217,6 +1226,8 @@ final class DevicePapers {
         DispatchQueue.global(qos: .utility).async {
             guard let data = Data(base64Encoded: image, options: .ignoreUnknownCharacters),
                   let img = UIImage(data: data) else { return }
+            // 顺手存盘：这里已经在后台队列上，别把写盘挪回主线程
+            PapersDisk.write(code, data)
             DispatchQueue.main.async { self.store(code: code, image: img) }
         }
     }
@@ -1229,6 +1240,84 @@ final class DevicePapers {
         while order.count > Self.max, let oldest = order.first {
             order.removeFirst()
             papers[oldest] = nil
+            PapersDisk.remove(oldest)
         }
+    }
+
+    /// 启动时把上次存的壁纸读回来：`papers/` 下一台一张 JPEG。
+    /// 按文件修改时间从旧到新排，就是上次「最久没连 → 刚连过」的顺序；超量的顺手从盘上删掉
+    private func loadFromDisk() {
+        let fm = FileManager.default
+        let urls = (try? fm.contentsOfDirectory(
+            at: PapersDisk.dir,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        )) ?? []
+        let dated: [(String, Date)] = urls.compactMap { u in
+            guard u.pathExtension.lowercased() == "jpg",
+                  let key = PapersDisk.key(of: u) else { return nil }
+            let d = (try? u.resourceValues(forKeys: [.contentModificationDateKey])
+                .contentModificationDate) ?? Date.distantPast
+            return (key, d)
+        }.sorted { $0.1 < $1.1 }
+
+        for (key, _) in dated where !order.contains(key) { order.append(key) }
+        // 盘上比上限还多（上限调小过、或者留着旧版本的文件）：先删最旧的那几张
+        while order.count > Self.max, let oldest = order.first {
+            order.removeFirst()
+            PapersDisk.remove(oldest)
+        }
+        // 逐张挂上：UIImage(data:) 是懒解码，真正解像素在第一次画的时候
+        for key in order {
+            guard let data = try? Data(contentsOf: PapersDisk.file(key)),
+                  let img = UIImage(data: data) else { continue }
+            papers[key] = img
+        }
+    }
+}
+
+/// 壁纸在盘上放哪儿：App Group 共享目录下的 `papers/`，一台一张 JPEG（目录见 `SharedStore`）。
+///
+/// 文件名是键的 base64url：键是控制码（可能带空格、短横），直接当文件名不保险；
+/// base64url 只留 `A-Z a-z 0-9 - _`，而且能原样还原回键（启动时靠它认回每张图是哪台设备）
+enum PapersDisk {
+    static let dir: URL = {
+        let d = SharedStore.dir.appendingPathComponent("papers", isDirectory: true)
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }()
+
+    static func file(_ key: String) -> URL { dir.appendingPathComponent(name(of: key)) }
+
+    static func name(of key: String) -> String {
+        let b = Data(key.utf8).base64EncodedString()
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "=", with: "")
+        return b + ".jpg"
+    }
+
+    static func key(of url: URL) -> String? {
+        var b = url.deletingPathExtension().lastPathComponent
+            .replacingOccurrences(of: "_", with: "/")
+            .replacingOccurrences(of: "-", with: "+")
+        while b.count % 4 != 0 { b += "=" }
+        guard let d = Data(base64Encoded: b), !d.isEmpty,
+              let key = String(data: d, encoding: .utf8), !key.isEmpty else { return nil }
+        return key
+    }
+
+    /// 写一张（同名覆盖：同一台电脑每连一次就换一张新的）
+    static func write(_ key: String, _ data: Data) {
+        guard !key.isEmpty, !data.isEmpty else { return }
+        try? data.write(
+            to: file(key),
+            options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+        )
+    }
+
+    static func remove(_ key: String) {
+        guard !key.isEmpty else { return }
+        try? FileManager.default.removeItem(at: file(key))
     }
 }

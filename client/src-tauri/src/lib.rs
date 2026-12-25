@@ -44,6 +44,7 @@ pub mod lan;
 mod login_item;
 #[cfg(target_os = "macos")]
 mod menu;
+mod papers;
 mod popout;
 mod prefs;
 mod single_instance;
@@ -2068,6 +2069,9 @@ pub fn run() {
             console_ready,
             take_pending_settings,
             prefs::prefs_set,
+            papers::papers_load,
+            papers::papers_save,
+            papers::papers_forget,
             glass::orb_sync,
             glass::glass_rect_sync,
             glass::glass_rect_hide,

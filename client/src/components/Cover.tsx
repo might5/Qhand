@@ -11,7 +11,7 @@ import linuxPaper from "../assets/wallpapers/linux.svg";
 import macPaper from "../assets/wallpapers/mac.jpg";
 import winPaper from "../assets/wallpapers/win.svg";
 import { readPref, writePref } from "../lib/prefs";
-import { wallpaperOf } from "../lib/wallpaper";
+import { useWallpaper } from "../lib/wallpaper";
 
 /** auto = 自动（真壁纸取不到才用画面）；frame = 优先用会话画面；gradient = 只用渐变 */
 export type CoverKind = "auto" | "frame" | "gradient";
@@ -59,15 +59,6 @@ const PAPER: Partial<Record<Family, string>> = {
 };
 
 /**
- * 真壁纸：那台电脑自己的那张桌面背景。被控端会话开始时发一次缩略图（SessionEvent 的 wallpaper，
- * 见 lib/wallpaper），按控制码存在内存里，没连过、或者对方取不到时是 null，
- * 卡片就落到下一档（画面 / 自带的系统底图 / 渐变）。
- */
-function realPaper(code: string): string | null {
-  return wallpaperOf(code);
-}
-
-/**
  * 卡片封面。`frame` 是会话抓下来的那一帧（dataURL），没有就退回壁纸 / 渐变——
  * 一张还没连上的卡不该留一块空底。
  */
@@ -85,8 +76,9 @@ export function Cover({
 }) {
   const fam = family(os);
   const paper = PAPER[fam];
-  // 真壁纸：被控端会话开始时发过来的那张缩略图
-  const real = realPaper(code);
+  // 真壁纸：被控端会话开始时发过来的那张缩略图（桌面版存在本用户目录下，开控制台时读回来；
+  // 见 lib/wallpaper 的 loadWallpapers）。没连过、或者对方取不到时是 null，卡片落到下一档
+  const real = useWallpaper(code);
   // 优先级按拍板：真壁纸 → 画面 → 开源壁纸 → 渐变
   // auto（默认）真壁纸最优先；frame 是「我想看画面」，把画面提到最前；
   // gradient 谁都不要。某一档取不到就落到下一档，卡片永远不留空底

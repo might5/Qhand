@@ -873,6 +873,11 @@ export interface Backend {
    * 网页版没有这一条：浏览器里的 localStorage 本来就存得住（见 lib/prefs.ts）
    */
   readonly prefs?: Prefs;
+  /**
+   * 首页设备卡的真壁纸（只有桌面版：存在本用户目录下的 `papers/` 里，见 src-tauri/src/papers.rs）。
+   * 网页版没有这一条：壁纸只活这一次（见 lib/wallpaper.ts）
+   */
+  readonly papers?: Papers;
   /** 设置面板「控制与配对」里的控制码、配对码（只有桌面版） */
   readonly hostCodes?: HostCodesSource;
   /** 设置面板「被控行为」第一排：正在控制本机的控制端（只有桌面版） */
@@ -894,6 +899,27 @@ export interface Backend {
 export interface Prefs {
   /** 改一项（`value` 为 `null`：删掉这一项，回到默认值）。写不进去只在这次有效 */
   set(key: string, value: string | null): Promise<void>;
+}
+
+/**
+ * 首页设备卡的真壁纸：桌面版一台一张 JPEG 存在本用户目录下（见 src-tauri/src/papers.rs），
+ * 这样控制台关掉再打开、设备卡不用重新连一次也有封面（见 lib/wallpaper.ts）
+ */
+export interface Papers {
+  /** 上次存的那些壁纸，按「最久没连 → 刚连过」的顺序 */
+  load(): Promise<SavedPaper[]>;
+  /** 记下一张（`image` 是 base64 的 JPEG）：同名覆盖，同一台电脑每连一次就换一张新的 */
+  save(key: string, image: string): Promise<void>;
+  /** 忘掉一台（被挤出上限的那台）：下次不会误显示一张旧底图 */
+  forget(key: string): Promise<void>;
+}
+
+/** 盘上的一张壁纸 */
+export interface SavedPaper {
+  /** lib/wallpaper 的 `paperKey()` 算出来的键 */
+  key: string;
+  /** base64 的 JPEG（就是被控端发来那份） */
+  image: string;
 }
 
 /** 无边框窗口的操作。拖动和双击最大化由 Tauri 按 data-tauri-drag-region 处理 */

@@ -5,10 +5,15 @@ import { App } from "./App";
 import { SETTINGS_MENU } from "./lib/menu";
 import { store } from "./lib/store";
 import "./lib/theme";
+import { loadWallpapers } from "./lib/wallpaper";
 import "./styles.css";
 
 // 仅开发模式：方便用 DevTools / 自动化脚本查看会话状态（例如测量音画同步）
 if (import.meta.env.DEV) Object.assign(window, { __qhand: { store } });
+
+// 首页设备卡的真壁纸：先读回上次存的那几张（桌面版；见 lib/wallpaper）。
+// 不等它：读回来之前卡片是自带的系统底图，读完自己重渲染（useWallpaper）
+void loadWallpapers();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
