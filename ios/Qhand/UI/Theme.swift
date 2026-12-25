@@ -422,6 +422,39 @@ struct ToastView: View {
     }
 }
 
+/// 系统标签栏从屏幕底往上占多高，给浮在底部的提示条让位。
+///
+/// 首页是系统 `TabView`（「远程」「附近」两档）。提示条走 `overlay(alignment: .bottom)`，
+/// 对齐的是屏幕底边，而 iOS 26 起标签栏是一层浮在内容之上的玻璃胶囊（搜索钮还分出去一颗独立圆钮），
+/// 于是提示条直接压到标签栏身上——捏合改列数弹出的「2 列」就叠在「远程 / 附近」上面。
+/// 系统不对外给这个高度，只能从 UIKit 侧量：窗口里那颗 `UITabBar` 的顶边到屏幕底，就是至少要让开的量。
+enum TabBarSpace {
+    /// 提示条该离屏幕底多远：首页让开标签栏再留 12pt 呼吸；远程会话里没有标签栏，用原来的 24pt
+    static func bottomGap(session: Bool) -> CGFloat {
+        guard !session, let height = height() else { return 24 }
+        // 胶囊本体之外系统还会留一段底边距；量出来的偏小也给个下限，免得又贴上去
+        return max(height, 64) + 12
+    }
+
+    /// 屏幕底到标签栏顶边的距离；量不到（不在 TabView 里、标签栏已收起）时返回 nil，调用方回退默认值
+    private static func height() -> CGFloat? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        guard let window = scene?.windows.first(where: { $0.isKeyWindow }) ?? scene?.windows.first,
+              let bar = tabBar(in: window), !bar.isHidden, bar.alpha > 0.01 else { return nil }
+        let gap = window.bounds.maxY - bar.convert(bar.bounds, to: window).minY
+        return gap > 0 ? gap : nil
+    }
+
+    private static func tabBar(in view: UIView) -> UITabBar? {
+        if let bar = view as? UITabBar { return bar }
+        for sub in view.subviews {
+            if let bar = tabBar(in: sub) { return bar }
+        }
+        return nil
+    }
+}
+
 /// 在任意视图上叠一个提示条（AppModel.toast），几秒后自动消失
 struct ToastHost: ViewModifier {
     @Bindable var app: AppModel
@@ -430,7 +463,8 @@ struct ToastHost: ViewModifier {
         content.overlay(alignment: .bottom) {
             if let t = app.toast {
                 ToastView(toast: t)
-                    .padding(.bottom, 24)
+                    // 首页要让开系统标签栏，不然提示条压在上面（见 TabBarSpace）
+                    .padding(.bottom, TabBarSpace.bottomGap(session: app.session != nil))
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                     .task(id: t.id) {
                         try? await Task.sleep(for: .seconds(2.6))
