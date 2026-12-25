@@ -1,0 +1,54 @@
+name: Design guard
+
+# 设计守则门禁（AGENTS.md 第二、三条守则的自动执行层）
+# 两项都是硬门禁：材质合规（第二条守则）与设计规范（第三条守则）违规一律阻断合并。
+# 设计规范原先因 4 组浅色对比度债务挂在报告模式，2026-12-12 债务清零、check-design --strict
+# 退出码 0，故转为硬门禁。
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  materials:
+    name: 材质合规（硬门禁）
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      # 零依赖脚本，无需 npm install
+      - name: 检查假玻璃 / 材质入口 / 降级分支
+        run: node scripts/check-native-materials.mjs --strict
+
+  design-rules:
+    name: 设计规范（硬门禁）
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: 检查对比度 / 字号 / 无障碍
+        run: node scripts/check-design.mjs --strict
+
+      - name: 报告留存
+        run: node scripts/check-design.mjs --json > design-report.json || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: design-report
+          path: design-report.json
+          retention-days: 14

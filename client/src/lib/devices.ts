@@ -1,0 +1,139 @@
+// "我的设备"的列表操作（纯函数）。保存在 config.toml 的 [[device]] 里（见 Rust 端 devices.rs），
+// 每次变化都把整个列表交给 api.saveDevices（见 actions.ts）。
+import type { MouseMode, QualitySettings, ResumeToken, SavedDevice } from "./api";
+
+/** 最多保存多少台（与 Rust 端 devices::MAX 相同） */
+export const MAX_DEVICES = 50;
+
+/** 控制码显示成 "123 456"（配对码也一样：看着方便，见下面的 digitsOf） */
+export const fmtCode = (code: string) => (code.length === 6 ? `${code.slice(0, 3)} ${code.slice(3)}` : code);
+
+/**
+ * `fmtCode` 的反面：`123 456` → `123456`。
+ *
+ * 只有**显示**的时候才断开，粘贴出去、发给别人、交给后端的都是纯数字，带个空格只是添乱
+ */
+export const digitsOf = (code: string) => code.replace(/\s+/g, "");
+
+/** 控制码填全了没有：6 位数字，首位不是 0（和「新建连接」的按钮用的是同一个规则） */
+export const codeComplete = (code: string) => /^\d{6}$/.test(code) && code[0] !== "0";
+
+/** 能不能开始连接：控制码填全了没有 */
+export const canConnect = (code: string) => codeComplete(code);
+
+/** 显示的名字：自己起的名字 > 对方的设备名 > 控制码 */
+export const deviceTitle = (d: SavedDevice) =>
+  d.alias?.trim() || d.name.trim() || fmtCode(d.code);
+
+/** 认一台设备用什么：控制码（和 Rust 端 `devices::key_of` 是同一个规则） */
+export const deviceKey = (d: Pick<SavedDevice, "code">) => d.code.trim();
+
+/** 指一台设备：控制码 */
+export type DeviceRef = string;
+
+/** 这台设备是不是 `ref` 说的那台 */
+export const isDevice = (d: SavedDevice, ref: DeviceRef) => d.code === ref;
+
+/** 在列表里找这台设备 */
+export const findDevice = (list: SavedDevice[], ref: DeviceRef) => list.find((d) => isDevice(d, ref));
+
+/** 最近连过的在前面 */
+export const sortDevices = (list: SavedDevice[]) => [...list].sort((a, b) => b.lastUsed - a.lastUsed);
+
+/**
+ * 连上了：记下（或更新）这台电脑。自己起的名字保留，对方的名字、系统、凭证、画质、鼠标模式用这次的。
+ */
+export function remember(
+  list: SavedDevice[],
+  seen: {
+    code: string;
+    name: string;
+    os: string;
+    resume: ResumeToken | null;
+    quality: QualitySettings | null;
+    hostKey?: string | null;
+    mouse?: MouseMode | null;
+    swapCtrlCommand?: boolean;
+    pairing?: string | null;
+  },
+  now: number,
+): SavedDevice[] {
+  const old = findDevice(list, seen.code);
+  const d: SavedDevice = {
+    code: seen.code.trim(),
+    alias: old?.alias ?? null,
+    name: seen.name.trim() || old?.name || "",
+    os: seen.os.trim() || old?.os || "",
+    resume: seen.resume ?? old?.resume ?? null,
+    lastUsed: now,
+    quality: seen.quality ?? old?.quality ?? null,
+    mouse: seen.mouse ?? old?.mouse ?? null,
+    swapCtrlCommand: seen.swapCtrlCommand ?? old?.swapCtrlCommand ?? false,
+    // 对方的公钥：连上时确认过的（第一次连上、或者用户信任了新的身份）代替旧的
+    hostKey: seen.hostKey ?? old?.hostKey ?? null,
+    // 配对码：这次真用它配上了才换（见 pairWith），否则留着以前记下的
+    pairing: seen.pairing ?? old?.pairing ?? null,
+  };
+  // 同一台设备不能再留一条
+  return sortDevices([d, ...list.filter((x) => !isDevice(x, d.code))]).slice(0, MAX_DEVICES);
+}
+
+/** 更新设备名或会话偏好（列表里没有就什么也不变） */
+export function patchDevice(
+  list: SavedDevice[],
+  ref: DeviceRef,
+  patch: Partial<Pick<SavedDevice, "alias" | "quality" | "mouse" | "swapCtrlCommand" | "pairing">>,
+) {
+  if (!list.some((d) => isDevice(d, ref))) return list;
+  return list.map((d) => (isDevice(d, ref) ? { ...d, ...patch } : d));
+}
+
+/** 配对码是不是 6 位数字（可以以 0 开头：配对码和控制码不是一个规则） */
+export const pairingComplete = (code: string) => /^\d{6}$/.test(code);
+
+/**
+ * 记下（或清掉）这台电脑的配对码。只存在本机的设备列表里，给人看、复制用，
+ * 不参与连接：对方的重试次数有限，自动发一个过时的码会把它耗掉
+ */
+export function setPairing(list: SavedDevice[], ref: DeviceRef, pairing: string | null) {
+  const digits = pairing ? digitsOf(pairing) : "";
+  return patchDevice(list, ref, { pairing: pairingComplete(digits) ? digits : null });
+}
+
+/** 重命名：和对方的设备名一样、或者清空，就是不另起名字 */
+export function renameDevice(list: SavedDevice[], ref: DeviceRef, name: string) {
+  const d = findDevice(list, ref);
+  if (!d) return list;
+  const n = name.trim();
+  return patchDevice(list, ref, { alias: n && n !== d.name ? n : null });
+}
+
+export const forgetDevice = (list: SavedDevice[], ref: DeviceRef) => list.filter((d) => !isDevice(d, ref));
+
+/** 撤销移除：放回原来的位置（按最后连接时间） */
+export const restoreDevice = (list: SavedDevice[], d: SavedDevice) =>
+  sortDevices([d, ...list.filter((x) => !isDevice(x, d.code))]).slice(0, MAX_DEVICES);
+
+/** 搜索：名字（不分大小写）或控制码（可以带空格） */
+export function matchDevice(d: SavedDevice, query: string): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  const digits = q.replace(/\s/g, "");
+  return (
+    deviceTitle(d).toLowerCase().includes(q) ||
+    d.name.toLowerCase().includes(q) ||
+    (/^\d+$/.test(digits) && d.code.includes(digits))
+  );
+}
+
+/** "刚刚" / "5 分钟前" / "3 天前" / 很久以前的写日期 */
+export function relativeTime(ms: number, now: number, locale: string): string {
+  if (!ms) return "";
+  const s = Math.max(0, (now - ms) / 1000);
+  const rtf = new Intl.RelativeTimeFormat(locale, { numeric: "auto" });
+  if (s < 60) return rtf.format(0, "second");
+  if (s < 3600) return rtf.format(-Math.floor(s / 60), "minute");
+  if (s < 86400) return rtf.format(-Math.floor(s / 3600), "hour");
+  if (s < 86400 * 30) return rtf.format(-Math.floor(s / 86400), "day");
+  return new Date(ms).toLocaleDateString(locale);
+}

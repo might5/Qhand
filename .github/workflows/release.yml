@@ -1,0 +1,785 @@
+# 发布：推送 vX.Y.Z 或 vX.Y.Z-rc.N 的 tag 时编译所有平台，发布到 GitHub Releases。
+#
+#   git tag -a v0.4.0-rc.1 -m "版本 0.4.0-rc.1" && git push origin v0.4.0-rc.1   → Pre-release
+#   git tag -a v0.4.0      -m "版本 0.4.0"      && git push origin v0.4.0        → 正式版（标为 Latest）
+#
+# 版本号以 tag 为准：编译前用 .github/scripts/set-version.mjs 写进各端的清单文件（不提交）。
+# Android 的 versionCode 由版本号算出（0.4.0-rc.1 → 40001，0.4.0 → 40099，见 android/app/build.gradle.kts）。
+#
+# 需要在仓库 Settings → Secrets and variables → Actions 里配置：
+#   Variables（可选）：QHAND_SERVER     中转服务器地址，如 relay.example.com:4433
+#                      QHAND_SERVER_FP  服务器证书的 SHA-256 指纹（64 位十六进制）
+#                      不配置时回退到下面 RELAY_FALLBACK_* 的默认值（本 fork 的线上中继，与已发布客户端里编译进去的一致）
+#   Secrets（Android 发布签名；必须配置，否则本次发版直接失败——缺密钥库时出的包每次签名都不同，
+#            手机只能卸载重装，用户数据每次清零）：
+#                      QHAND_KEYSTORE            keystore 文件（p12）的 base64（base64 -i qhand-release.p12 | tr -d '\n'）
+#                      QHAND_KEYSTORE_PASSWORD   keystore 密码
+#                      QHAND_KEY_ALIAS           密钥别名
+#                      QHAND_KEY_PASSWORD        密钥密码（和 keystore 密码相同可不填）
+#                      旧名 ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS /
+#                      ANDROID_KEY_PASSWORD 仍兼容，但两者必须是同一个密钥库，否则两处出的包签名不一致。
+#                      构建后有 apksigner 硬校验，签名不是 CN=Qhand Release 就失败。
+#
+# 当前构建范围：macOS arm64、Windows x64、Android、iOS，以及中转服务器包与 Docker 镜像。
+# 已停用：macOS x64、Linux 桌面端（见下方 macos matrix 与 linux job 的注释）。
+#
+# 发布的文件（V = 版本号，如 0.4.0-rc.1）：
+#   Qhand_V_windows-x64-setup.exe      Windows 安装包（NSIS）
+#   Qhand_V_macos-arm64.dmg            macOS Apple 芯片
+#   Qhand_V_android.apk                Android（arm64-v8a / armeabi-v7a / x86_64）
+#   Qhand_V_ios-unsigned.ipa           iOS / iPadOS（未正式签名）
+#   qhand-server_V_linux-x64.tar.gz    中转服务器
+#   qhand-server_V_linux-arm64.tar.gz
+#   qhand-server_V_windows-x64.zip
+#   SHA256SUMS.txt
+# 停用产物（恢复对应 job 后才会重新生成）：
+#   Qhand_V_macos-x64.dmg              macOS Intel
+#   Qhand_V_linux-x64.deb              Linux x64
+#   Qhand_V_linux-arm64.deb            Linux arm64
+name: Release
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+-*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  # 自动更新：客户端编译进这个仓库，从它的 Releases 检查新版本（-rc 版本也是一次发布）
+  QHAND_UPDATE_REPO: ${{ github.repository }}
+  # 仓库没配 Variables 时回退到线上中继（本 fork 专用；上游要求 Variables 必须配置）
+  QHAND_SERVER: ${{ vars.QHAND_SERVER || '39.105.40.56:4433' }}
+  QHAND_SERVER_FP: ${{ vars.QHAND_SERVER_FP || '5c1e5ad85089bfa938b8b7f5008076c42ad6dfe3aee5e623300ef93d0efa8fbe' }}
+  CARGO_TERM_COLOR: always
+  # macOS / iOS 用的 Xcode（xcode-27 机器上装着的版本之一），和开发时用的一致
+  XCODE_VERSION: "27.2"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  prepare:
+    name: Prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      skip_docker: ${{ steps.docker.outputs.skip }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Parse tag, check variables
+        id: meta
+        run: |
+          tag="$GITHUB_REF_NAME"
+          # 只认 rc：Android 的 versionCode 按这个规则算（android/app/build.gradle.kts）
+          if [[ ! "$tag" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
+            echo "::error::Tag $tag is not vX.Y.Z or vX.Y.Z-rc.N (e.g. v0.4.0, v0.4.0-rc.1)"
+            exit 1
+          fi
+          version="${tag#v}"
+          base="${BASH_REMATCH[1]}"
+          if [ -n "${BASH_REMATCH[2]}" ]; then prerelease=true; else prerelease=false; fi
+
+          if [ -z "$QHAND_SERVER" ]; then
+            echo "::error::Repository variable QHAND_SERVER is not set (Settings → Secrets and variables → Actions → Variables)"
+            exit 1
+          fi
+          # 与客户端编译时的检查相同：64 位十六进制，允许 ':' 和空白
+          fp_digits="$(printf '%s' "$QHAND_SERVER_FP" | tr -d ' :\t\r\n')"
+          if [[ ! "$fp_digits" =~ ^[0-9A-Fa-f]{64}$ ]]; then
+            echo "::error::Repository variable QHAND_SERVER_FP must be the server certificate's SHA-256 fingerprint (64 hex digits)"
+            exit 1
+          fi
+
+          src="$(node -p 'require("./client/src-tauri/tauri.conf.json").version')"
+          if [ "$src" != "$version" ] && [ "$src" != "$base" ]; then
+            echo "::warning::The source still says version $src; this release is built as $version (taken from the tag)"
+          fi
+
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Qhand $version"
+            echo "- Pre-release: $prerelease"
+            echo "- Server: \`$QHAND_SERVER\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # 以前直接用 github.event.head_commit.message 判断，tag 重推时该值取不到会让
+      # docker job 被判成跳过；改成读本地提交信息，判断稳定。
+      - name: Docker 是否构建
+        id: docker
+        run: |
+          msg="$(git log -1 --pretty=%B "$GITHUB_SHA")"
+          if printf '%s' "$msg" | grep -q '\[mobile\]'; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "提交信息带 [mobile]：跳过 docker 镜像"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  # ───────────── 桌面客户端 ─────────────
+
+  windows:
+    name: Windows x64
+    needs: prepare
+    # 移动端热修：提交信息里带 [mobile] 时只构建安卓 + iOS，Tag 重推不重编桌面端 / 服务端 / 镜像
+    if: ${{ !contains(github.event.head_commit.message || '', '[mobile]') }}
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      # OpenH264 的 x86 汇编优化（软件编码回退时用）；装不上只是少了汇编，不影响构建
+      - name: Install NASM
+        run: |
+          if choco install nasm -y --no-progress; then
+            echo 'C:\Program Files\NASM' >> "$GITHUB_PATH"
+          else
+            echo "::warning::NASM is unavailable: OpenH264 is built without assembly"
+          fi
+
+      - name: Set version
+        run: node .github/scripts/set-version.mjs "$VERSION"
+
+      - name: Build
+        working-directory: client
+        run: |
+          npm ci --no-audit --no-fund
+          npx tauri build
+
+      - name: Collect
+        run: |
+          mkdir -p dist
+          cp client/src-tauri/target/release/bundle/nsis/*-setup.exe "dist/Qhand_${VERSION}_windows-x64-setup.exe"
+          ls -l dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-x64
+          path: dist/*
+          if-no-files-found: error
+
+  linux:
+    name: Linux ${{ matrix.arch }}
+    needs: prepare
+    # 当前只发 macOS arm64 + iOS，Linux 桌面端构建默认关闭。
+    # 需要恢复时在仓库 Variables 里加 QHAND_BUILD_LINUX=true。
+    # 提交信息带 [mobile] 时也跳过。
+    if: ${{ vars.QHAND_BUILD_LINUX == 'true' && !contains(github.event.head_commit.message || '', '[mobile]') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    # 在 Debian 12 里编译（glibc 2.36、PipeWire 0.3.65）：装得上 Debian 12+、Ubuntu 24.04+。
+    # Ubuntu 22.04 的 PipeWire 是 0.3.48，低于要求的 0.3.49，本来就不支持
+    container: debian:bookworm
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git file build-essential cmake pkg-config nasm \
+            libssl-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
+            libxdo-dev libpulse-dev libpipewire-0.3-dev
+
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Set version
+        run: node .github/scripts/set-version.mjs "$VERSION"
+
+      - name: Build
+        working-directory: client
+        run: |
+          npm ci --no-audit --no-fund
+          npx tauri build
+
+      - name: Collect
+        run: |
+          mkdir -p dist
+          cp client/src-tauri/target/release/bundle/deb/*.deb "dist/Qhand_${VERSION}_linux-${{ matrix.arch }}.deb"
+          ls -l dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  macos:
+    name: macOS ${{ matrix.arch }}
+    needs: prepare
+    # 移动端热修：提交信息里带 [mobile] 时只构建安卓 + iOS，Tag 重推不重编桌面端 / 服务端 / 镜像
+    if: ${{ !contains(github.event.head_commit.message || '', '[mobile]') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            target: aarch64-apple-darwin
+          # 当前只发 macOS arm64：Intel（x64）版构建已取消。
+          # 需要恢复时把下面两行取消注释即可（Intel 版在 Apple 芯片机器上交叉编译）
+          # - arch: x64
+          #   target: x86_64-apple-darwin
+    # Xcode 27 只有 Apple 芯片的机器：Intel 版在上面交叉编译。Xcode 27 的 SDK 仍然能编 x86_64（部署目标低于
+    # macOS 27 即可，这里是 13）；C 依赖由 cc / cmake 按 --target 编（cmake-rs 会设 CMAKE_OSX_ARCHITECTURES）
+    # fork 环境没有上游自建的 xcode-27 runner，改用 GitHub 托管镜像。
+    # 不要用 macos-15：长期排队到超时被取消（当初因此改用 macos-26）。
+    # 默认走 Intel 池（macos-26-intel）：arm64 池拥塞时排队 15 分钟拿不到机器就整条 job cancelled
+    # （2026-12-08 v0.4.7-rc.4 的 macOS / iOS 两 job 就是这么没的，与代码无关），Intel 镜像秒级就能
+    # 拿到机器、资源也更宽裕，arm64 / iOS 产物都由交叉编译生成。
+    # 需要切回 arm64 池时改仓库变量 QHAND_MACOS_RUNNER=macos-26 即可，无需改文件、无需重跑整条 Release。
+    # 已验证（2026-12-05，Rebuild Apple run 47380463727，runner=macos-26-intel，targets=macos）：
+    # macOS arm64 job 在 Intel 镜像上构建成功，dmg 内主二进制 lipo 结果为单 arm64，版本 0.4.6-rc.2。
+    runs-on: ${{ vars.QHAND_MACOS_RUNNER || 'macos-26-intel' }}
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Select Xcode
+        run: |
+          if [ -d "/Applications/Xcode_${XCODE_VERSION}.app" ]; then
+            sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
+          else
+            echo "镜像里没有 Xcode ${XCODE_VERSION}，使用镜像默认版本"
+          fi
+          xcodebuild -version
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Set version
+        run: node .github/scripts/set-version.mjs "$VERSION"
+
+      # 用固定的本地代码签名身份签名：TCC（屏幕录制/辅助功能）授权记录绑定的是这张证书的根，
+      # 只要每次构建都用同一身份，装上新包就不会再要求重新授权。ad-hoc 签名的绑定对象是二进制
+      # 内容哈希，每构建一次就变，每次安装都会丢授权。证书为自签 Code Signing 证书，经 secret 下发。
+      - name: Import signing identity
+        id: signing
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          if [ -z "$APPLE_CERTIFICATE" ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::未配置 APPLE_CERTIFICATE，本次产物将退回 ad-hoc 签名，安装后需要重新授权"
+            exit 0
+          fi
+          KC="$RUNNER_TEMP/qhand-signing.keychain-db"
+          KCPASS="$(openssl rand -hex 16)"
+          P12="$RUNNER_TEMP/qhand-signing.p12"
+          PEM="$RUNNER_TEMP/qhand-signing.pem"
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$P12"
+          # 私钥必须真正 import 进钥匙串：只 add-trusted-cert 只会留下证书，
+          # codesign 会报 "The specified item could not be found in the keychain"
+          security create-keychain -p "$KCPASS" "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p "$KCPASS" "$KC"
+          security import "$P12" -k "$KC" -P "$APPLE_CERTIFICATE_PASSWORD" \
+            -T /usr/bin/codesign -T /usr/bin/security -A
+          # 自签证书必须加入系统信任域，否则 security find-identity -v 看不到它，Tauri 会退回 ad-hoc
+          # macos-26 上默认的 OpenSSL 3.x 禁用了 RC2-40-CBC（旧式 p12 的默认加密算法），直接解析会报
+          # "unsupported ... RC2-40-CBC"；依次回退：常规 → -legacy provider → 直接从钥匙串导出证书。
+          if ! openssl pkcs12 -in "$P12" -passin pass:"$APPLE_CERTIFICATE_PASSWORD" -clcerts -nokeys -out "$PEM" 2>/dev/null; then
+            if ! openssl pkcs12 -legacy -in "$P12" -passin pass:"$APPLE_CERTIFICATE_PASSWORD" -clcerts -nokeys -out "$PEM" 2>/dev/null; then
+              CERT_NAME="$(security find-identity -v -p codesigning "$KC" | sed -n 's/^[[:space:]]*[0-9]*) [0-9A-F]* "\(.*\)"$/\1/p' | head -1)"
+              [ -n "$CERT_NAME" ] || { echo "无法从 p12 或钥匙串取得代码签名证书"; exit 1; }
+              security find-certificate -c "$CERT_NAME" -p "$KC" > "$PEM"
+            fi
+          fi
+          [ -s "$PEM" ] || { echo "证书导出结果为空"; exit 1; }
+          sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "$PEM"
+          # 免交互授权 + 把临时钥匙串并入搜索列表，后续 step 才能找到该身份
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KCPASS" "$KC"
+          EXISTING=$(security list-keychains -d user | sed -e 's/^[[:space:]]*"//' -e 's/"$//' | tr '\n' ' ')
+          security list-keychains -d user -s "$KC" $EXISTING
+          echo "KEYCHAIN_PASS=$KCPASS" >> "$GITHUB_ENV"
+          echo "KEYCHAIN_PATH=$KC" >> "$GITHUB_ENV"
+          rm -f "$P12" "$PEM"
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+          security find-identity -v -p codesigning
+
+      # CI=true 时 Tauri 打 dmg 跳过 Finder 排版（CI 里没有图形会话）
+      - name: Build
+        working-directory: client
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          # 保险：确保签名钥匙串处于解锁状态，避免 codesign 拿不到私钥
+          if [ -n "$KEYCHAIN_PASS" ]; then
+            security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          fi
+          npm ci --no-audit --no-fund
+          npx tauri build --target ${{ matrix.target }}
+
+      # 身份不生效就让构建失败：装上一个 ad-hoc 的包会让用户以为修复无效
+      - name: Verify signature
+        if: steps.signing.outputs.enabled == 'true'
+        working-directory: client/src-tauri/target/${{ matrix.target }}/release/bundle/macos
+        run: |
+          APP=$(ls -d *.app | head -1)
+          echo "app=$APP"
+          SIG=$(codesign -dv --verbose=4 "$APP" 2>&1 || true)
+          echo "$SIG" | grep -E "Identifier|Authority|TeamIdentifier|flags" || true
+          codesign -d -r- "$APP" 2>&1 | grep designated || true
+          codesign --verify --strict --verbose=2 "$APP"
+          # 这里不能用 codesign ... | grep -q：grep 命中即退出会让 codesign 收到 SIGPIPE，
+          # 在 pipefail 下把校验成功的用例误判为失败
+          IDENTITY="${{ secrets.APPLE_SIGNING_IDENTITY }}"
+          case "$SIG" in
+            *"Signature=adhoc"*)
+              echo "::error::产物仍是 ad-hoc 签名，证书未生效"; exit 1;;
+          esac
+          case "$SIG" in
+            *"Authority=$IDENTITY"*)
+              echo "签名身份校验通过";;
+            *)
+              echo "::error::签名身份不是预期证书"; exit 1;;
+          esac
+
+      - name: Collect
+        run: |
+          mkdir -p dist
+          cp client/src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg "dist/Qhand_${VERSION}_macos-${{ matrix.arch }}.dmg"
+          ls -l dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  # ───────────── 手机 ─────────────
+
+  android:
+    name: Android
+    needs: prepare
+    # 只重编 iOS 包时（提交信息带 [ios]）跳过安卓，其余平台照旧靠 [mobile] 跳过
+    if: ${{ !contains(github.event.head_commit.message || '', '[ios]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Install Android SDK packages
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" > /dev/null
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Set version
+        run: node .github/scripts/set-version.mjs "$VERSION"
+
+      # 两个 secret 名都认：ANDROID_KEYSTORE_BASE64 是历史名字，QHAND_KEYSTORE 是 build-mobile.yml 已在用的那个。
+      # 两者必须是同一个密钥库（CN=Qhand Release），否则不同流水线出的 APK 签名不一致，手机只能卸载重装。
+      - name: Signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 || secrets.QHAND_KEYSTORE }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::没有可用的 Android 签名密钥（ANDROID_KEYSTORE_BASE64 与 QHAND_KEYSTORE 都为空）。此时 APK 会用一次性调试密钥签名，每次发布的签名都不一样，手机只能卸载后再装、全部数据丢失。请先配置密钥库 secret 再发版。"
+            exit 1
+          fi
+          KS="$RUNNER_TEMP/release.p12"
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n \t' | base64 --decode > "$KS"
+          SIZE=$(wc -c < "$KS")
+          echo "密钥库解码后大小：${SIZE} 字节"
+          if [ "$SIZE" -lt 1000 ]; then
+            echo "::error::密钥库解码后仅 ${SIZE} 字节，secret 内容可能损坏（应为一整个 p12 的 base64）"
+            exit 1
+          fi
+          echo "QHAND_KEYSTORE=$KS" >> "$GITHUB_ENV"
+
+      - name: Build
+        working-directory: android
+        env:
+          QHAND_KEYSTORE_PASSWORD: ${{ secrets.QHAND_KEYSTORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD }}
+          QHAND_KEY_ALIAS: ${{ secrets.QHAND_KEY_ALIAS || secrets.ANDROID_KEY_ALIAS }}
+          QHAND_KEY_PASSWORD: ${{ secrets.QHAND_KEY_PASSWORD || secrets.ANDROID_KEY_PASSWORD }}
+          # 缺密钥库时让构建直接失败，不再悄悄退回调试签名
+          QHAND_REQUIRE_SIGNING: "1"
+        # Kotlin 在 Gradle 进程里编译：不另开 Kotlin 守护进程（CI 只构建一次，用不上），也就没有它启动时的误报
+        # “e: The daemon has terminated unexpectedly ... Kotlin compile daemon is ready”
+        run: ./gradlew assembleRelease -Pkotlin.compiler.execution.strategy=in-process
+
+      # 硬校验：签名必须是那张固定发布密钥，否则装到手机无法覆盖升级（只能卸载、数据全丢）
+      - name: 校验 APK 签名
+        run: |
+          APK=$(ls android/app/build/outputs/apk/release/*.apk | head -1)
+          BT=$(find "${ANDROID_HOME}" -name apksigner -type f 2>/dev/null | sort -r | head -1)
+          [ -n "$BT" ] || { echo "::error::找不到 apksigner，无法校验签名"; exit 1; }
+          "$BT" verify --print-certs "$APK"
+          "$BT" verify --print-certs "$APK" | grep -q "CN=Qhand Release" || {
+            echo "::error::APK 不是用正式发布密钥（CN=Qhand Release）签名，装到手机无法覆盖升级，会强制卸载并清空数据"; exit 1; }
+
+      - name: Collect
+        run: |
+          mkdir -p dist
+          cp android/app/build/outputs/apk/release/*.apk "dist/Qhand_${VERSION}_android.apk"
+          rm -f "$RUNNER_TEMP/release.p12"
+          ls -l dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android
+          path: dist/*
+          if-no-files-found: error
+
+  ios:
+    name: iOS
+    needs: prepare
+    # 本次只验证 iOS：手机横屏菜单改过，其余平台不动
+    # 必须用 macos-26 镜像：液态玻璃（Liquid Glass）要 iOS 26 SDK，macos-15 上默认是 16.4，
+    # 即便挑到最高 Xcode 也不是用户要的那套观感。排队 15 分钟拿不到 runner 会被自动取消，
+    # 此时不要一次次重跑同一条流水线（同一失败模式重复），改仓库变量 QHAND_MACOS_RUNNER
+    # 切 macos-26-intel，或用 Rebuild Apple（targets=ios）单独补包。
+    runs-on: ${{ vars.QHAND_MACOS_RUNNER || 'macos-26-intel' }}
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Select Xcode
+        run: |
+          # 镜像里装着的 Xcode：按版本号排序，取 26 及以上的最高一个
+          best=""
+          for app in /Applications/Xcode*.app; do
+            [ -d "$app" ] || continue
+            v="$(defaults read "$app/Contents/Info.plist" CFBundleShortVersionString 2>/dev/null || true)"
+            [ -n "$v" ] || continue
+            [ "$(printf '%s\n' "$v" "$best" | sort -V | tail -1)" = "$v" ] && best="$v"
+          done
+          if [ -z "$best" ] || [ "${best%%.*}" -lt 26 ]; then
+            echo "::error::镜像里没有 Xcode 26 及以上版本（找到：${best:-无}），无法构建带液态玻璃的 IPA"
+            ls -d /Applications/Xcode*.app || true
+            exit 1
+          fi
+          sudo xcode-select -s "/Applications/Xcode_${best}.app" 2>/dev/null || sudo xcode-select -s "/Applications/Xcode.app"
+          xcodebuild -version
+          sdk="$(xcrun --sdk iphoneos --show-sdk-version)"
+          echo "iphoneos SDK: $sdk"
+          case "$sdk" in
+            2[6-9]*|[3-9][0-9]*) ;;
+            *) echo "::error::iOS SDK ${sdk} < 26，这样编出来的包没有液态玻璃"; exit 1 ;;
+          esac
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      # 上面那行在「镜像里的 stable 已经是最新」时会静默跳过 target 安装（rustup 认为 channel
+      # unchanged，就不再处理 --target），后面的 cargo 只会报一句 can't find crate for `core`。
+      # 2026-12-11 的 v0.4.8-rc.6 / rc.7 两个 iOS 包都是这么挂的（镜像预装了 1.100.1 之后，
+      # rc.5 因为顺带把 channel 从 1.98.0 升级上来才编过）。
+      # 光加一句 `rustup target add` 不够：v0.4.8 和 v0.4.9-rc.1 里它照样回「component rust-std
+      # … is up to date」然后 cargo 挂掉。脚本改成直接看 libcore 的 .rlib 在不在，缺了强制重装。
+      - name: Ensure iOS Rust target
+        run: bash .github/scripts/ensure-ios-target.sh aarch64-apple-ios
+
+      # 不走 brew：没命中 bottle 时会现编 Swift 包，20 分钟起步还会被超时掐掉
+      - name: Install XcodeGen
+        run: bash .github/scripts/install-xcodegen.sh
+
+      - name: Set version
+        run: node .github/scripts/set-version.mjs "$VERSION"
+
+      # 不设 TEAM_ID：默认产出**不带 App Group**的 ad-hoc 签名 IPA，免费的 Apple ID 用 AltStore /
+      # Sideloadly 重新签名后可直接装（带 App Group 的包会被拒，报 -22410）。代价是 App 与广播
+      # 扩展各自用自己的目录，「共享本机」（屏幕广播）不可用，远程控制照常。
+      # 需要 App Group 时给这一步加 env KEEP_APP_GROUP: "1" 出包（要能用申请到该能力的账号重签），
+      # 详见 docs/ios.md 的「构建」。产物名仍是 ios-unsigned，安装前要重新签名。
+      - name: Build
+        run: ios/scripts/build-ipa.sh
+
+      - name: Collect
+        run: |
+          mkdir -p dist
+          cp ios/build/Qhand.ipa "dist/Qhand_${VERSION}_ios-unsigned.ipa"
+          ls -l dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ios
+          path: dist/*
+          if-no-files-found: error
+
+  # ───────────── 中转服务器 ─────────────
+
+  server-linux:
+    name: Server linux-${{ matrix.arch }}
+    needs: prepare
+    # 移动端热修：提交信息里带 [mobile] 时只构建安卓 + iOS，Tag 重推不重编桌面端 / 服务端 / 镜像
+    if: ${{ !contains(github.event.head_commit.message || '', '[mobile]') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    # 在 Ubuntu 20.04 里编译（glibc 2.31）：能在 Ubuntu 20.04+、Debian 11+、RHEL 9+ 上运行
+    container: ubuntu:20.04
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install build dependencies
+        run: |
+          # ubuntu:20.04 的 archive/security 源在部分 runner 上连不通（apt-get update 全部 Err，
+          # 随后 ca-certificates/curl/git/build-essential 都装不上）。写死单个镜像不保险：
+          # 官方源连不上时换过 kernel.org，后来 kernel.org 也连不上（x64 runner 上整片 Err）。
+          # 现在按候选顺序挨个试，谁能连上就用谁，每个候选再给三次机会；全都不行才失败。
+          # 容器里还没有 ca-certificates，所以镜像一律走 http。
+          cp /etc/apt/sources.list /etc/apt/sources.list.orig
+          ok=0
+          for pair in \
+            "http://azure.archive.ubuntu.com/ubuntu http://azure.archive.ubuntu.com/ubuntu" \
+            "http://mirrors.edge.kernel.org/ubuntu http://mirrors.edge.kernel.org/ubuntu" \
+            "http://archive.ubuntu.com/ubuntu http://security.ubuntu.com/ubuntu"; do
+            set -- $pair
+            # 只换域名，路径（/ubuntu）两边一样；security 源单独给一个域名，有的镜像不含 security 池
+            sed -e "s|http://archive.ubuntu.com/ubuntu|$1|g" \
+                -e "s|http://security.ubuntu.com/ubuntu|$2|g" \
+                /etc/apt/sources.list.orig > /etc/apt/sources.list
+            for i in 1 2 3; do
+              if apt-get update; then ok=1; break; fi
+              echo "::warning::$1 第 $i 次 apt-get update 失败，10 秒后重试" >&2
+              sleep 10
+            done
+            if [ "$ok" = 1 ]; then break; fi
+            echo "::warning::$1 用不了，换下一个源" >&2
+          done
+          [ "$ok" = 1 ] || { echo "::error::所有镜像的 apt-get update 都失败"; exit 1; }
+          apt-get install -y --no-install-recommends ca-certificates curl git build-essential
+
+      - uses: actions/checkout@v6
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build
+        run: cargo build --release -p qhand-server
+
+      - name: Package
+        run: |
+          name="qhand-server_${VERSION}_linux-${{ matrix.arch }}"
+          mkdir -p "pkg/$name" dist
+          cp target/release/qhand-server LICENSE "pkg/$name/"
+          tar -C pkg -czf "dist/$name.tar.gz" "$name"
+          ls -l dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: server-linux-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  server-windows:
+    name: Server windows-x64
+    needs: prepare
+    # 移动端热修：提交信息里带 [mobile] 时只构建安卓 + iOS，Tag 重推不重编桌面端 / 服务端 / 镜像
+    if: ${{ !contains(github.event.head_commit.message || '', '[mobile]') }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      # 静态链接 C 运行时：没装 VC++ 运行库的 Windows Server 上也能直接运行
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build
+        run: cargo build --release -p qhand-server
+
+      - name: Package
+        run: |
+          name="qhand-server_${VERSION}_windows-x64"
+          mkdir -p "pkg/$name" dist
+          cp target/release/qhand-server.exe LICENSE "pkg/$name/"
+          (cd pkg && 7z a -tzip "../dist/$name.zip" "$name" > /dev/null)
+          ls -l dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: server-windows-x64
+          path: dist/*
+          if-no-files-found: error
+
+  # ───────────── 发布 ─────────────
+
+  release:
+    name: Publish
+    needs: [prepare, windows, linux, macos, android, ios, server-linux, server-windows]
+    # 其它平台被 [mobile] 跳过时仍要发布（skipped 的 needs 默认会拖死下游）
+    if: ${{ always() && needs.prepare.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      # 发布说明要读仓库里的 CHANGELOG.md（这个 job 只下了产物，没有检出代码）。
+      # 检出必须排在下载产物之前：checkout 默认 clean 会 git clean -ffdx，把仓库根下
+      # 未跟踪的 dist/ 一并删掉，后面的 Checksums 就会因为 dist 不存在而失败。
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: CHANGELOG.md
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: dist
+        env:
+          MOBILE_ONLY: ${{ contains(github.event.head_commit.message || '', '[mobile]') }}
+        run: |
+          # 只重编移动端时不能把其它平台的校验和抹掉：先取旧清单，算完再把新行合并进去
+          if [ "${MOBILE_ONLY}" = "true" ]; then
+            curl -fsSL "https://github.com/$GH_REPO/releases/download/$TAG/SHA256SUMS.txt" -o "$RUNNER_TEMP/old.list" || true
+          fi
+          sha256sum $(ls | grep -v '^SHA256SUMS.txt$') > SHA256SUMS.txt
+          if [ -s "${RUNNER_TEMP:-/nonexistent}/old.list" ]; then
+            awk 'NR==FNR { keep[$2]=1; next } ($2 in keep) { next } { print }' SHA256SUMS.txt "$RUNNER_TEMP/old.list" > "$RUNNER_TEMP/merged.list"
+            cat SHA256SUMS.txt >> "$RUNNER_TEMP/merged.list"
+            mv "$RUNNER_TEMP/merged.list" SHA256SUMS.txt
+            sort -k2 SHA256SUMS.txt -o SHA256SUMS.txt
+          fi
+          cat SHA256SUMS.txt
+
+      - name: Release notes
+        run: |
+          v="$VERSION"
+          url="https://github.com/$GH_REPO/releases/download/$TAG"
+          link() { echo "[$1]($url/$1)"; }
+          # 更新日志：CHANGELOG.md 里和 tag 同名的那一节（标题形如 "## v0.4.3-rc.5 ..."），有就放在最前面
+          : > changelog.md
+          if [ -f CHANGELOG.md ]; then
+            awk -v ver="v${v}" 'index($0, "## " ver) == 1 { f = 1; next } f && /^## / { exit } f' CHANGELOG.md > changelog.md
+          fi
+          {
+            if [ -s changelog.md ]; then
+              echo "## 更新日志 · v${v}"
+              echo
+              cat changelog.md
+              echo
+            fi
+          } > notes.md
+          cat >> notes.md <<EOF
+          ## Downloads
+
+          | Platform | File |
+          |---|---|
+          | Windows 10 / 11 (x64) | $(link "Qhand_${v}_windows-x64-setup.exe") |
+          | macOS 13+ (Apple silicon) | $(link "Qhand_${v}_macos-arm64.dmg") |
+          | Android 7+ (phones, tablets, Android TV / Google TV) | $(link "Qhand_${v}_android.apk") |
+          | iOS / iPadOS 17+ (unsigned) | $(link "Qhand_${v}_ios-unsigned.ipa") |
+          | Relay server, Linux x64 | $(link "qhand-server_${v}_linux-x64.tar.gz") |
+          | Relay server, Linux arm64 | $(link "qhand-server_${v}_linux-arm64.tar.gz") |
+          | Relay server, Windows x64 | $(link "qhand-server_${v}_windows-x64.zip") |
+
+          - **macOS**: signed with a fixed self-signed certificate (not notarized). Every release uses the same identity, so screen-recording / accessibility permissions granted to one version stay valid after updating (ad-hoc builds lose them on every install). Gatekeeper still blocks the first launch because the certificate is not notarized: after dragging Qhand into Applications, run this once in Terminal: \`xattr -dr com.apple.quarantine /Applications/Qhand.app\`
+          - **Android TV / Google TV**: the same APK; sideload it (e.g. \`adb install\`) and it shows up in the TV's launcher. View only, operated entirely with the remote
+          - **iOS**: the IPA has no real signature; re-sign it (Sideloadly, AltStore or your own certificate) before installing
+          - **Relay server**: keeps its certificate and database in \`data/\` next to the program; see [Deployment](https://github.com/$GH_REPO/blob/$TAG/docs/deploy.md#relay-server). The Linux builds need glibc 2.31+
+          - Checksums: $(link SHA256SUMS.txt)
+
+          EOF
+          cat notes.md
+
+      # 先建草稿、传完文件再公开，订阅者不会看到缺文件的 Release；重新运行时覆盖已有的文件
+      - name: Publish
+        run: |
+          if ! gh release view "$TAG" > /dev/null 2>&1; then
+            pre=()
+            [ "$PRERELEASE" = true ] && pre=(--prerelease)
+            gh release create "$TAG" --draft --verify-tag --title "Qhand $TAG" \
+              --notes-file notes.md --generate-notes "${pre[@]}"
+          fi
+          gh release upload "$TAG" dist/* --clobber
+          if [ "$PRERELEASE" = true ]; then latest=false; else latest=true; fi
+          gh release edit "$TAG" --draft=false --prerelease="$PRERELEASE" --latest="$latest"
+
+  # 网页控制台 + 中转服务器的 docker 镜像：每次打 tag 都一起构建并挂进同一个 Release。
+  # 排在 release 之后跑——Release 的说明由 release job 定稿，这里只往里补 tar.gz。
+  docker:
+    name: Docker images
+    needs: [prepare, release]
+    # 移动端热修：提交信息里带 [mobile] 时只构建安卓 + iOS，Tag 重推不重编桌面端 / 服务端 / 镜像
+    if: ${{ !cancelled() && needs.prepare.outputs.skip_docker != 'true' }}
+    uses: ./.github/workflows/build-docker.yml
+    permissions:
+      contents: write
+      packages: write

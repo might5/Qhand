@@ -1,0 +1,121 @@
+# Building
+
+[← Back to README](../README.md) · [简体中文](building.zh-CN.md)
+
+The clients have the **relay server's address and certificate fingerprint** compiled in as defaults, so [deploy the relay server](deploy.md#relay-server) first and note its certificate fingerprint.
+
+## Desktop client
+
+### Requirements
+
+| System | Needs |
+|---|---|
+| All | A recent stable Rust (edition 2024), Node.js 20+, CMake (to build libopus) |
+| Windows | Windows 10/11. WebView2 usually ships with the OS; if it's missing the installer downloads and installs it |
+| macOS | macOS 13 or later and the Xcode Command Line Tools with a macOS 14.2+ SDK for microphone forwarding (`xcode-select --install`); CMake can come from `brew install cmake` |
+| Linux | Tauri's dependencies, the PulseAudio and PipeWire development files and the GStreamer plugins the console uses to decode video (see below) |
+
+Debian / Ubuntu:
+
+```bash
+sudo apt install build-essential cmake pkg-config libssl-dev libwebkit2gtk-4.1-dev \
+  libayatana-appindicator3-dev librsvg2-dev libxdo-dev libpulse-dev libpipewire-0.3-dev \
+  gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
+```
+
+### Server address and certificate fingerprint
+
+Set them at build time with the `QHAND_SERVER` and `QHAND_SERVER_FP` environment variables, or change the defaults in `client/src-tauri/src/config.rs`:
+
+- Without `QHAND_SERVER` the client connects to `127.0.0.1:4433`
+- A malformed fingerprint (it must be 64 hex digits; `:` and spaces are allowed) fails the build
+- These are only defaults: once installed, `server` and `server_fp` in `config.toml` override them (also editable in the console by clicking the server status, see [Configuration file](usage.md#configuration-file)). An invalid `server_fp` there refuses every connection rather than turning verification off
+
+> [!NOTE]
+> When `QHAND_SERVER_FP` is empty the client remembers the server's certificate on its first connection (`[server_trust]` in `config.toml`) and refuses a different one later (trust on first use; the console's server panel shows "Trust on first use"). Only that first connection is unprotected against a man in the middle, so pin the fingerprint for releases. If the server's certificate changes on purpose, enter the new fingerprint in the console's server panel, or delete `[server_trust]` from `config.toml`.
+
+### Build
+
+Windows (PowerShell):
+
+```powershell
+cd client
+npm install
+$env:QHAND_SERVER    = "relay.example.com:4433"
+$env:QHAND_SERVER_FP = "<server certificate fingerprint>"
+npm run tauri build
+```
+
+macOS / Linux:
+
+```bash
+cd client
+npm install
+export QHAND_SERVER=relay.example.com:4433
+export QHAND_SERVER_FP=<server certificate fingerprint>
+npm run tauri build
+```
+
+The output is under `client/src-tauri/target/release/`:
+
+| System | Files |
+|---|---|
+| Windows | `bundle/nsis/Qhand_<version>_x64-setup.exe`: the installer |
+| macOS | `bundle/macos/Qhand.app` (~8 MB), `bundle/dmg/Qhand_<version>_<arch>.dmg` |
+| Linux | `qhand` (single file, ~10 MB), `bundle/deb/Qhand_<version>_amd64.deb` (pulls in the tray, audio and GStreamer dependencies) |
+
+### Windows notes
+
+- The installer installs for all users and registers the system service, or installs just for the current user (see [Windows installation](usage.md#windows-installation)); its extra steps are in `client/src-tauri/windows/hooks.nsh`
+- The virtual display driver (MttVDD, see [Virtual display](usage.md#virtual-display)) is in `client/src-tauri/windows/vdd/` and is packaged into `vdd\` in the install directory (`resources` in `tauri.windows.conf.json`). The files are taken unchanged from its release and carry its signature, so don't edit them; the `README.md` there explains how to update them
+- `npm run tauri build -- --no-bundle` only builds `qhand.exe`, but a release build refuses to run until installed
+- The C runtime is statically linked, so the VC++ redistributable isn't needed
+- Media Foundation is delay-loaded, so Windows N editions (without the Media Feature Pack) still run and use software encoding
+
+### macOS notes
+
+- For just the .app use `npm run tauri build -- --bundles app`; it is built for the machine's own architecture (arm64 on Apple silicon)
+- The app is only ad-hoc signed, not notarized: a copy downloaded or AirDropped to another Mac won't open ("damaged" / "can't be verified"; right-click → Open doesn't help either), so run `xattr -dr com.apple.quarantine /Applications/Qhand.app` once first
+- macOS remembers granted permissions by code signature, and an ad-hoc signature changes with every build: after rebuilding, remove Qhand in System Settings → Privacy & Security and grant the permissions again. For long-term use, put your own Developer ID in `signingIdentity` in `client/src-tauri/tauri.macos.conf.json`
+- Bundles are signed with the Hardened Runtime, using the entitlements in `client/src-tauri/Entitlements.plist`. Without `com.apple.security.device.audio-input`, macOS denies the microphone silently, without asking
+
+## Android (APK)
+
+Requirements: JDK 17 or later (the one bundled with Android Studio works), the Android SDK (platform 35) and NDK 27, Rust's Android targets and [cargo-ndk](https://github.com/bbqsrc/cargo-ndk):
+
+```bash
+# sdkmanager from the Android SDK (or tick them in Android Studio's SDK Manager)
+sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+cargo install cargo-ndk
+```
+
+Then build in `android/` (Gradle first builds the Rust core in `android/native` with cargo-ndk). As on the desktop, the server address and fingerprint are compiled-in defaults that can be changed later in the app's Settings.
+
+Windows (PowerShell):
+
+```powershell
+cd android
+# tell Gradle where the Android SDK is (or set ANDROID_HOME)
+"sdk.dir=C:/Users/<you>/AppData/Local/Android/Sdk" | Out-File -Encoding ascii local.properties
+$env:QHAND_SERVER    = "relay.example.com:4433"
+$env:QHAND_SERVER_FP = "<server certificate fingerprint>"
+./gradlew assembleRelease
+```
+
+macOS / Linux:
+
+```bash
+cd android
+export ANDROID_HOME=~/Library/Android/sdk   # usually ~/Android/Sdk on Linux
+export QHAND_SERVER=relay.example.com:4433
+export QHAND_SERVER_FP=<server certificate fingerprint>
+./gradlew assembleRelease
+```
+
+This produces `android/app/build/outputs/apk/release/Qhand-<version>-release.apk` (~12 MB, arm64-v8a / armeabi-v7a / x86_64).
+
+- One APK for phones and TVs (Android 7.0 or later); `-Pqhand.abis=arm64-v8a` builds just one CPU type, faster and smaller
+- **Signing**: with `QHAND_KEYSTORE` (plus `QHAND_KEYSTORE_PASSWORD`, `QHAND_KEY_ALIAS`, `QHAND_KEY_PASSWORD`) set, the APK is signed with your key; otherwise with this machine's debug key, which still installs fine. **Caveat**: the debug key is generated per machine and per build, so a changed signature forces an uninstall before installing the new APK and wipes the app data (settings, orb position, ...). Always sign released APKs with the same keystore; CI enforces this (the release build fails without a keystore and verifies the certificate is `CN=Qhand Release`)
+- `./gradlew assembleDebug` builds a debug version (package `app.qhand.android.debug`, installable next to the release)
+- A malformed fingerprint fails the build (same rule as the desktop)

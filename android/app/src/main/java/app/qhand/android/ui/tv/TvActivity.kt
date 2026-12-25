@@ -1,0 +1,1108 @@
+package app.qhand.android.ui.tv
+
+import android.content.Intent
+import android.os.Bundle
+import android.view.KeyEvent as AndroidKeyEvent
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.Backspace
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.DevicesOther
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.nativeKeyCode
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import app.qhand.android.QhandApp
+import app.qhand.android.R
+import app.qhand.android.controller.LanDevice
+import app.qhand.android.controller.RemoteSession
+import app.qhand.android.controller.VideoDecoder
+import app.qhand.android.core.Code
+import app.qhand.android.core.Codec
+import app.qhand.android.core.Native
+import app.qhand.android.core.OsKind
+import app.qhand.android.core.Preset
+import app.qhand.android.data.DevicePapers
+import app.qhand.android.data.SavedDevice
+import app.qhand.android.data.Settings
+import app.qhand.android.ui.BackToDismiss
+import app.qhand.android.ui.ChoiceDialog
+import app.qhand.android.ui.DismissLayer
+import app.qhand.android.ui.DismissStack
+import app.qhand.android.ui.Logo
+import app.qhand.android.ui.Messages
+import app.qhand.android.ui.OsAvatar
+import app.qhand.android.ui.ServerPill
+import app.qhand.android.ui.phone.RateDialog
+import app.qhand.android.ui.phone.codecSettingName
+import app.qhand.android.ui.phone.connRateText
+import app.qhand.android.ui.phone.routeName
+import app.qhand.android.ui.phone.validServer
+import app.qhand.android.ui.session.SessionActivity
+import app.qhand.android.ui.theme.QhandTheme
+import app.qhand.android.ui.theme.Brand
+import app.qhand.android.ui.theme.Home
+import app.qhand.android.ui.theme.NearbyGlyph
+import app.qhand.android.ui.theme.Mono
+import kotlinx.coroutines.delay
+
+/**
+ * 电视上的主界面（从电视桌面打开）：只能看别的设备的画面。
+ *
+ * 和桌面端 / 手机端首页同一套形态：左边是「我的设备」——16:10 的封面卡网格，封面用那台电脑
+ * 真实的桌面壁纸（取不到垫该系统的渐变底），名字与状态压在封面下沿；控制码不再常驻，
+ * 收到顶栏「＋」的弹窗里（遥控器的数字键照样能直接输）。右边是附近可以直接连的电脑。
+ * 全部可以用方向键 + 确认键操作；设备卡上长按确认键 / 按菜单键删除；右上角是设置。
+ */
+class TvActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            QhandTheme(dark = true) {
+                var settings by remember { mutableStateOf(false) }
+                // Surface 提供文字的默认颜色（深色背景上的浅色字）
+                Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
+                    if (settings) TvSettings(onBack = { settings = false }) else TvHome(onSettings = { settings = true })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvHome(onSettings: () -> Unit) {
+    val app = QhandApp.instance
+    val ctx = LocalContext.current
+    val server by app.controller.server.collectAsState()
+    val devices by app.devices.flow.collectAsState()
+    val session by app.session.collectAsState()
+    val phase = session?.phase?.collectAsState()?.value
+    var code by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    // 控制码弹窗：首页不再常驻输入框（和桌面端 AddDialog、手机端顶栏「＋」同一个入口）
+    var codeSheet by remember { mutableStateOf(false) }
+    // 弹窗里数字键盘的第一颗键：弹窗打开时焦点放上去，遥控器才按得动
+    val firstKey = remember { FocusRequester() }
+    // 顶栏「＋」：弹窗关着的时候焦点在它身上
+    val addFocus = remember { FocusRequester() }
+    // 每台电脑真实的那张桌面壁纸（连过才有），设备卡封面用它
+    val papers by DevicePapers.papers.collectAsState()
+    var opened by remember { mutableStateOf<RemoteSession?>(null) }
+    var deleting by remember { mutableStateOf<SavedDevice?>(null) }
+    // 对方要配对码（或者对方的身份变了，要重新配对）：数字键盘输入的是这个控制码的配对码
+    var pairingFor by remember { mutableStateOf<String?>(null) }
+    // 右栏：false = 最近连接，true = 附近（同一局域网里可以直接连的，和桌面端右栏是同一件事）
+    var nearTab by remember { mutableStateOf(false) }
+    val peers by app.controller.peers.collectAsState()
+    // 附近占满整宽后左栏折叠成的那颗胶囊：焦点得放上去，遥控器才按得动
+    val foldFocus = remember { FocusRequester() }
+    // 从「附近」退回远程时，右栏那颗「附近」胶囊是刚出现的，焦点得还给它
+    val nearKeyFocus = remember { FocusRequester() }
+    var nearWasOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(nearTab) {
+        if (nearTab) {
+            app.controller.refreshPeers()
+            nearWasOpen = true
+            delay(60)
+            runCatching { foldFocus.requestFocus() }
+        } else if (nearWasOpen) {
+            nearWasOpen = false
+            delay(60)
+            runCatching { nearKeyFocus.requestFocus() }
+        }
+    }
+    // 每台设备卡片的焦点：删掉一台之后把焦点放到旁边那一台上（不然焦点丢了，遥控器按不动）
+    val cardFocus = remember { HashMap<String, FocusRequester>() }
+    var refocus by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) { delay(60); runCatching { addFocus.requestFocus() } }
+    // 弹窗开 / 关：焦点跟着走（弹窗里的键盘、或者首页顶栏那颗「＋」）
+    LaunchedEffect(codeSheet) {
+        delay(120)
+        runCatching { (if (codeSheet) firstKey else addFocus).requestFocus() }
+    }
+    LaunchedEffect(session, phase) {
+        val s = session ?: return@LaunchedEffect
+        when (phase) {
+            is RemoteSession.Phase.Live -> if (opened !== s) {
+                opened = s
+                // 连上了：弹窗收掉，不然从画面退回来还停在输码那层
+                codeSheet = false
+                code = ""
+                ctx.startActivity(Intent(ctx, SessionActivity::class.java))
+            }
+            is RemoteSession.Phase.Failed -> {
+                error = Messages.problem(ctx, phase.reason)
+                if (phase.reason.needsPairing) {
+                    pairingFor = s.code
+                    code = ""
+                    // 要重新配对：直接把输码的弹窗弹出来（原来这一块常驻在左栏）
+                    codeSheet = true
+                }
+                app.endSession(s)
+            }
+            else -> {}
+        }
+    }
+
+    val busy = phase is RemoteSession.Phase.Connecting
+    val waitingCode = session?.code.takeIf { phase is RemoteSession.Phase.WaitingHost }
+
+    fun connect(c: String) {
+        // 输入的是配对码：带着它连刚才那台
+        pairingFor?.let { target ->
+            if (c.length != 6) return
+            pairingFor = null
+            error = null
+            code = ""
+            app.startSession(target, viewOnly = false, pairing = c)
+            return
+        }
+        val parsed = Code.parse(c) ?: run {
+            error = ctx.getString(R.string.problem_invalid_code)
+            return
+        }
+        error = null
+        app.startSession(parsed, viewOnly = false)
+    }
+
+    fun type(d: Char) {
+        if (busy || code.length >= 6) return
+        error = null
+        code += d
+        if (code.length == 6) connect(code)
+    }
+
+    // 连接中 / 等它上线：占一层，返回键停掉这次连接
+    DismissLayer(enabled = session != null && (busy || waitingCode != null), level = DismissStack.Level.SCREEN) {
+        app.endSession()
+        true
+    }
+    // 在输配对码：占一层，返回键放弃，变回输控制码
+    DismissLayer(enabled = pairingFor != null && session == null, level = DismissStack.Level.PANEL) {
+        pairingFor = null
+        code = ""
+        error = null
+        true
+    }
+
+    fun delete(d: SavedDevice) {
+        val i = devices.indexOfFirst { it.code == d.code }
+        val rest = devices.filter { it.code != d.code }
+        // 正在连接 / 等它上线：先停下（不然连上时又会被记进来）
+        if (session?.code == d.code) app.endSession()
+        app.devices.delete(d.code)
+        cardFocus.remove(d.code)
+        refocus = rest.getOrNull(i.coerceIn(0, (rest.size - 1).coerceAtLeast(0)))?.code ?: ""
+    }
+
+    LaunchedEffect(refocus) {
+        val target = refocus ?: return@LaunchedEffect
+        // 等对话框关上、列表重新排好
+        delay(150)
+        runCatching { (cardFocus[target] ?: addFocus).requestFocus() }
+        refocus = null
+    }
+
+    Row(
+        Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .onPreviewKeyEvent { e ->
+                if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                val k = e.key.nativeKeyCode
+                when {
+                    // 数字键只在控制码弹窗打开时才有意义（首页没有输入框了）
+                    !codeSheet -> false
+                    k in AndroidKeyEvent.KEYCODE_0..AndroidKeyEvent.KEYCODE_9 -> {
+                        type('0' + (k - AndroidKeyEvent.KEYCODE_0)); true
+                    }
+                    k in AndroidKeyEvent.KEYCODE_NUMPAD_0..AndroidKeyEvent.KEYCODE_NUMPAD_9 -> {
+                        type('0' + (k - AndroidKeyEvent.KEYCODE_NUMPAD_0)); true
+                    }
+                    k == AndroidKeyEvent.KEYCODE_DEL -> {
+                        code = code.dropLast(1); true
+                    }
+                    else -> false
+                }
+            }
+            .padding(horizontal = 56.dp, vertical = 28.dp),
+    ) {
+        // 左：我的设备（封面卡网格）。「附近」展开时这一列折叠成一颗「远程」胶囊
+        // （和手机端、桌面窄屏的 .nt-fold-toggle 同一个动作），附近列表占满整宽，点胶囊把设备这一列放回来
+        if (nearTab) {
+            TvKey(
+                label = stringResource(R.string.tab_connect),
+                icon = Icons.Outlined.DevicesOther,
+                accent = true,
+                wide = true,
+                modifier = Modifier.focusRequester(foldFocus),
+            ) { nearTab = false }
+        } else Column(Modifier.weight(1f).fillMaxHeight()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Logo(44.dp)
+                Spacer(Modifier.width(16.dp))
+                Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineMedium)
+                Spacer(Modifier.width(20.dp))
+                ServerPill(server)
+                Spacer(Modifier.weight(1f))
+                // 顶栏「＋」：控制码收进弹窗（桌面端顶栏那颗「＋」、手机端同一位置）
+                TvKey(icon = Icons.Outlined.Add, modifier = Modifier.focusRequester(addFocus)) { codeSheet = true }
+            }
+            Spacer(Modifier.height(18.dp))
+            Text(
+                stringResource(R.string.my_devices),
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 4.dp, bottom = 10.dp),
+            )
+            if (devices.isEmpty()) {
+                Text(stringResource(R.string.tv_recent_empty), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                // 和桌面端 .hc-grid 同一个形态：16:10 封面卡排成网格（电视屏宽两列，卡够大、遥控器好停）
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(2),
+                    modifier = Modifier.weight(1f),
+                    // 上下各留 12dp：焦点时的 1.03 放大加焦点白框会溢出卡片自己的布局边界，而网格只
+                    // 裁上下（滚动方向），首行顶边贴着网格顶边时白框上沿就被削掉——留出这段余量
+                    contentPadding = PaddingValues(vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    gridItems(devices, key = { it.code }) { d ->
+                        val focus = cardFocus.getOrPut(d.code) { FocusRequester() }
+                        TvDeviceCard(
+                            d = d,
+                            paper = papers[d.code],
+                            waiting = waitingCode == d.code,
+                            connecting = busy && session?.code == d.code,
+                            modifier = Modifier.focusRequester(focus),
+                            onDelete = { deleting = d },
+                        ) {
+                            if (waitingCode == d.code) app.endSession() else connect(d.code)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    stringResource(R.string.tv_device_delete_hint),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+        }
+
+        Spacer(Modifier.width(if (nearTab) 20.dp else 56.dp))
+
+        // 右：附近（同一局域网里可以直接连的，和桌面端右栏是同一件事）
+        Column(Modifier.weight(1f).fillMaxHeight()) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                // 右栏只有一颗「附近」胶囊（桌面端右栏的 .nt-near-toggle）：点开附近摊满整宽；
+                // 附近摊开后这一行不再有切换键，只剩设置
+                if (!nearTab) {
+                    TvKey(
+                        stringResource(R.string.near),
+                        wide = true,
+                        leading = { NearbyGlyph(26.dp) },
+                        modifier = Modifier.focusRequester(nearKeyFocus),
+                    ) { nearTab = true }
+                }
+                Spacer(Modifier.weight(1f))
+                TvKey(stringResource(R.string.tab_settings), icon = Icons.Outlined.Settings, wide = true) { onSettings() }
+            }
+            Spacer(Modifier.height(16.dp))
+            // 局域网直连的那一台（"附近"里点的）：只有它自己转圈，别的设备还能点
+            val lanAddr = session?.takeIf { it.code.isEmpty() }?.lanAddr
+            val lanConnecting = lanAddr != null &&
+                (phase is RemoteSession.Phase.Connecting || phase is RemoteSession.Phase.Reconnecting ||
+                    phase is RemoteSession.Phase.Live || phase is RemoteSession.Phase.WaitingHost)
+            // 只有空态才需要一行说明：有对端时列表直接顶上，不再重复一个"附近"标题
+            if (peers.isEmpty()) {
+                Text(
+                    stringResource(R.string.near_empty),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Spacer(Modifier.height(10.dp))
+            }
+            LazyColumn(
+                Modifier.weight(1f, fill = false),
+                // 和设备卡网格同理：留一点上下余量，首行/末行焦点放大时白框上沿才不会被列表边界削掉
+                contentPadding = PaddingValues(vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                items(peers, key = { it.id }) { d ->
+                    val mine = lanConnecting && lanAddr == d.addr
+                    TvNearCard(d, connecting = mine) {
+                        // 正在连的就是它：不重复发；连的是别的一台：直接换成这一台
+                        if (!mine) app.startLanSession(d.addr, d.title)
+                    }
+                }
+            }
+        }
+    }
+
+    if (codeSheet) {
+        TvCodeSheet(
+            code = code,
+            busy = busy,
+            error = error,
+            pairing = pairingFor != null,
+            firstKey = firstKey,
+            onType = { type(it) },
+            onDropLast = { code = code.dropLast(1); error = null },
+            onConnect = { connect(code) },
+            // 关弹窗就是放弃这次连接：配对模式一并退掉，不然下次打开还会拿输的码去配上次那台
+            onDismiss = { codeSheet = false; code = ""; error = null; pairingFor = null },
+        )
+    }
+
+    deleting?.let { d ->
+        val focus = remember { FocusRequester() }
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text(stringResource(R.string.device_delete_title)) },
+            text = { Text(stringResource(R.string.device_delete_text, d.title().ifBlank { Code.format(d.code) })) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        deleting = null
+                        delete(d)
+                    },
+                    modifier = Modifier.focusRequester(focus),
+                ) { Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text(stringResource(R.string.cancel)) } },
+        )
+        LaunchedEffect(Unit) {
+            delay(100)
+            runCatching { focus.requestFocus() }
+        }
+    }
+}
+
+/**
+ * 一台保存的设备：和桌面端 `.hc-card` 同一个形态——16:10 一整块封面（真壁纸 → 该系统的渐变底），
+ * 名字与状态压在封面下沿。确认键：连接；长按确认键 / 菜单键：删除（松开之后才弹出确认，
+ * 免得这次的松开落到对话框的按钮上）
+ */
+@Composable
+private fun TvDeviceCard(
+    d: SavedDevice,
+    paper: ImageBitmap?,
+    waiting: Boolean,
+    connecting: Boolean,
+    modifier: Modifier = Modifier,
+    onDelete: () -> Unit,
+    onClick: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    var focused by remember { mutableStateOf(false) }
+    val longPress = remember { booleanArrayOf(false) }
+    val shape = RoundedCornerShape(18.dp)
+    Box(
+        modifier
+            .fillMaxWidth()
+            .aspectRatio(16f / 10f)
+            .scale(if (focused) 1.03f else 1f)
+            .onFocusChanged { focused = it.isFocused }
+            .onPreviewKeyEvent { e ->
+                val k = e.key.nativeKeyCode
+                when {
+                    k == AndroidKeyEvent.KEYCODE_MENU -> {
+                        if (e.type == KeyEventType.KeyUp) onDelete()
+                        true
+                    }
+                    k == AndroidKeyEvent.KEYCODE_DPAD_CENTER || k == AndroidKeyEvent.KEYCODE_ENTER || k == AndroidKeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                        when (e.type) {
+                            // 按住不放时系统会重复发按下事件（大约半秒之后）：算长按
+                            KeyEventType.KeyDown -> longPress[0] = e.nativeKeyEvent.repeatCount > 0
+                            KeyEventType.KeyUp -> {
+                                if (longPress[0]) onDelete() else onClick()
+                                longPress[0] = false
+                            }
+                        }
+                        true
+                    }
+                    else -> false
+                }
+            }
+            // 外接鼠标：左键就是「连这台」，按住不放和遥控器长按确认键一样是删（行内删除键已经去掉）
+            .pointerTapLong(onClick = { if (!connecting) onClick() }, onLongPress = onDelete)
+            .focusable(),
+    ) {
+        // 内容层：圆角裁剪只裁封面和压在上面的文字（等于 .hc-cover 的 overflow: hidden），
+        // 焦点白框留在这一层外面画，不然描边会被圆角裁掉一半
+        Box(
+            Modifier
+                .matchParentSize()
+                .clip(shape)
+                .background(paperBrush(d.hostOs)),
+        ) {
+            // 封面：对方那台电脑真实的桌面壁纸；没连过（还没收到）就留该系统的渐变底
+            if (paper != null) {
+                Image(paper, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+            }
+            // 下沿压一层黑：封面明暗不定，名字和状态才压得住（等于桌面端 .hc-body 的文字阴影）
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.58f)))),
+            )
+            Column(
+                Modifier
+                    .align(Alignment.BottomStart)
+                    // 右边留 30dp：连接中的转圈压在右下角，字得躲开它
+                    .padding(start = 14.dp, end = 30.dp, bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text(
+                    d.title().ifBlank { Code.format(d.code) },
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = TextStyle(shadow = coverShadow),
+                )
+                val sub = when {
+                    waiting -> stringResource(R.string.device_waiting_tv)
+                    connecting -> stringResource(R.string.connecting)
+                    else -> listOf(Code.format(d.code), d.hostOs, Messages.ago(ctx, d.lastUsed))
+                        .filter { it.isNotBlank() }
+                        .joinToString(" · ")
+                }
+                Text(
+                    sub,
+                    fontSize = 12.sp,
+                    color = if (waiting) Brand.warn else Color.White.copy(alpha = 0.78f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = TextStyle(shadow = coverShadow),
+                )
+            }
+            if (connecting) {
+                Box(Modifier.align(Alignment.BottomEnd).padding(end = 14.dp, bottom = 14.dp)) {
+                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Color.White)
+                }
+            }
+        }
+        // 焦点白框：和桌面端 .hc-card:focus-visible 的 outline 同一个意思——单独一层画在裁剪之外，
+        // 2dp 一整圈四边都看得见（原先跟封面一起被 clip，边缘只剩半宽、圆角处还会缺一块）
+        Box(
+            Modifier
+                .matchParentSize()
+                .border(2.dp, if (focused) Color.White else Color.Transparent, shape),
+        )
+    }
+}
+
+/**
+ * 控制码弹窗：顶栏「＋」唤起。首页不再常驻输入框——和桌面端把添加设备收进 `AddDialog`、
+ * 手机端收进顶栏「＋」的 sheet 是同一个动作。遥控器的数字键照样能直接输。
+ */
+@Composable
+private fun TvCodeSheet(
+    code: String,
+    busy: Boolean,
+    error: String?,
+    pairing: Boolean,
+    firstKey: FocusRequester,
+    onType: (Char) -> Unit,
+    onDropLast: () -> Unit,
+    onConnect: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface) {
+            Column(
+                Modifier
+                    .padding(horizontal = 30.dp, vertical = 26.dp)
+                    // 弹窗是独立的窗口，首页那层按键拦截收不到这里的事件：遥控器的数字键在这儿接
+                    .onPreviewKeyEvent { e ->
+                        if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        val k = e.key.nativeKeyCode
+                        when {
+                            k in AndroidKeyEvent.KEYCODE_0..AndroidKeyEvent.KEYCODE_9 -> {
+                                onType('0' + (k - AndroidKeyEvent.KEYCODE_0)); true
+                            }
+                            k in AndroidKeyEvent.KEYCODE_NUMPAD_0..AndroidKeyEvent.KEYCODE_NUMPAD_9 -> {
+                                onType('0' + (k - AndroidKeyEvent.KEYCODE_NUMPAD_0)); true
+                            }
+                            k == AndroidKeyEvent.KEYCODE_DEL -> {
+                                onDropLast(); true
+                            }
+                            else -> false
+                        }
+                    }
+            ) {
+                Text(
+                    stringResource(if (pairing) R.string.pairing_title else R.string.tv_enter_code),
+                    style = MaterialTheme.typography.titleLarge,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    stringResource(if (pairing) R.string.pairing_hint else R.string.tv_enter_code_hint),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+                Spacer(Modifier.height(14.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    for (i in 0 until 6) {
+                        if (i == 3) Spacer(Modifier.width(8.dp))
+                        val cell = RoundedCornerShape(12.dp)
+                        Box(
+                            Modifier
+                                .size(width = 50.dp, height = 56.dp)
+                                // 格子只放一位数字，不需要圆角裁剪：裁了只会把 2dp 高亮描边削掉一半
+                                .background(MaterialTheme.colorScheme.surfaceContainerHighest, cell)
+                                .border(
+                                    2.dp,
+                                    if (error != null) MaterialTheme.colorScheme.error else if (i == code.length) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                    cell,
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(code.getOrNull(i)?.toString() ?: "", fontFamily = Mono, fontSize = 30.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    if (busy) {
+                        Spacer(Modifier.width(20.dp))
+                        CircularProgressIndicator(Modifier.size(32.dp))
+                    }
+                }
+                Text(
+                    error ?: "",
+                    color = if (error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    modifier = Modifier.padding(top = 6.dp).height(22.dp),
+                )
+                Spacer(Modifier.height(6.dp))
+                // 数字键盘
+                val rows = listOf("123", "456", "789")
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    rows.forEachIndexed { r, row ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            row.forEachIndexed { c, d ->
+                                TvKey(d.toString(), if (r == 0 && c == 0) Modifier.focusRequester(firstKey) else Modifier) { onType(d) }
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        TvKey(icon = Icons.AutoMirrored.Outlined.Backspace) { onDropLast() }
+                        TvKey("0") { onType('0') }
+                        TvKey(stringResource(R.string.connect), accent = true, enabled = code.length == 6 && !busy, wide = true) { onConnect() }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 设备卡封面底：真壁纸还没拿到时，用这台电脑那套系统的渐变（对应桌面端 Cover 的 gradient 档） */
+private fun paperBrush(os: String?): Brush = when (OsKind.of(os)) {
+    OsKind.MAC -> Home.wallpaperMac
+    OsKind.WINDOWS -> Home.wallpaperWindows
+    OsKind.LINUX -> Home.wallpaperLinux
+    OsKind.IOS -> Home.wallpaperIOS
+    OsKind.ANDROID -> Home.wallpaperAndroid
+    OsKind.UNKNOWN -> Home.wallpaperGeneric
+}
+
+/** 封面上的字：一层淡阴影，浅色壁纸上也读得清 */
+private val coverShadow = Shadow(color = Color.Black.copy(alpha = 0.45f), offset = Offset(0f, 1f), blurRadius = 4f)
+
+/**
+ * 外接鼠标的点击。遥控器走 [clickOnCenter]，鼠标是另一条路：Android 不会把鼠标左键翻译成「确认键」，
+ * 界面上没有指针手势就一点反应都没有——首页敲控制码、选设备、开关都得能用鼠标点
+ */
+fun Modifier.pointerTap(onClick: () -> Unit): Modifier = pointerInput(Unit) {
+    detectTapGestures(onTap = { onClick() })
+}
+
+/** 鼠标点一下 = 点击，按住不放 = 长按（设备卡：长按删，和遥控器长按确认键同一件事） */
+fun Modifier.pointerTapLong(onClick: () -> Unit, onLongPress: () -> Unit): Modifier = pointerInput(Unit) {
+    detectTapGestures(onTap = { onClick() }, onLongPress = { onLongPress() })
+}
+
+/** 遥控器的确认键 / 回车 = 点击 */
+fun Modifier.clickOnCenter(onClick: () -> Unit): Modifier = onPreviewKeyEvent { e ->
+    val k = e.key.nativeKeyCode
+    if (k == AndroidKeyEvent.KEYCODE_DPAD_CENTER || k == AndroidKeyEvent.KEYCODE_ENTER || k == AndroidKeyEvent.KEYCODE_NUMPAD_ENTER) {
+        if (e.type == KeyEventType.KeyUp) onClick()
+        true
+    } else {
+        false
+    }
+}
+
+@Composable
+private fun TvKey(
+    label: String? = null,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    /** 非 `ImageVector` 的自绘图标（如绿色圆底的「附近」`NearbyGlyph`），画在文字前面 */
+    leading: (@Composable () -> Unit)? = null,
+    accent: Boolean = false,
+    enabled: Boolean = true,
+    wide: Boolean = false,
+    height: androidx.compose.ui.unit.Dp = 48.dp,
+    onClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val bg = when {
+        focused -> Color.White
+        accent && enabled -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    val fg = when {
+        focused -> Color(0xFF1C1C1C)
+        !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    Row(
+        modifier
+            .height(height)
+            .then(if (wide) Modifier else Modifier.width(if (label != null && label.length > 1) 120.dp else 76.dp))
+            .scale(if (focused) 1.06f else 1f)
+            .clip(RoundedCornerShape(14.dp))
+            .background(bg)
+            .onFocusChanged { focused = it.isFocused }
+            .clickOnCenter { if (enabled) onClick() }
+            .pointerTap { if (enabled) onClick() }
+            .focusable()
+            .padding(horizontal = 18.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        icon?.let { Icon(it, label, tint = fg) }
+        leading?.let { it(); if (label != null) Spacer(Modifier.width(10.dp)) }
+        if (icon != null && label != null && wide) Spacer(Modifier.width(10.dp))
+        if (label != null && (icon == null || wide)) Text(label, color = fg, fontSize = 22.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+@Composable
+private fun TvSettings(onBack: () -> Unit) {
+    val app = QhandApp.instance
+    // 「连接默认」是一整页：跟服务器那几项不一样，它是即时生效的，自己订阅设置（见 [TvConnDefaults]）
+    var connDefaults by remember { mutableStateOf(false) }
+    if (connDefaults) {
+        TvConnDefaults(onBack = { connDefaults = false })
+        return
+    }
+    val s = app.settings.value
+    var server by remember { mutableStateOf(s.server) }
+    var fp by remember { mutableStateOf(s.fingerprint) }
+    var name by remember { mutableStateOf(s.deviceName) }
+    val serverOk = validServer(server)
+    val fpError = Native.checkFingerprint(fp)
+    val first = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
+    // 设置页是一整屏：它本身占最低层级，里面若还开着面板由 DismissStack 先关内层
+    BackToDismiss(onEmpty = { onBack(); true })
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 96.dp, vertical = 28.dp),
+    ) {
+        Text(stringResource(R.string.tab_settings), style = MaterialTheme.typography.headlineMedium)
+        Spacer(Modifier.height(24.dp))
+        OutlinedTextField(
+            value = server,
+            onValueChange = { server = it },
+            label = { Text(stringResource(R.string.server_address)) },
+            isError = !serverOk,
+            supportingText = { Text(if (serverOk) stringResource(R.string.server_address_hint) else stringResource(R.string.server_address_invalid)) },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+            modifier = Modifier.fillMaxWidth().focusRequester(first),
+        )
+        OutlinedTextField(
+            value = fp,
+            onValueChange = { fp = it },
+            label = { Text(stringResource(R.string.server_fingerprint)) },
+            isError = fpError != null,
+            supportingText = { Text(if (fpError != null) stringResource(R.string.fingerprint_invalid) else stringResource(R.string.fingerprint_hint)) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = name,
+            onValueChange = { name = it },
+            label = { Text(stringResource(R.string.device_name)) },
+            placeholder = { Text(app.settings.deviceName()) },
+            supportingText = { Text(stringResource(R.string.device_name_hint)) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(16.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            TvKey(stringResource(R.string.save), accent = true, enabled = serverOk && fpError == null, wide = true) {
+                app.updateSettings {
+                    // 改了指纹：第一次连接时记下的那个也不要了（清空指纹 = 下次连接时重新记）
+                    val reset = fp.trim() != it.fingerprint
+                    it.copy(
+                        server = server.trim(),
+                        fingerprint = fp.trim(),
+                        deviceName = name.trim(),
+                        trustedServer = if (reset) "" else it.trustedServer,
+                        trustedFp = if (reset) "" else it.trustedFp,
+                    )
+                }
+                onBack()
+            }
+            TvKey(stringResource(R.string.cancel), wide = true) { onBack() }
+        }
+        Spacer(Modifier.height(20.dp))
+        // 电视上没有手机那套设置页：画质 / 帧率 / 编码 / 防窥 / 选路这组「连接默认」只能从这里进
+        // （手机端的入口在设置页「视频与画面」「网络与设备」里，写的是同一份 Settings）
+        TvSettingRow(
+            title = stringResource(R.string.conn_defaults),
+            summary = "${connRateText(s)} · ${stringResource(R.string.fps_value, s.fps)} · ${routeName(s.route)}",
+        ) { connDefaults = true }
+        Spacer(Modifier.height(24.dp))
+        Text(stringResource(R.string.data_note), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            stringResource(R.string.version_value, app.packageManager.getPackageInfo(app.packageName, 0).versionName ?: "", Native.protocolVersion()),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/**
+ * 电视上的一行设置：左边标题、右边当前值，确认键（或鼠标点一下）打开。
+ * 焦点高亮和 [TvKey] 同一套（白底黑字 + 放大），遥控器一眼看得出停在哪一行。
+ */
+@Composable
+private fun TvSettingRow(
+    title: String,
+    summary: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val bg = if (focused) Color.White else MaterialTheme.colorScheme.surfaceContainerHigh
+    val fg = if (focused) Color(0xFF1C1C1C) else MaterialTheme.colorScheme.onSurface
+    val sub = if (focused) Color(0xFF1C1C1C) else MaterialTheme.colorScheme.onSurfaceVariant
+    Row(
+        modifier
+            .fillMaxWidth()
+            .height(60.dp)
+            .scale(if (focused) 1.02f else 1f)
+            .clip(RoundedCornerShape(14.dp))
+            .background(bg)
+            .onFocusChanged { focused = it.isFocused }
+            .clickOnCenter { onClick() }
+            .pointerTap { onClick() }
+            .focusable()
+            .padding(horizontal = 20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, color = fg, fontSize = 22.sp, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.weight(1f))
+        Text(summary, color = sub, fontSize = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Spacer(Modifier.width(10.dp))
+        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = fg)
+    }
+}
+
+/**
+ * 电视上的「连接默认」：每次连接开始时用的那套参数。
+ *
+ * 手机端的入口在设置页的「视频与画面」（画质 / 帧率 / 编码 / 防窥）和「网络与设备」（选路）里；
+ * 电视上没有那个设置页，于是单开一页，对话框直接复用手机端那一套，写的是同一份 [Settings]
+ * （[app.qhand.android.controller.RemoteSession] 开局按 preset / fps / bitrateKbps / codec /
+ * privacy / route 开画质、防窥与选路）。改完只影响下一次连接，不打断正在跑的会话。
+ */
+@Composable
+private fun TvConnDefaults(onBack: () -> Unit) {
+    val app = QhandApp.instance
+    val s by app.settings.flow.collectAsState()
+    var dialog by remember { mutableStateOf<String?>(null) }
+    val first = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
+    // 整屏页占最低层级：里面开着对话框时，返回键先关对话框（和手机端设置页同一套）
+    BackToDismiss(onEmpty = { onBack(); true })
+    val onText = stringResource(R.string.on)
+    val offText = stringResource(R.string.off)
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 96.dp, vertical = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TvKey(icon = Icons.AutoMirrored.Outlined.ArrowBack) { onBack() }
+            Spacer(Modifier.width(16.dp))
+            Text(stringResource(R.string.conn_defaults), style = MaterialTheme.typography.headlineMedium)
+        }
+        Spacer(Modifier.height(10.dp))
+        // 码率滑块吸上档位就记 preset（码率交回给这一档、记 0），停在自由值就只记 bitrateKbps —— 与手机端同一套规则
+        TvSettingRow(
+            title = stringResource(R.string.default_quality),
+            summary = connRateText(s),
+            modifier = Modifier.focusRequester(first),
+        ) { dialog = "rate" }
+        TvSettingRow(stringResource(R.string.quality_fps), stringResource(R.string.fps_value, s.fps)) { dialog = "fps" }
+        TvSettingRow(stringResource(R.string.codec), codecSettingName(s.codec)) { dialog = "codec" }
+        TvSettingRow(stringResource(R.string.privacy_toggle), if (s.privacy) onText else offText) { dialog = "privacy" }
+        TvSettingRow(stringResource(R.string.route_pref), routeName(s.route)) { dialog = "route" }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            stringResource(R.string.conn_defaults_note),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium,
+        )
+    }
+
+    when (dialog) {
+        "rate" -> RateDialog(
+            title = stringResource(R.string.default_quality),
+            kbps = if (s.bitrateKbps > 0) s.bitrateKbps else Preset.of(s.preset).rateKbps,
+            onDismiss = { dialog = null },
+            onPick = { kbps ->
+                dialog = null
+                val p = Preset.ofKbps(kbps)
+                app.updateSettings {
+                    if (p != null) it.copy(preset = p.id, bitrateKbps = 0)
+                    else it.copy(bitrateKbps = kbps)
+                }
+            },
+        )
+        "fps" -> ChoiceDialog(
+            title = stringResource(R.string.quality_fps),
+            options = Settings.FPS_LEVELS,
+            selected = s.fps,
+            label = { f -> Text(stringResource(R.string.fps_value, f)) },
+            onDismiss = { dialog = null },
+            onSelect = { f ->
+                dialog = null
+                // 只决定下次连接的帧率：会话里画质面板改的那一档只对这次有效（同手机端、桌面端）
+                app.updateSettings { it.copy(fps = f) }
+            },
+        )
+        "codec" -> {
+            // 本机解码器能解的格式：静态集合，进对话框时读一次
+            val decodable = remember { VideoDecoder.decodable.toSet() }
+            // 第一项是「自动」（存空字符串：双方都支持时用压缩率最高的），其余按压缩率从高到低
+            ChoiceDialog(
+                title = stringResource(R.string.codec),
+                options = listOf("") + Codec.PRIORITY.map { it.wire },
+                selected = Codec.fromWire(s.codec)?.wire ?: "",
+                label = { wire ->
+                    val c = Codec.fromWire(wire)
+                    Column {
+                        Text(c?.label ?: stringResource(R.string.codec_auto))
+                        if (c != null && c !in decodable) {
+                            Text(
+                                stringResource(R.string.codec_undecodable),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                },
+                onDismiss = { dialog = null },
+                onSelect = { wire ->
+                    dialog = null
+                    app.updateSettings { it.copy(codec = wire) }
+                },
+            )
+        }
+        "privacy" -> ChoiceDialog(
+            title = stringResource(R.string.privacy_toggle),
+            options = listOf(false, true),
+            selected = s.privacy,
+            label = { on -> Text(if (on) onText else offText) },
+            onDismiss = { dialog = null },
+            onSelect = { on ->
+                dialog = null
+                app.updateSettings { it.copy(privacy = on) }
+            },
+        )
+        "route" -> ChoiceDialog(
+            title = stringResource(R.string.route_pref),
+            options = Settings.ROUTES,
+            selected = s.route,
+            label = { id -> Text(routeName(id)) },
+            onDismiss = { dialog = null },
+            onSelect = { id ->
+                dialog = null
+                // 选路偏好只影响下面这次连接（含重连），不打断当前会话
+                app.updateSettings { it.copy(route = id) }
+            },
+        )
+    }
+}
+
+/**
+ * "附近"里的一台（同一局域网、不用控制码直连）：卡片本身不接确认键，只有卡片里那颗「连接」
+ * 按钮才发起连接——遥控器把焦点移到按钮上再按确认，鼠标同理只认按钮。
+ * 对方不接受连接 / 正被别人用着时按不动，和手机端、桌面端一个判断。
+ */
+@Composable
+private fun TvNearCard(
+    d: LanDevice,
+    connecting: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val enabled = d.accepting && !d.busy && !connecting
+    val connectToLabel = stringResource(R.string.connect_to, d.title)
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(18.dp)
+    // 和首页设备卡同一套结构：外层只管放大/焦点，内层负责圆角裁剪，白框单独一层画在外面。
+    // 焦点跟着那颗「连接」按钮走（卡片上唯一可聚焦的东西），所以整卡的放大与白框仍然照旧
+    Box(
+        modifier
+            .fillMaxWidth()
+            .scale(if (focused) 1.03f else 1f),
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(
+                    if (focused) MaterialTheme.colorScheme.surfaceContainerHighest
+                    else MaterialTheme.colorScheme.surfaceContainer,
+                )
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OsAvatar(d.os, 52.dp)
+            Spacer(Modifier.width(16.dp))
+            Column(Modifier.weight(1f)) {
+                Text(d.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    listOf(d.os, d.addr).filter { it.isNotBlank() }.joinToString(" · "),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                )
+                when {
+                    d.busy && !connecting -> Text(stringResource(R.string.near_busy), color = Brand.warn, style = MaterialTheme.typography.bodyMedium)
+                    !d.accepting -> Text(
+                        stringResource(R.string.near_not_accepting),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Button(
+                onClick = onClick,
+                enabled = enabled,
+                shape = RoundedCornerShape(14.dp),
+                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 9.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                ),
+                // 电视上这颗按钮是卡片里唯一的落点：焦点走它，读屏也念它
+                modifier = Modifier
+                    .onFocusChanged { focused = it.isFocused }
+                    .semantics { contentDescription = connectToLabel },
+            ) {
+                if (connecting) {
+                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Text(stringResource(R.string.connecting), style = MaterialTheme.typography.bodyMedium)
+                } else {
+                    Text(stringResource(R.string.connect), style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        }
+        // 焦点白框：画在裁剪层之外，2dp 完整一圈（原先跟在 .clip 后面，只剩半个描边）
+        Box(
+            Modifier
+                .matchParentSize()
+                .border(2.dp, if (focused) Color.White else Color.Transparent, shape),
+        )
+    }
+}

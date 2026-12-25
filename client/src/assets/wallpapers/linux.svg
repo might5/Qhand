@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" width="960" height="540">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0.7" y2="1">
+      <stop offset="0" stop-color="#2A0A24" />
+      <stop offset="0.55" stop-color="#4A1233" />
+      <stop offset="1" stop-color="#160618" />
+    </linearGradient>
+    <linearGradient id="hill1" x1="0" y1="0" x2="0.4" y2="1">
+      <stop offset="0" stop-color="#F0863A" stop-opacity="0.95" />
+      <stop offset="1" stop-color="#8E2547" stop-opacity="0.95" />
+    </linearGradient>
+    <linearGradient id="hill2" x1="0" y1="0" x2="0.5" y2="1">
+      <stop offset="0" stop-color="#5B1550" />
+      <stop offset="1" stop-color="#2A0A2C" />
+    </linearGradient>
+    <radialGradient id="sun" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#FFC07A" stop-opacity="0.85" />
+      <stop offset="1" stop-color="#FFA25C" stop-opacity="0" />
+    </radialGradient>
+    <filter id="soft" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="18" />
+    </filter>
+  </defs>
+  <rect width="960" height="540" fill="url(#bg)" />
+  <ellipse cx="640" cy="230" rx="240" ry="180" fill="url(#sun)" />
+  <g filter="url(#soft)">
+    <path d="M0 420 C 170 300 300 330 470 372 C 640 414 780 330 960 372 L960 540 L0 540 Z" fill="url(#hill1)" opacity="0.9" />
+    <path d="M0 452 C 200 400 360 452 520 470 C 700 490 820 448 960 462 L960 540 L0 540 Z" fill="url(#hill2)" />
+  </g>
+</svg>

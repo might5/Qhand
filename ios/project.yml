@@ -1,0 +1,156 @@
+# Qhand iOS 工程（XcodeGen：`xcodegen generate` 生成 Qhand.xcodeproj，见 ../docs/ios.zh-CN.md）
+name: Qhand
+options:
+  bundleIdPrefix: app.qhand
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+  developmentLanguage: zh-Hans
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.4.12-rc.36"
+    CURRENT_PROJECT_VERSION: "1"
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: ""
+    "CODE_SIGN_IDENTITY[sdk=iphonesimulator*]": "-"
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+    ENABLE_BITCODE: NO
+    # Rust 核心：静态库按 SDK 放在 build/rust/<平台>，C 头文件和 module map 在 native/include
+    LIBRARY_SEARCH_PATHS: "$(PROJECT_DIR)/build/rust/$(PLATFORM_NAME)"
+    SWIFT_INCLUDE_PATHS: "$(PROJECT_DIR)/native/include"
+    OTHER_LDFLAGS: "-lqhand_ios"
+    # 编译时写进去的默认服务器和证书指纹（和桌面版、Android 一样，可以在设置里改）
+    QHAND_SERVER: ""
+    QHAND_SERVER_FP: ""
+    APP_GROUP: group.app.qhand.ios
+
+targets:
+  Qhand:
+    type: application
+    platform: iOS
+    supportedDestinations: [iOS]
+    sources:
+      - path: Qhand
+      - path: Shared
+    preBuildScripts:
+      - name: Rust core
+        script: '"$PROJECT_DIR/scripts/build-rust.sh" "$PLATFORM_NAME" release'
+        basedOnDependencyAnalysis: false
+    dependencies:
+      - target: QhandBroadcast
+        embed: true
+      - sdk: VideoToolbox.framework
+      - sdk: ReplayKit.framework
+      - sdk: GameController.framework
+      - sdk: AudioToolbox.framework
+    entitlements:
+      path: Qhand/Qhand.entitlements
+      properties:
+        com.apple.security.application-groups: ["group.app.qhand.ios"]
+    info:
+      path: Qhand/Info.plist
+      properties:
+        CFBundleDisplayName: Qhand
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        # HIG — Localization：先把「支持哪些语言」声明出来（N1）。
+        # 声明之后系统「设置 > Qhand > 语言」才会出现可选项，也会按语言挑对应的本地化资源；
+        # 界面文案仍走现有的 `L.t`（不迁 String Catalog），这里只是把语言清单交给系统。
+        # 显式钉住开发语言：`options.developmentLanguage` 已经设成 zh-Hans，
+        # 但 Info.plist 里那条是 `$(DEVELOPMENT_LANGUAGE)` 变量，这里写死避免构建设置被覆盖时漂移
+        CFBundleDevelopmentRegion: zh-Hans
+        CFBundleLocalizations: [zh-Hans, en]
+        LSRequiresIPhoneOS: true
+        UILaunchScreen:
+          UIColorName: LaunchBackground
+        UIApplicationSupportsIndirectInputEvents: true
+        CADisableMinimumFrameDurationOnPhone: true
+        UIRequiresFullScreen: false
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: false
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        NSLocalNetworkUsageDescription: "Qhand 会尝试在局域网里和对方设备直连，画面和声音不再绕道服务器，延迟更低。"
+        NSBonjourServices: [_qhand._tcp]
+        NSMicrophoneUsageDescription: "只在你打开“麦克风”时把声音转发给正在控制的电脑，供那里的会议软件和语音输入使用。"
+        CFBundleURLTypes:
+          - CFBundleURLName: app.qhand.ios
+            CFBundleURLSchemes: [qhand]
+        QhandServer: "$(QHAND_SERVER)"
+        QhandServerFingerprint: "$(QHAND_SERVER_FP)"
+        QhandAppGroup: "$(APP_GROUP)"
+        QhandBroadcastExtension: "$(PRODUCT_BUNDLE_IDENTIFIER).broadcast"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.qhand.ios
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+
+  QhandBroadcast:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Broadcast
+      - path: Shared
+    preBuildScripts:
+      - name: Rust core
+        script: '"$PROJECT_DIR/scripts/build-rust.sh" "$PLATFORM_NAME" release'
+        basedOnDependencyAnalysis: false
+    dependencies:
+      - sdk: VideoToolbox.framework
+      - sdk: ReplayKit.framework
+      - sdk: AudioToolbox.framework
+    entitlements:
+      path: Broadcast/Broadcast.entitlements
+      properties:
+        com.apple.security.application-groups: ["group.app.qhand.ios"]
+    info:
+      path: Broadcast/Info.plist
+      properties:
+        CFBundleDisplayName: Qhand
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        QhandServer: "$(QHAND_SERVER)"
+        QhandServerFingerprint: "$(QHAND_SERVER_FP)"
+        QhandAppGroup: "$(APP_GROUP)"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.broadcast-services-upload
+          NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).SampleHandler"
+          RPBroadcastProcessMode: RPBroadcastProcessModeSampleBuffer
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.qhand.ios.broadcast
+        TARGETED_DEVICE_FAMILY: "1,2"
+        APPLICATION_EXTENSION_API_ONLY: YES
+
+  QhandTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+    dependencies:
+      - target: Qhand
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.qhand.ios.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Qhand.app/Qhand"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+
+schemes:
+  Qhand:
+    build:
+      targets:
+        Qhand: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - QhandTests
+    archive:
+      config: Release

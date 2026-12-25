@@ -1,0 +1,116 @@
+name: Build web image
+
+# 网页控制台（控制端跑在容器里）的镜像：推到 ghcr.io/<owner>/qhand-web，同时把镜像存成 tar.gz
+# 挂在 Release 上（没网 / 不想登录 GHCR 时 docker load 进去就能用）。
+# 2026-11-24：客户端触控显隐改动（a390142）未触发本流水线，用本文件改动重新构建 web 镜像。
+# 只构建 linux/amd64：NAS、家里的小服务器基本都是 x86_64；要 arm64 的话在 platforms 里加 linux/arm64
+# （走 QEMU，Rust 编译会慢很多）。
+permissions:
+  contents: write
+  packages: write
+
+on:
+  # 发布统一走 git tag（见 release.yml，与上游一致）：一个版本对应一个 Release，老产物不会被后续构建覆盖。
+  # 本文件只保留手动/被 build-all 调用的入口，产物挂到 CI 临时 tag，不碰正式版本 Release。
+  workflow_dispatch:
+  workflow_call:
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      # 发布版本的版本号以 tag 为准（和桌面端 / 移动端一致）：原来只读 web/Cargo.toml，
+      # 清单里的版本忘了跟着 tag 升，镜像 tag 就停在老版本（v0.4.6-rc.3 时镜像还是 rc.2）。
+      # 现在 tag 运行时用 tag 的版本并把清单同步过来，镜像里的二进制与网页显示的版本才是这次的。
+      - name: 版本号
+        id: ver
+        run: |
+          VER=""
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [[ "${GITHUB_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]; then
+            VER="${GITHUB_REF_NAME#v}"
+            node .github/scripts/set-version.mjs "$VER"
+          else
+            VER=$(sed -n 's/^version *= *"\(.*\)".*/\1/p' web/Cargo.toml | head -1)
+          fi
+          echo "web 版本号：$VER"
+          [ -n "$VER" ] || { echo "没能确定 web 版本号"; exit 1; }
+          echo "ver=$VER" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 镜像标签
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/qhand-web
+          tags: |
+            type=raw,value=latest
+            type=raw,value=${{ steps.ver.outputs.ver }}
+            type=raw,value=${{ steps.ver.outputs.ver }}-build-${{ github.run_number }}
+            type=sha,format=short
+
+      # 构建一次、留在本地：既能 docker save 成 tar.gz，也省得为推镜像再编一遍 Rust
+      - name: 构建镜像
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -o pipefail
+          ARGS=()
+          while IFS= read -r t; do [ -n "$t" ] && ARGS+=(--tag "$t"); done <<< "$TAGS"
+          docker buildx build --platform linux/amd64 "${ARGS[@]}" \
+            --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" \
+            --cache-from type=gha --cache-to type=gha,mode=max \
+            --load -f web/Dockerfile . 2>&1 | tee build.log
+
+      # 失败时把完整构建日志放进一个临时 Release（本机拿不到 Actions 日志时靠它定位）
+      - name: 失败时贴出构建日志
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tail -c 300000 build.log > build-log.txt 2>/dev/null || true
+          gh release create "debug-web-${{ github.run_number }}" build-log.txt \
+            --title "debug web build ${{ github.run_number }}" --notes "构建失败时的 docker build 日志" || true
+
+      - name: 推到 GHCR
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          while IFS= read -r tag; do
+            [ -n "$tag" ] || continue
+            echo "推送 $tag"
+            docker push "$tag"
+          done <<< "$TAGS"
+
+      - name: 存成 tar.gz（离线 load 用）
+        run: |
+          VER="${{ steps.ver.outputs.ver }}"
+          FILE="qhand-web_${VER}_amd64.tar.gz"
+          docker save "ghcr.io/${{ github.repository_owner }}/qhand-web:${VER}" | gzip -1 > "$FILE"
+          ls -lh "$FILE"
+
+      - name: 挂到统一 Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VER="${{ steps.ver.outputs.ver }}"
+          bash .github/scripts/release-upload.sh "$VER" "qhand-web_${VER}_amd64.tar.gz"
+
+      # 构建成功后把以前失败时留下的调试 Release 清掉
+      - name: 清理调试 Release
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release list --limit 100 --json tagName --jq '.[].tagName' \
+            | grep '^debug-web-' \
+            | xargs -r -n1 gh release delete --yes --cleanup-tag || true

@@ -1,0 +1,41 @@
+# Qhand 网页控制台：控制端跑在容器里，用浏览器打开一个端口就能远程控制
+#   启动：QHAND_SERVER=relay.example.com:4433 QHAND_SERVER_FP=<指纹> docker compose up -d
+#        （也可以把这些变量写进本目录的 .env 文件，见 .env.example）
+#   打开：在这台电脑上用 http://localhost:8080 ，在其它电脑上用 https://<这台电脑的地址>:8080
+#        （自签名证书，浏览器第一次会提示不安全，确认继续即可）
+name: qhand-web
+services:
+  qhand-web:
+    build:
+      context: ..
+      dockerfile: web/Dockerfile
+    # 从源码构建的镜像名。改用 CI 构建好的镜像（linux/amd64，见 docs/deploy.zh-CN.md）时，
+    # 删掉下面两行 build:，把这里换成 image: ghcr.io/might5/qhand-web:latest
+    image: qhand-web:latest
+    container_name: qhand-web
+    restart: unless-stopped
+    ports:
+      - "${QHAND_WEB_PORT:-8080}:8080" # HTTP 和 HTTPS 共用这一个端口（TCP）
+    volumes:
+      # 网页的自签名 HTTPS 证书（保持不变，浏览器就不会每次都提示）、第一次连上中转服务器时记下的证书指纹、
+      # 网页控制台的端到端加密身份（controller-key.txt：配对过的电脑靠它认出这个网页控制台，删掉了就要重新配对）、
+      # "我的设备"（devices.json：浏览器里不存，换浏览器、清站点数据都还在，权限 600）
+      - ./data:/data
+    environment:
+      # 中转服务器地址（host:port，UDP）
+      QHAND_SERVER: ${QHAND_SERVER:?set QHAND_SERVER to the relay server address, e.g. relay.example.com:4433}
+      # 中转服务器的证书指纹（docker compose logs qhand | grep fingerprint）。留空则第一次连上时记下服务器的证书
+      # （data/server-trust.txt），之后证书变了就拒绝连接；服务器确实换了证书时删掉那个文件
+      QHAND_SERVER_FP: ${QHAND_SERVER_FP:-}
+      # 被控端托盘里"谁在控制"显示的名称
+      QHAND_NAME: ${QHAND_NAME:-Qhand Web}
+      # 访问密码（浏览器弹出登录框，用户名随意）。留空则任何能访问这个端口的人都能使用控制台
+      QHAND_WEB_PASSWORD: ${QHAND_WEB_PASSWORD:-}
+      # 自动生成 HTTPS 证书时写入的域名 / IP（逗号分隔）
+      QHAND_WEB_CERT_NAMES: ${QHAND_WEB_CERT_NAMES:-localhost}
+      RUST_LOG: info
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"

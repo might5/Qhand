@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- macOS：与 Tauri 生成的 Info.plist 合并 -->
+<plist version="1.0">
+<dict>
+	<!-- 启动时只有菜单栏图标、程序坞里没有图标（打开控制台时程序自己切换成普通程序） -->
+	<key>LSUIElement</key>
+	<true/>
+	<!-- 被控端：把本进程自己的语音播放通过 Core Audio tap 发给录音设备。 -->
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Qhand routes the controller’s voice into Qhand Microphone when microphone forwarding is on. 打开麦克风转发时，Qhand 将控制端的语音送进 Qhand Microphone。</string>
+	<!-- 控制端：读取本机麦克风。 -->
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Qhand sends your voice to the remote computer when you turn on the microphone in a connection. 在连接里打开麦克风时，Qhand 把你的声音发给对方电脑。</string>
+	<!-- 局域网发现：Bonjour 浏览/公告要这一条（macOS 15 起访问局域网必须声明，否则发现直接失败）。 -->
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Qhand finds and connects to your other computers on the same network, so the session no longer goes through the server. 在同一局域网里查找并直连你的其它电脑，连接不再绕道服务器。</string>
+	<!-- 只声明自己用的这一个服务类型：不写会一条 mDNS 都不通（见 qhand_proto::discovery::MDNS_SERVICE） -->
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_qhand._tcp</string>
+	</array>
+</dict>
+</plist>

@@ -1,0 +1,5 @@
+module QhandCore {
+    header "qhand.h"
+    link "qhand_ios"
+    export *
+}

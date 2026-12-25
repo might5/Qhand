@@ -1,0 +1,367 @@
+package app.qhand.android.core
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** 视频编码格式，与 Rust 的 `qhand_proto::session::Codec` 对应（JSON 里是 `wire`，媒体包头里是 `id`） */
+enum class Codec(val id: Int, val wire: String, val mime: String, val label: String) {
+    H264(0, "h264", "video/avc", "H264"),
+    H265(1, "h265", "video/hevc", "H265"),
+    AV1(2, "av1", "video/av01", "AV1");
+
+    companion object {
+        /** 不分大小写：之前的版本在设置里存的是 "H264" 这样的 */
+        fun fromWire(s: String?): Codec? = entries.firstOrNull { it.wire.equals(s, ignoreCase = true) }
+        /** 媒体包头里的编号；不认识的格式（对方版本更新）为 null，不猜成 H.264 */
+        fun fromId(id: Int): Codec? = entries.firstOrNull { it.id == id }
+
+        /** 压缩率从高到低（与桌面控制台相同：AV1 > HEVC > H.264） */
+        val PRIORITY = listOf(AV1, H265, H264)
+    }
+}
+
+/** 画质设置，与 `QualitySettings` 对应（JSON 是 camelCase，和其它界面 JSON 一样） */
+data class Quality(
+    val fps: Int,
+    val kbps: Int,
+    val maxShort: Int,
+    val adaptive: Boolean = true,
+    val codec: Codec = Codec.H264,
+    /** 编码格式是手动选的（设置里点了具体格式，不是"自动"）：被控端先保住它，出不了画面才降档 */
+    val manualCodec: Boolean = false,
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("fps", fps)
+        .put("bitrateKbps", kbps)
+        .put("maxShort", maxShort)
+        .put("adaptive", adaptive)
+        .put("codec", codec.wire)
+        // 只有手动选的才写：自动走原来的回退，线上一律不带这一位
+        .also { if (manualCodec) it.put("manualCodec", true) }
+}
+
+/** 画质预设：与桌面控制台（client/src/lib/presets.ts）相同。
+ *  帧率只走 60 / 90 / 120 三档（见 `qhand_proto::session::FPS_LEVELS`），三档以外的值会被协议吸附。
+ *
+ *  一档只管码率与分辨率上限：帧率是独立的维度（桌面端的「连接默认」里帧率也是单列一行，
+ *  见 client/src/lib/presets.ts 的 FPS_LEVELS），由设置里的 `Settings.fps` 决定，
+ *  这里的 [fps] 只剩下旧版本「预设自带帧率」的那一档的用途（迁移旧设置、拼说明文字）。 */
+enum class Preset(val id: String, val fps: Int, val kbps: Int, val maxShort: Int) {
+    SAVER("saver", 60, 1200, 720),
+    BALANCED("balanced", 60, 4000, 1080),
+    SMOOTH("smooth", 90, 8000, 1080),
+    HD("hd", 120, 16000, 1440),
+    NATIVE("native", 120, 30000, 0);
+
+    /** 这一档的码率：最后一档（原画）不封顶，发出去的是 [RATE_UNLIMITED_KBPS] */
+    val rateKbps: Int get() = if (this == NATIVE) RATE_UNLIMITED_KBPS else kbps
+
+    /** 这一档的完整画质：帧率不传就用预设自带的（旧行为，会话里改档时用），传了就用设置里的那一档 */
+    fun quality(codec: Codec, fps: Int = this.fps) =
+        Quality(fps, rateKbps, maxShort, true, codec)
+
+    companion object {
+        val DEFAULT = BALANCED
+
+        /**
+         * 码率滑块（画质面板与「连接默认」共用，三端同一套，见桌面端 presets.ts 的 RATE_*）：
+         * 量程 0.5–30 Mbps 连续可调，最右端再往上就是「无限制」；五档预设是滑轨上的五个吸附点，
+         * 拖到档位附近（±0.15 Mbps）就吸过去，吸到哪档就跟着用哪档的分辨率上限，自由值只改码率不动分辨率
+         */
+        const val RATE_MIN_KBPS = 500
+        const val RATE_MAX_KBPS = 30_000
+
+        /** 「无限制」真正发给被控端的码率：协议 clamp 的上限（100 Mbps） */
+        const val RATE_UNLIMITED_KBPS = 100_000
+        const val RATE_SNAP_TOLERANCE_KBPS = 150
+
+        fun of(id: String?) = entries.firstOrNull { it.id == id } ?: DEFAULT
+
+        /** 这个码率贴着哪一档（含最后那一档的无限制）；自由值返回 null */
+        fun ofKbps(kbps: Int): Preset? =
+            if (kbps >= RATE_MAX_KBPS) NATIVE
+            else entries.firstOrNull { kotlin.math.abs(it.kbps - kbps) <= RATE_SNAP_TOLERANCE_KBPS }
+
+        /** 滑块位置 → 码率（按 100 kbps 取整；到顶给无上限那个值） */
+        fun sliderToKbps(v: Int): Int =
+            if (v >= RATE_MAX_KBPS) RATE_UNLIMITED_KBPS else v.coerceIn(RATE_MIN_KBPS, RATE_MAX_KBPS) / 100 * 100
+
+        /** 码率 → 滑块位置（无限制落在最右端） */
+        fun kbpsToSlider(kbps: Int): Int =
+            if (kbps >= RATE_MAX_KBPS) RATE_MAX_KBPS else kbps.coerceIn(RATE_MIN_KBPS, RATE_MAX_KBPS)
+
+        /**
+         * 拖动滑块 → 新的画质：吸上档位就连分辨率上限一起换（一档 = 一套参数），
+         * 停在自由值上只改码率。帧率与编码格式一概不动
+         */
+        fun rateToQuality(v: Int, cur: Quality): Quality {
+            val p = ofKbps(sliderToKbps(v))
+            return if (p != null) cur.copy(kbps = p.rateKbps, maxShort = p.maxShort)
+            else cur.copy(kbps = sliderToKbps(v))
+        }
+
+        /** 与哪一档一致：只比码率与分辨率上限，帧率是独立维度不参与（同桌面端的 matchPreset；无限制算最后一档） */
+        fun match(q: Quality): Preset? {
+            val kbps = if (q.kbps >= RATE_MAX_KBPS) RATE_UNLIMITED_KBPS else q.kbps
+            return entries.firstOrNull { it.rateKbps == kbps && it.maxShort == q.maxShort }
+        }
+    }
+}
+
+/**
+ * 显示给用户的问题，与 Rust 的 `qhand_link::Problem` 对应（JSON 以 kind 区分）。
+ * 文字由 [Messages] 按本机语言生成。
+ */
+data class Problem(
+    val kind: String,
+    val detail: String? = null,
+    val server: Int? = null,
+    val client: Int? = null,
+    /** peerIncompatible：对方和本机的会话版本（对方的大就是本机该更新） */
+    val peer: Int? = null,
+    val ours: Int? = null,
+) {
+    /** 对方有意结束，或者要用户来决定（对方的身份变了、要配对码、版本不兼容），不应该自动重连 */
+    val isFinal get() = kind in FINAL
+
+    /**
+     * 端到端握手的问题：要用户输入配对码。对方的身份变了也是：用户确认是对方重装了之后重新配对，
+     * 不能不验证就换成新的身份（见 qhand_proto::handshake 的"身份"）
+     */
+    val needsPairing get() =
+        kind == "pairingRequired" || kind == "pairingFailed" || kind == "pairingUnavailable" || kind == "hostKeyChanged"
+
+    companion object {
+        private val FINAL = setOf(
+            "kicked", "codeChanged", "hostKeyChanged", "pairingRequired", "pairingFailed", "pairingUnavailable", "peerIncompatible",
+        )
+
+        fun parse(o: JSONObject?): Problem = if (o == null) Problem("failed", "?") else Problem(
+            kind = o.optString("kind", "failed"),
+            detail = o.optStringOrNull("detail"),
+            server = if (o.has("server")) o.optInt("server") else null,
+            client = if (o.has("client")) o.optInt("client") else null,
+            peer = if (o.has("peer")) o.optInt("peer") else null,
+            ours = if (o.has("ours")) o.optInt("ours") else null,
+        )
+    }
+}
+
+/** 与中转服务器的连接状态 */
+sealed interface ServerState {
+    data object Connecting : ServerState
+    data object Connected : ServerState
+    data class Disconnected(val reason: Problem) : ServerState
+
+    companion object {
+        fun parse(o: JSONObject): ServerState = when (o.optString("state")) {
+            "connected" -> Connected
+            "disconnected" -> Disconnected(Problem.parse(o.optJSONObject("reason")))
+            else -> Connecting
+        }
+    }
+}
+
+data class DisplayInfo(val index: Int, val name: String, val width: Int, val height: Int, val primary: Boolean) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("index", index).put("name", name).put("x", 0).put("y", 0)
+        .put("width", width).put("height", height).put("primary", primary)
+
+    companion object {
+        fun parse(o: JSONObject) = DisplayInfo(
+            o.optInt("index"), o.optString("name"), o.optInt("width"), o.optInt("height"), o.optBoolean("primary"),
+        )
+
+        fun parseList(a: JSONArray?): List<DisplayInfo> =
+            if (a == null) emptyList() else (0 until a.length()).map { parse(a.getJSONObject(it)) }
+    }
+}
+
+/** 被控端会话开始时的信息（`SessionEvent::Hello`） */
+data class HostHello(
+    val hostname: String,
+    val os: String,
+    val version: String,
+    val displays: List<DisplayInfo>,
+    val current: Int,
+    val codecs: List<Codec>,
+    val platform: OsKind,
+    /** 能接收多点触摸 */
+    val touch: Boolean,
+    /** 支持的系统操作（返回、主页……） */
+    val actions: List<SystemAction>,
+    /** 对方开着"允许远程解锁本机屏幕"（会话事件 `hello` 的 `unlock`）：控制端可以解锁它的锁屏 */
+    val unlock: Boolean = false,
+)
+
+/** 系统操作，与 Rust 的 `qhand_proto::session::SystemAction` 对应（JSON 里的名字是 camelCase） */
+enum class SystemAction(val wire: String) {
+    BACK("back"),
+    HOME("home"),
+    RECENTS("recents"),
+    NOTIFICATIONS("notifications"),
+    QUICK_SETTINGS("quickSettings"),
+    SCREENSHOT("screenshot"),
+    LOCK_SCREEN("lockScreen"),
+    POWER_MENU("powerMenu"),
+    VOLUME_UP("volumeUp"),
+    VOLUME_DOWN("volumeDown");
+
+    companion object {
+        fun fromWire(s: String?) = entries.firstOrNull { it.wire == s }
+    }
+}
+
+data class EncoderInfo(val codec: Codec, val name: String, val hardware: Boolean, val width: Int, val height: Int)
+
+/** 被控端发来的提示（`NoticeView`）。`active`：`awdl` 的（对方 Mac 走 Wi-Fi、AWDL 开着；false 是撤下） */
+data class Notice(
+    val kind: String,
+    val detail: String? = null,
+    val screen: Boolean = false,
+    val input: Boolean = false,
+    val active: Boolean = false,
+)
+
+/**
+ * `direct`：画面是从直连来的（两台设备之间打通的路，不经过服务器），否则经过中转。
+ * `jitterMs`：往返时延前后两次相差多少（平滑过），还没量过两次时为 null；
+ * `stallPct`：最近收到的画面里受丢包影响的占百分之几（等重传卡住过的，或者收到了却解不了、跳过的）。
+ */
+data class Stats(
+    val fps: Float,
+    val kbps: Float,
+    val rttMs: Float?,
+    val width: Int,
+    val height: Int,
+    val direct: Boolean,
+    val jitterMs: Float?,
+    val stallPct: Float,
+)
+
+/** 本机的视频解码器（画面上方的状态信息用）：`hardware` 是不是硬件解码；`decodeMs` 一帧解码要多久（平滑过），还没解出来时为 null */
+data class DecoderStats(
+    val codec: Codec,
+    val name: String,
+    val hardware: Boolean,
+    val decodeMs: Float?,
+)
+
+/**
+ * 被控端是哪种系统：决定默认的操作方式、快捷键和导航键。
+ * 连上之后以被控端报告的平台（`HostHello.platform`）为准；连上之前（例如"我的设备"里的图标）按系统名称猜
+ */
+enum class OsKind(val wire: String) {
+    WINDOWS("windows"), MAC("mac"), LINUX("linux"), ANDROID("android"), IOS("ios"), UNKNOWN("");
+
+    companion object {
+        fun fromWire(s: String?): OsKind = entries.firstOrNull { it.wire == s && s.isNotEmpty() } ?: UNKNOWN
+
+        fun of(os: String?): OsKind {
+            val s = os?.lowercase() ?: return UNKNOWN
+            return when {
+                s.startsWith("android") -> ANDROID
+                s.startsWith("ios") || s.startsWith("ipados") -> IOS
+                s.contains("windows") -> WINDOWS
+                s.contains("mac") || s.contains("os x") -> MAC
+                s.isNotBlank() -> LINUX
+                else -> UNKNOWN
+            }
+        }
+    }
+}
+
+/**
+ * 被控端的防窥模式（会话事件 `privacy` 的 `state`），与 Rust 的 `qhand_proto::session::PrivacyState` 对应。
+ * 对方是装了虚拟显示器驱动的 Windows、允许了"辅助功能"的 Mac 时才会说；不支持的被控端不说，界面也就没有这个开关
+ */
+enum class PrivacyState(val wire: String) {
+    /** 这台被控端开不了：Windows 没装虚拟显示器驱动 / 不是为所有用户安装的；Mac 没允许"辅助功能" */
+    UNAVAILABLE("unavailable"),
+
+    /** 被控端的设置不允许（config.toml 的 privacy_mode） */
+    NOT_ALLOWED("notAllowed"),
+    OFF("off"),
+
+    /** 正在打开（Windows 换成虚拟显示器要几秒钟） */
+    STARTING("starting"),
+    ON("on"),
+
+    /** 刚才没能打开（对方已经恢复原样），detail 是原因 */
+    FAILED("failed");
+
+    /** 开关是开着的：开着或者正在打开 */
+    val active get() = this == ON || this == STARTING
+
+    /** 这台被控端能开（开关可以点） */
+    val usable get() = this != UNAVAILABLE && this != NOT_ALLOWED
+
+    companion object {
+        /** 不认识的（对方版本新增的；Rust 那边已经报成 unavailable，这里再保险一次）当作开不了 */
+        fun fromWire(s: String?): PrivacyState = entries.firstOrNull { it.wire == s } ?: UNAVAILABLE
+    }
+}
+
+object Code {
+    /** 用户输入的控制码 → 6 位数字（允许空格 / 短横线），不合法返回 null。规则与 `qhand_proto::parse_code` 相同 */
+    fun parse(input: String): String? {
+        val digits = input.filter { !it.isWhitespace() && it != '-' }
+        if (digits.length != 6 || !digits.all { it in '0'..'9' } || digits[0] == '0') return null
+        return digits
+    }
+
+    /** 从任意文本里找出一个控制码（例如粘贴的是"控制码：123 456"） */
+    fun find(text: String?): String? {
+        if (text == null || text.length > 200) return null
+        val m = Regex("(?<!\\d)([1-9]\\d{2})[\\s-]?(\\d{3})(?!\\d)").find(text) ?: return null
+        return m.groupValues[1] + m.groupValues[2]
+    }
+
+    fun format(code: String): String = if (code.length == 6) code.substring(0, 3) + " " + code.substring(3) else code
+}
+
+fun JSONObject.optStringOrNull(key: String): String? = if (has(key) && !isNull(key)) optString(key) else null
+
+fun hex(b: ByteArray): String = b.joinToString("") { "%02x".format(it) }
+
+/**
+ * 远程解锁屏幕失败的原因（会话事件 `unlockResult` 的 `reason`），与 Rust 的 `UnlockFailure` 对应。
+ * 不认识的（对方版本新增的）当作 [DENIED]
+ */
+enum class UnlockFailure(val wire: String) {
+    /** 已经没在锁屏（自己解开了、或者被本机的人解开了） */
+    NOT_LOCKED("notLocked"),
+
+    /** 这台被控端做不了：没有可投递键击的会话（登录界面、Linux 的锁屏），或者版本旧 */
+    UNSUPPORTED("unsupported"),
+
+    /** 本机用户没开"允许远程解锁本机屏幕"，密码不对 */
+    DENIED("denied"),
+
+    /** 键击投出去了，等了 5 秒屏幕还是锁着（密码不对，或者密码框被系统挡住） */
+    TIMEOUT("timeout");
+
+    /** 可以再试一次（密码不对、超时）；不能重试的是"这台机器做不了" */
+    val retriable get() = this == DENIED || this == TIMEOUT
+
+    companion object {
+        fun fromWire(s: String?): UnlockFailure = entries.firstOrNull { it.wire == s } ?: DENIED
+    }
+}
+
+/** 解锁屏幕的界面状态（和桌面端的 `UnlockState` 一致） */
+sealed interface UnlockState {
+    /** 没在解锁（屏幕没锁、对方没开这个功能、或者已经解开了） */
+    data object Idle : UnlockState
+
+    /** 等用户输密码：`reason` 是上一次失败的原因（第一次输时为 null） */
+    data class Asking(val reason: UnlockFailure?) : UnlockState
+
+    /** 发出去了，等对方的回执 */
+    data object Sending : UnlockState
+
+    data class Failed(val reason: UnlockFailure) : UnlockState
+
+    /** 刚解开：状态条显示几秒就淡出 */
+    data object Done : UnlockState
+}

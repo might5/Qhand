@@ -1,0 +1,1356 @@
+import SwiftUI
+import UIKit
+
+/// 首页：一张设备图库，两档（远程 / 附近）交给系统 `TabView`。
+///
+/// 版式借 iOS「照片」App 的图库节奏：封面铺满一格、名字和状态压在封面下沿、其余操作收进长按菜单。
+/// 列数同照片 App 一样双指捏合可调：竖屏最多 2 列、横屏最多 4 列（设置页也能选，两个方向各记一档）。
+///
+/// **原生控件约束**：标签栏、顶栏、滚动边缘、按钮、三点菜单一律系统控件——
+/// 标签栏是 `TabView` + `Tab`（系统浮动标签栏），顶栏是 `NavigationStack` 的导航栏，
+/// 三点菜单是 `.contextMenu`，滚动边缘是 iOS 26 的 `scrollEdgeEffectStyle`，不再自绘仿制。
+struct ConnectView: View {
+    @Bindable var app: AppModel
+
+    /// 系统标签栏的当前档（原来是一个 `nearOpen` 布尔，改成 TabView 的 selection）
+    @State private var tab: HomeTab = .remote
+    /// 搜索档的输入词：iOS 18 起归搜索标签页自己的 `.searchable`，iOS 17.x 退回远程页导航栏的 `.searchable`
+    @State private var searchQuery = ""
+    /// 首页只挂一张 sheet：添加设备 / 重命名共用同一个 item，避免两个 `.sheet` 抢同一个呈现位
+    @State private var sheet: HomeSheet?
+    @State private var deleting: SavedDevice?
+
+    var body: some View {
+        tabs
+            // iOS 26 起搜索钮默认会并回主胶囊：这里显式要求「选中搜索档就激活搜索框」，
+            // 尽量让它保持独立按钮的形态（系统行为，形态不由 App 决定，只能如实说明）
+            .modifier(SearchTabActivation())
+        // 切到「附近」时让对方马上报一次：刚进首页时看到的是上一轮缓存的列表
+        .onChange(of: tab) { _, now in
+            if now == .near { app.controller.refreshPeers() }
+        }
+        // 重命名以前塞在 alert 里（HIG — Alerts：alert 只做确认/极短输入，复杂输入用表单）：
+        // 现在和「添加设备」共用同一张 sheet，改成一颗带标题栏的小表单
+        .confirmationDialog(L.t("device_delete_title"), isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                            titleVisibility: .visible, presenting: deleting) { d in
+            Button(L.t("delete"), role: .destructive) { delete(d) }
+        } message: { d in
+            Text(L.t("device_delete_text", d.title))
+        }
+        .sheet(item: $sheet) { item in
+            switch item {
+            case let .add(mode):
+                AddDeviceSheet(app: app, mode: mode)
+            case let .rename(device):
+                RenameDeviceSheet(device: device) { name in
+                    app.devices.rename(device.code, to: name)
+                }
+            case let .unlock(device):
+                // 保存 / 清除的结果用首页的提示条说一句：表单自己只负责收密码
+                UnlockPasswordSheet(device: device) { msg in app.show(msg) }
+            }
+        }
+        // 输入窗口收起之后连接才失败：原因用提示条说，首页不再常驻一块错误卡
+        .onChange(of: app.connectError) { _, e in
+            guard let e else { return }
+            app.connectError = nil
+            app.show(e)
+        }
+    }
+
+    // ── 标签栏 ──
+
+    /// 标签栏双轨：
+    /// - **iOS 18+**：改用 `Tab` 描述每一档，「搜索」交给 `Tab(value:role: .search)`——
+    ///   渲染成什么样（iOS 26 起脱离主胶囊的独立圆钮、iOS 27 并回栏内）全部由系统决定，App 只声明语义；
+    /// - **iOS 17.x**：没有 `Tab` / `TabRole`（两者都是 iOS 18 才引入），仍是 `.tabItem` 两档，
+    ///   搜索入口退回导航栏的系统 `.searchable`。
+    /// 两档的捏合换列、contextMenu、会话状态都在 `HomePage` 里，切标签栏写法不影响它们。
+    @ViewBuilder
+    private var tabs: some View {
+        if #available(iOS 18.0, *) {
+            TabView(selection: $tab) {
+                Tab(HomeTab.remote.title, systemImage: HomeTab.remote.symbol, value: HomeTab.remote) {
+                    remotePage
+                }
+                Tab(HomeTab.near.title, systemImage: HomeTab.near.symbol, value: HomeTab.near) {
+                    nearPage
+                }
+                // 搜索档：`role: .search` 让系统把它渲染成搜索钮（不是普通标签位），
+                // 内容用系统 `List` + `Section`，过滤在本地做
+                Tab(value: HomeTab.search, role: .search) {
+                    NavigationStack {
+                        DeviceSearchPage(app: app, query: $searchQuery) { d in
+                            tapDevice(app, d)
+                        }
+                        .navigationTitle(L.t("search"))
+                        .navigationBarTitleDisplayMode(.inline)
+                        .searchable(text: $searchQuery, prompt: Text(L.t("search_devices")))
+                    }
+                } label: {
+                    Label(HomeTab.search.title, systemImage: HomeTab.search.symbol)
+                }
+            }
+        } else {
+            TabView(selection: $tab) {
+                NavigationStack {
+                    Group {
+                        if searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            remoteContent
+                        } else {
+                            // 老系统没有搜索档：在导航栏下把图库换成同一套搜索结果列表
+                            DeviceSearchPage(app: app, query: $searchQuery) { d in
+                                tapDevice(app, d)
+                            }
+                        }
+                    }
+                    .searchable(text: $searchQuery, prompt: Text(L.t("search_devices")))
+                }
+                .tabItem { Label(HomeTab.remote.title, systemImage: HomeTab.remote.symbol) }
+                .tag(HomeTab.remote)
+
+                nearPage
+                    .tabItem { Label(HomeTab.near.title, systemImage: HomeTab.near.symbol) }
+                    .tag(HomeTab.near)
+            }
+        }
+    }
+
+    private var remotePage: some View {
+        NavigationStack { remoteContent }
+    }
+
+    private var remoteContent: some View {
+        HomePage(app: app, tab: .remote,
+                 onAdd: { openSheet($0) },
+                 onRename: { sheet = .rename($0) },
+                 onDelete: { deleting = $0 },
+                 onUnlockPassword: { sheet = .unlock($0) })
+    }
+
+    private var nearPage: some View {
+        NavigationStack {
+            HomePage(app: app, tab: .near,
+                     onAdd: { openSheet($0) },
+                     onRename: { sheet = .rename($0) },
+                     onDelete: { deleting = $0 },
+                     onUnlockPassword: { sheet = .unlock($0) })
+        }
+    }
+
+    /// 选择牌收起之后再弹输入窗口：同一个位置连着弹两层，隔一帧系统会把第二层丢掉
+    private func openSheet(_ mode: AddDeviceSheet.Mode) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { sheet = .add(mode) }
+    }
+
+    private func delete(_ d: SavedDevice) {
+        if app.session?.code == d.code { app.closeSession() }
+        app.devices.remove(d.code)
+        app.ask(L.t("device_deleted", d.title), primary: L.t("undo")) { app.devices.restore(d) }
+    }
+}
+
+/// 首页的一档（系统标签栏的 selection 值）
+private enum HomeTab: Hashable {
+    case remote
+    case near
+    /// 系统搜索档：只有 iOS 18+ 的 `Tab(role: .search)` 会选中它，iOS 17.x 分支不存在这一档
+    case search
+
+    var title: String {
+        switch self {
+        case .remote: return L.t("tab_connect")
+        case .near: return L.t("near")
+        case .search: return L.t("search")
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .remote: return "rectangle.on.rectangle"
+        case .near: return "dot.radiowaves.left.and.right"
+        case .search: return "magnifyingglass"
+        }
+    }
+}
+
+/// 一档图库页：远程（我的设备）/ 附近（同一网段里能直连的）。
+///
+/// 两页各自持有一份捏合列数锚点与滚动视图，切档时滚动位置、捏合基准互不干扰；
+/// 顶栏由 `NavigationStack` 的导航栏提供（标题「Qhand」+ 右侧服务器状态与「＋」）。
+private struct HomePage: View {
+    let app: AppModel
+    let tab: HomeTab
+    let onAdd: (AddDeviceSheet.Mode) -> Void
+    let onRename: (SavedDevice) -> Void
+    let onDelete: (SavedDevice) -> Void
+    /// 设备卡菜单里的「解锁密码」：弹安全输入表单（contextMenu 里放不了 TextField）
+    let onUnlockPassword: (SavedDevice) -> Void
+
+    /// 捏合的基准值：手指张合跨过阈值就换一档列数
+    @State private var pinchAnchor: CGFloat?
+
+    // HIG — Layout：列数上限按 size class 判定（iPad 分屏 / 旋转都能走对分支），不再只看宽高比
+    @Environment(\.horizontalSizeClass) private var hSizeClass
+    @Environment(\.verticalSizeClass) private var vSizeClass
+
+    private var isNear: Bool { tab == .near }
+
+    var body: some View {
+        GeometryReader { geo in
+            // 列数上限交给 size class 判定（HIG — Layout：用 size classes 适配多任务与旋转）：
+            // 只看宽高比的话，iPad 分屏那种“窄 + regular”的组合会走错分支
+            let maxCols = maxColumns(width: geo.size.width)
+            let landscape = maxCols > 2
+            let cols = min(max(landscape ? app.settings.homeColsLandscape : app.settings.homeColsPortrait, 1), maxCols)
+            gallery(cols: cols)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .background(background)
+                // 照片 App 改列数就是双指捏合：放大 → 格子变大（列数减），捏小 → 列数加
+                .simultaneousGesture(pinch(landscape: landscape, maxCols: maxCols))
+        }
+        // 顶栏交给系统导航栏：标题走 `.navigationTitle`，左右两侧都是原生工具栏项，滚动边缘交给系统
+        .navigationTitle("Qhand")
+        .navigationBarTitleDisplayMode(.large)
+        .toolbar {
+            // 左侧：设置入口，系统 Button + `gearshape`，不另加任何自绘底
+            ToolbarItem(placement: .topBarLeading) {
+                Button {
+                    app.showSettings = true
+                } label: {
+                    Image(systemName: "gearshape")
+                }
+                .accessibilityLabel(L.t("tab_settings"))
+            }
+            // 右侧：连接状态 + 添加设备。全部交回系统原生排布——不自绘胶囊、关掉共享玻璃底的那套
+            // 修饰符（`.sharedBackgroundVisibility(.hidden)`）与下沉用的内边距（`.padding(.top, 10)`）一并撤掉，
+            // 项与内容都落在系统默认基线上，不下移；iOS 26 的 shared glass 底由系统自己给。
+            ToolbarItem(placement: .topBarTrailing) {
+                ServerPill(app: app, onAdd: onAdd)
+            }
+        }
+        // 「附近」的刷新只由 TabView 的 selection 触发（见 ConnectView 的 `.onChange(of: tab)`）：
+        // 这里不再挂 `.onAppear`，否则第一次切到「附近」时 onAppear 与 onChange 会各刷一次，
+        // 同一轮广播发两遍、列表闪一下
+    }
+
+    /// 底色仍是定稿的 #1C1C1C，补一层极淡的径向提亮：纯平色上系统玻璃采样不到层次，玻璃就等于隐形。
+    private var background: some View {
+        ZStack {
+            Home.bg
+            RadialGradient(colors: [Color.white.opacity(0.07), Color.white.opacity(0)],
+                           center: UnitPoint(x: 0.5, y: 0.94),
+                           startRadius: 0, endRadius: 430)
+        }
+        .ignoresSafeArea()
+    }
+
+    // ── 列数 ──
+
+    /// 列数上限：宽屏（iPad 全屏 / 分屏宽档）按宽度给 3 或 4 列，紧凑宽度（iPhone 竖屏、分屏窄档）2 列，
+    /// iPhone 横屏（宽紧凑 + 高紧凑）仍是 4 列 —— 用 size class 判，不再用宽高比猜。
+    private func maxColumns(width: CGFloat) -> Int {
+        if hSizeClass == .regular {
+            return width >= 700 ? 4 : 3
+        }
+        // 紧凑宽度：横屏（高度也紧凑）给 4 列，竖屏 2 列
+        return vSizeClass == .compact ? 4 : 2
+    }
+
+    /// 按方向收上限：竖屏最多 2、横屏最多 4（存档里的值再夹一次，转屏不会崩版）
+    private func setColumns(_ n: Int, landscape: Bool) {
+        let v = min(max(n, 1), landscape ? 4 : 2)
+        var s = app.settings
+        if landscape { s.homeColsLandscape = v } else { s.homeColsPortrait = v }
+        guard s != app.settings else { return }
+        app.settings = s
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        app.show(L.t("home_cols_value", v))
+    }
+
+    private func pinch(landscape: Bool, maxCols: Int) -> some Gesture {
+        MagnifyGesture(minimumScaleDelta: 0.02)
+            .onChanged { v in
+                guard let anchor = pinchAnchor, anchor > 0 else { pinchAnchor = v.magnification; return }
+                let now = min(max(landscape ? app.settings.homeColsLandscape : app.settings.homeColsPortrait, 1), maxCols)
+                let k = v.magnification / anchor
+                if k > 1.3, now > 1 {
+                    setColumns(now - 1, landscape: landscape)
+                    pinchAnchor = v.magnification
+                } else if k < 0.77, now < maxCols {
+                    setColumns(now + 1, landscape: landscape)
+                    pinchAnchor = v.magnification
+                }
+            }
+            .onEnded { _ in pinchAnchor = nil }
+    }
+
+    // ── 图库 ──
+
+    private var peers: [LanDevice] { app.controller.peers }
+
+    /// 局域网会话不在“我的设备”里（没有控制码、也不存盘），单独占一格，否则连上以后首页看不到它
+    private var lanSession: RemoteSession? {
+        guard let s = app.session, s.phase.isActive else { return nil }
+        return app.devices.list.contains { $0.code == s.code } ? nil : s
+    }
+
+    private var cellCount: Int {
+        isNear ? peers.count : app.devices.list.count + (lanSession == nil ? 0 : 1)
+    }
+
+    private func gallery(cols: Int) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                if !isNear, app.settings.server.trimmingCharacters(in: .whitespaces).isEmpty {
+                    serverRow
+                }
+                // 两档共用同一条判定：一格都没有就走空态，有格子才画网格。
+                // 空态只给图标 + 一句说明，不摆卡片；添加设备统一走导航栏右侧的状态胶囊
+                if cellCount == 0 {
+                    empty
+                } else {
+                    grid(cols: cols)
+                }
+            }
+            .padding(.top, 8)
+            .padding(.bottom, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        // 滚动边缘：iOS 26 起交给系统的 `scrollEdgeEffectStyle`，老系统退回等效渐隐遮罩
+        .nativeTopScrollEdge()
+    }
+
+    /// 分组头：两档共用同一套排版（`.headline`、`Home.text`、左对齐、读屏当标题），
+    /// 只差文案 key——「我的设备」/「发现的设备」
+    private func sectionHeader(_ key: String) -> some View {
+        Text(L.t(key))
+            .font(.headline)
+            .foregroundStyle(Home.text)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func grid(cols: Int) -> some View {
+        // 卡片形态：16:9 宽扁封面 + 卡片下方两行信息，格间放到 18（参考版式的疏密），两侧仍留 20
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 18), count: cols), spacing: 22) {
+            if isNear {
+                // 分组头「发现的设备」：交给 LazyVGrid 的 Section header 渲染，横跨所有列、不占卡片格位。
+                // 网格只在附近有设备时才画（见 `gallery`），所以这个头不会孤零零地出现
+                Section {
+                    ForEach(peers) { d in
+                        NearTile(app: app, device: d)
+                    }
+                } header: {
+                    sectionHeader("discovered_devices")
+                }
+            } else {
+                if let s = lanSession {
+                    LanSessionTile(session: s) { app.showingSession = true }
+                }
+                // 分组头「我的设备」：交给 LazyVGrid 的 Section header 渲染，系统会把它排成横跨所有列的一整行，
+                // 不占卡片格位，因此 16:9 卡片尺寸、18/22 间距、捏合换列与 contextMenu 均不受影响。
+                // 局域网会话不在「我的设备」里，所以留在 Section 之外
+                Section {
+                    ForEach(app.devices.list) { d in
+                        DeviceTile(
+                            device: d,
+                            session: app.session?.code == d.code ? app.session : nil,
+                            connecting: app.connectingCode == d.code,
+                            onTap: { tap(d) },
+                            onRename: { onRename(d) },
+                            onCopy: {
+                                UIPasteboard.general.string = Code.format(d.code)
+                                app.show(L.t("copied"))
+                            },
+                            onUnlockPassword: { onUnlockPassword(d) },
+                            // 封面只换本机偏好：和桌面端一样默默切换、不弹提示，卡片自己会变
+                            onCycleCover: { _ = app.devices.cycleCover(d.code) },
+                            onDelete: { onDelete(d) }
+                        )
+                    }
+                } header: {
+                    sectionHeader("my_devices")
+                }
+            }
+        }
+        .padding(.horizontal, 20)
+    }
+
+    private func tap(_ d: SavedDevice) {
+        tapDevice(app, d)
+    }
+
+    /// 空图库：照片 App 的空态也是居中的一句话，不摆卡片
+    private var empty: some View {
+        VStack(spacing: 10) {
+            if isNear {
+                // 「附近」的空态也用那颗统一的绿色圆底放大镜，不另摆一个 wifi 符号
+                NearbyGlyph(size: 34)
+            } else {
+                Image(systemName: "rectangle.on.rectangle.slash")
+                    .scaledFont(size: 30, weight: .light)
+                    .foregroundStyle(Home.text3)
+            }
+            Text(isNear ? L.t("near_empty") : L.t("my_devices_empty"))
+                .scaledFont(size: 14)
+                .foregroundStyle(Home.text2)
+                .multilineTextAlignment(.center)
+            if isNear {
+                Text(L.t("near_empty_help"))
+                    .scaledFont(size: 12)
+                    .foregroundStyle(Home.text3)
+                    .multilineTextAlignment(.center)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 44)
+        .padding(.top, 64)
+    }
+
+    /// 还没填服务器：图库顶上一行提示，不占一张卡（点了直接进设置）。
+    /// 用系统 `Button(.borderless)` 承载，图标 + 文字 + 尾部 chevron 都是原生控件的内容，不再手排可点区域。
+    private var serverRow: some View {
+        Button { app.showSettings = true } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "server.rack")
+                Text(L.t("setup_server_title"))
+                Spacer(minLength: 6)
+                Text(L.t("go_settings"))
+                Image(systemName: "chevron.right")
+            }
+            .font(.subheadline)
+            .padding(.horizontal, 20)
+            .frame(height: 44)
+        }
+        .buttonStyle(.borderless)
+    }
+}
+
+// ───────────────────────────── 首页共用的 sheet ─────────────────────────────
+
+/// 点一台已存设备之后的走向。原来只写在 `HomePage.tap(_:)` 里，
+/// 现在首页格子和搜索档的列表都要用，抽成一份，两条入口不会跑偏。
+private func tapDevice(_ app: AppModel, _ d: SavedDevice) {
+    guard let s = app.session, s.code == d.code else {
+        app.connect(code: d.code)
+        return
+    }
+    switch s.phase {
+    case .live: app.showingSession = true
+    case .connecting, .reconnecting, .waitingHost: break   // 正在进行：格子自己在转圈，不重复发
+    case .failed, .ended, .closed: app.connect(code: d.code)   // 上一轮已经结束：点它就是重连
+    }
+}
+
+/// 搜索档的激活方式：`tabViewSearchActivation` 是 iOS 26 才有的，
+/// 这里明确要「选中搜索档就激活搜索框」（`.searchTabSelection`），
+/// 目的只是尽量让搜索钮保持独立按钮形态——最终形态仍由系统版本决定。
+private struct SearchTabActivation: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.tabViewSearchActivation(.searchTabSelection)
+        } else {
+            content
+        }
+    }
+}
+
+/// 搜索档的内容：系统 `List` + `Section`，按设备名与控制码在本地过滤。
+///
+/// 结果行用系统列表行（不再是 16:9 网格卡）：搜索是一次性挑一台，列表行的行高、分隔线、
+/// 高亮、滑动删除都由系统给。空结果交给系统的 `ContentUnavailableView.search(text:)`，
+/// 自带「无结果」图标与文案，不自绘空态。
+private struct DeviceSearchPage: View {
+    let app: AppModel
+    @Binding var query: String
+    /// 命中项点击：走和首页格子完全相同的连接逻辑
+    let onTap: (SavedDevice) -> Void
+
+    /// 去掉首尾空白后的搜索词
+    private var keyword: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    /// 控制码只认数字：敲「123 456」「123456」「123-456」都能命中
+    private var digits: String { keyword.filter { $0.isASCII && $0.isNumber } }
+
+    private var hits: [SavedDevice] {
+        guard !keyword.isEmpty else { return app.devices.list }
+        return app.devices.list.filter { d in
+            d.title.localizedStandardContains(keyword)
+                || Code.format(d.code).localizedStandardContains(keyword)
+                || d.code.localizedStandardContains(keyword)
+                || (!digits.isEmpty && d.code.contains(digits))
+        }
+    }
+
+    var body: some View {
+        List {
+            if !hits.isEmpty {
+                Section {
+                    ForEach(hits) { d in
+                        Button { onTap(d) } label: { row(d) }
+                            .buttonStyle(.plain)
+                    }
+                } header: {
+                    Text(L.t("my_devices"))
+                }
+            }
+        }
+        .overlay {
+            if hits.isEmpty {
+                ContentUnavailableView.search(text: keyword)
+            }
+        }
+        .scrollDismissesKeyboard(.interactively)
+    }
+
+    /// 一行：机型符号（系统层级渲染）+ 设备名 / 控制码 + 右侧状态
+    private func row(_ d: SavedDevice) -> some View {
+        let connecting = app.connectingCode == d.code
+        let live = app.session?.code == d.code && app.session?.phase == .live
+        return HStack(spacing: 12) {
+            Image(systemName: OsKind.thumbSymbol(hostOs: d.hostOs))
+                .symbolRenderingMode(.hierarchical)
+                .font(.system(size: 20))
+                .frame(width: 28)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(d.title)
+                    .lineLimit(1)
+                Text(Code.format(d.code))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+            Spacer(minLength: 8)
+            if connecting {
+                ProgressView()
+            } else if live {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(Home.good)
+                    .accessibilityHidden(true)
+            }
+        }
+        // 行内任何位置都能点（不只是文字），命中区与系统列表行一致
+        .contentShape(Rectangle())
+        // 读屏：把两行读成一句，再把「正在连接 / 在线」当状态念
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(L.list([d.title, Code.format(d.code)]))
+        .accessibilityValue(connecting ? L.t("connecting") : (live ? L.t("device_online") : ""))
+    }
+}
+
+/// 首页只挂一张 sheet：添加设备（远程 / 局域网）与重命名共用同一个 `.sheet(item:)`，
+/// 两个独立的 `isPresented` 抢同一个呈现位时会互相顶掉。
+private enum HomeSheet: Identifiable {
+    case add(AddDeviceSheet.Mode)
+    case rename(SavedDevice)
+    /// 设备卡菜单里的「解锁密码」：contextMenu 收不了输入框，改弹这张表单
+    case unlock(SavedDevice)
+
+    var id: String {
+        switch self {
+        case let .add(mode): return "add-\(mode)"
+        case let .rename(device): return "rename-\(device.code)"
+        case let .unlock(device): return "unlock-\(device.code)"
+        }
+    }
+}
+
+/// 重命名设备：以前是 `.alert` 里内嵌 `TextField`，改成一张小表单
+/// （HIG — Alerts：alert 只做确认与极短输入，改名这种带校验的输入应该用表单）
+private struct RenameDeviceSheet: View {
+    let device: SavedDevice
+    let onSave: (String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var name: String
+    @FocusState private var focused: Bool
+
+    init(device: SavedDevice, onSave: @escaping (String) -> Void) {
+        self.device = device
+        self.onSave = onSave
+        _name = State(initialValue: device.title)
+    }
+
+    private var trimmed: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField(L.t("device_name_placeholder"), text: $name)
+                    .focused($focused)
+                    .submitLabel(.done)
+                    .onSubmit(save)
+                    // HIG — Accessibility：输入框要有可读名称
+                    .accessibilityLabel(L.t("device_name"))
+            }
+            .navigationTitle(L.t("rename"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                // HIG — Modals：模态要有「取消」这条出口，只留保存会让用户没有退路
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L.t("cancel")) { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(L.t("save"), action: save)
+                        .disabled(trimmed.isEmpty || trimmed == device.title)
+                }
+            }
+            .onAppear { focused = true }
+        }
+        // HIG — Sheets / Keyboard：大字号或横屏下键盘弹起会把保存按钮顶出可视区，留一档 .large
+        .presentationDetents([.medium, .large])
+    }
+
+    private func save() {
+        guard !trimmed.isEmpty else { return }
+        onSave(trimmed)
+        dismiss()
+    }
+}
+
+/// 记这台设备的解锁密码：桌面端在设备卡菜单里就地展开一段输入区，
+/// iOS 的 `.contextMenu` 里放不了 `TextField`、弹出菜单也会随点击收起，所以改成一张独立表单。
+///
+/// 存储直接复用 `UnlockSecrets`（按 hostKey 在钥匙串里分区，和桌面端 `lib/unlock` 的分区口径一致），
+/// 连上时由既有解锁流程自动取用——这里只负责收密码、存密码、清密码。
+private struct UnlockPasswordSheet: View {
+    let device: SavedDevice
+    /// 保存 / 清除之后回报一句，交给首页的提示条显示
+    let onDone: (String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    /// 安全输入：密码在屏幕上只显示圆点
+    @State private var password = ""
+    /// 内存里也不攥着明文：初值取「有 / 没有」，真正的密码始终只在钥匙串里
+    @State private var stored: Bool
+    @FocusState private var focused: Bool
+
+    init(device: SavedDevice, onDone: @escaping (String) -> Void) {
+        self.device = device
+        self.onDone = onDone
+        _stored = State(initialValue: UnlockSecrets.has(device.hostKey))
+    }
+
+    private var trimmed: String { password.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    SecureField(L.t("unlock_password_placeholder"), text: $password)
+                        .focused($focused)
+                        .submitLabel(.done)
+                        .textContentType(.password)
+                        .onSubmit(save)
+                        // HIG — Accessibility：安全输入框也要有可读名称
+                        .accessibilityLabel(L.t("unlock_password"))
+                } footer: {
+                    Text(L.t("unlock_password_help", device.title))
+                }
+                // 已存过密码才给「清除」：没有密码时这条按钮无处可点
+                if stored {
+                    Section {
+                        Button(L.t("unlock_password_clear"), role: .destructive) { clear() }
+                    }
+                }
+            }
+            .navigationTitle(L.t("unlock_password"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L.t("cancel")) { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(L.t("save"), action: save)
+                        .disabled(trimmed.isEmpty)
+                }
+            }
+            .onAppear { focused = true }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func save() {
+        guard !trimmed.isEmpty else { return }
+        UnlockSecrets.save(device.hostKey, trimmed)
+        // `UnlockSecrets.save` 不回报错误（钥匙串被锁、没有指纹时会静默不写）：
+        // 这里回读一次确认真的落进钥匙串了，存失败就说失败，不假装成功
+        guard UnlockSecrets.has(device.hostKey) else {
+            onDone(L.t("unlock_password_failed"))
+            return
+        }
+        onDone(L.t("unlock_password_saved"))
+        dismiss()
+    }
+
+    private func clear() {
+        UnlockSecrets.forget(device.hostKey)
+        guard !UnlockSecrets.has(device.hostKey) else {
+            onDone(L.t("unlock_password_failed"))
+            return
+        }
+        onDone(L.t("unlock_password_cleared"))
+        dismiss()
+    }
+}
+
+// ───────────────────────────── 图库里的格子 ─────────────────────────────
+
+/// 格子外壳：封面本身是 **16:9 宽扁矩形**（参考版式的设备卡比例）。
+/// 用 `Color.clear` 先按 16:9 定出格子，封面铺在这块尺寸里再裁掉溢出，
+/// 这样 `scaledToFill` 的原始比例不会反过来撑大格子。
+/// 设备名 / 状态一律画在**卡片下方**（见 `TileCaption`），卡片里只留封面。
+///
+/// 形状与配色全部交回系统，不再有 18pt 圆角 / 1px 描边 / 白光渐变卡面这三样手写数字：
+/// - 形状：iOS 26 用 `ConcentricRectangle`（圆角半径由容器的同心关系推导，跟外层卡片、屏幕边距
+///   自动对齐），并**显式给下限** `.concentric(minimum: .fixed(18))`——无参的 `ConcentricRectangle()`
+///   在网格卡这种没有同心父容器的位置上推导不出半径，会退化成 0（卡面变成直角），
+///   所以这里钉一个 18pt 的地板，和下面老系统分支的 `cornerRadius: 18` 对齐；
+///   老系统退回 `RoundedRectangle(cornerRadius: 18, style: .continuous)`；
+/// - 卡面：`.fill` 系统语义色（深色 / 浅色、增强对比度都由系统给）；
+/// - 描边：`.separator` 系统语义色，粗细按 `displayScale` 换算成 1 物理像素。
+private struct TileShell<Content: View>: View {
+    @Environment(\.displayScale) private var displayScale
+
+    let content: Content
+
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    /// 1 物理像素的描边（系统 `displayScale` 换算，不是硬编码的 1pt）
+    private var hairline: CGFloat { 1 / max(displayScale, 1) }
+
+    /// 卡面圆角：老系统与 iOS 26 共用同一个数字，两档视觉才对得上
+    private static var cornerRadius: CGFloat { 18 }
+
+    var body: some View {
+        // iOS 26 的 `ConcentricRectangle` 只符合 `Shape`，不符合 `InsettableShape`，
+        // 所以不擦成 `AnyShape`（`.containerShape` 会编译不过）、也不用 `.containerShape`，
+        // 各系统版本直接各走一条具体形状的分支
+        #if compiler(>=6.2)
+            if #available(iOS 26.0, *) {
+                // 同心圆角 + 明确下限：能同心就跟外层对齐，推导不出（网格卡没有同心父容器）就落到 18pt，
+                // 不再退化成直角；四个角同参（`isUniform`），和老系统的连续圆角一致
+                shell(ConcentricRectangle(corners: .concentric(minimum: .fixed(Self.cornerRadius)),
+                                          isUniform: true))
+            } else {
+                shell(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
+            }
+        #else
+            shell(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
+        #endif
+    }
+
+    /// 外壳本体：形状以 `Shape` 泛型传入，填充 / 裁切 / 描边 / 命中区用同一个形状
+    private func shell<S: Shape>(_ shape: S) -> some View {
+        Color.clear
+            .aspectRatio(16.0 / 9.0, contentMode: .fit)
+            .background { shape.fill(Color(.secondarySystemBackground)) }
+            .overlay { content }
+            .clipShape(shape)
+            .overlay { shape.stroke(.separator, lineWidth: hairline) }
+            .contentShape(shape)
+    }
+}
+
+/// 卡片里的内容只有封面这一层，按本机记的封面档（`SavedDevice.cover`）画：
+/// * 真壁纸档（默认）：对方报上来的**真实远程壁纸**优先，还没连过（拿不到壁纸）时退成系统底色 + 一颗平台符号；
+/// * 画面档：iOS 侧没有帧缓存，同样落到真壁纸，再没有就落到符号；
+/// * 渐变档：按对端系统配色画渐变（桌面端 `.hc-cover-grad` 的同一套颜色与方向）。
+/// 任何一档都不压标题/状态，名字与状态统一在下面的 `TileCaption`，卡片形状由外层 `TileShell` 决定。
+private struct TileCover: View {
+    /// 平台对应的 SF Symbols 机型符号（唯一来源：`OsKind.thumbSymbol(hostOs:)`）
+    let symbol: String
+    /// 真实远程壁纸；没有就 nil
+    let paper: UIImage?
+    let spinning: Bool
+    /// 封面档（本机偏好，来源 `SavedDevice.cover`）。默认真壁纸：`NearTile` / `LanSessionTile` 不传就是它
+    var kind: CoverKind = .auto
+    /// 对端系统：只用来挑「渐变」档的配色（桌面端 `f-mac / f-win / f-linux …` 的同一套）
+    var os: OsKind = .unknown
+
+    /// 会话画面：iOS 侧解码出来的帧直接进 `AVSampleBufferDisplayLayer`，没有留 CGImage 缓存，
+    /// 所以「画面」档目前没有帧可取，按桌面端 `frame ?? real ?? paper` 的回落顺序落到真壁纸。
+    /// 没有真壁纸时再落到机型符号，不会出现空底
+    private var image: UIImage? {
+        kind == .gradient ? nil : paper
+    }
+
+    var body: some View {
+        ZStack {
+            // 底：系统语义底色（深色 / 浅色、增强对比度由系统给）
+            Color(.secondarySystemBackground)
+            if kind == .gradient {
+                // 渐变档：配色 / 色标位置 / 方向都照桌面端 `.hc-cover-grad.f-*`（135° = 左上 → 右下）。
+                // 桌面端这一档本就不画任何图，所以不上图标、也不压下沿黑边
+                LinearGradient(stops: CoverGradient.stops(os),
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+            } else if let image {
+                Image(uiImage: image).resizable().scaledToFill()
+            } else {
+                // 还没拿到真实壁纸：一颗系统机型符号，形状与明暗都是系统画的
+                Image(systemName: symbol)
+                    .symbolRenderingMode(.hierarchical)
+                    .imageScale(.large)
+                    .font(.system(size: 34))
+                    .foregroundStyle(Color(.tertiaryLabel))
+            }
+            if kind != .gradient {
+                // 图档下沿压一点点黑：浅色壁纸下白色加载指示不会消失。
+                // 渐变档不上这条边（桌面端 `.hc-cover-grad` 本身没有这层遮罩）
+                Rectangle()
+                    .fill(.linearGradient(colors: [.clear, Color.black.opacity(0.28)],
+                                          startPoint: .center, endPoint: .bottom))
+            }
+            if spinning {
+                ProgressView()
+                    .tint(.white)
+                    .scaleEffect(0.85)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+    }
+}
+
+/// 「渐变」档的配色：逐字照抄桌面端 `client/src/styles.css` 的 `.hc-cover-grad.f-*`。
+/// 桌面端写的是 `linear-gradient(135deg, A, B 55%, C)`，这里用 `Gradient.Stop` 的 `location` 表达同一个 55% 色标
+private enum CoverGradient {
+    static func stops(_ os: OsKind) -> [Gradient.Stop] {
+        // 三个色值按 0/55%/100% 三个色标落位（桌面端 `linear-gradient(135deg, A, B 55%, C)`）
+        let rgb: (UInt32, UInt32, UInt32)
+        switch os {
+        case .mac: rgb = (0x2B1D5E, 0x6C4BD8, 0xC387FF)
+        case .windows: rgb = (0x0A2148, 0x1467D8, 0x51B4FF)
+        case .linux: rgb = (0x2A0A16, 0xA6361F, 0xF0863A)
+        case .ios: rgb = (0x2A1B5C, 0x8B5CF6, 0x5AC8FA)
+        case .android: rgb = (0x0E2A2A, 0x2C8C7A, 0xA7E8C8)
+        case .unknown: rgb = (0x2C3140, 0x555F75, 0x555F75)
+        }
+        return [Gradient.Stop(color: Color(rgb: rgb.0), location: 0),
+                Gradient.Stop(color: Color(rgb: rgb.1), location: 0.55),
+                Gradient.Stop(color: Color(rgb: rgb.2), location: 1)]
+    }
+}
+
+private extension Color {
+    /// 桌面端配色是 CSS 里的 `#rrggbb`，挪过来按同值解成 sRGB
+    init(rgb: UInt32) {
+        self.init(.sRGB,
+                  red: Double((rgb >> 16) & 0xFF) / 255,
+                  green: Double((rgb >> 8) & 0xFF) / 255,
+                  blue: Double(rgb & 0xFF) / 255,
+                  opacity: 1)
+    }
+}
+
+/// 卡片下方的两行信息：第一行设备名（较大、加粗），第二行状态 / 控制码 / 地址 / 最后连接时间。
+/// 行宽跟卡片同宽并向左对齐，长名字截断，不换行把整排卡片撑歪。
+private struct TileCaption: View {
+    let title: String
+    let subtitle: String
+    let subtitleTint: Color
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .scaledFont(size: 14, weight: .semibold)
+                .foregroundStyle(Home.text)
+                .lineLimit(1)
+            Text(subtitle)
+                .scaledFont(size: 11.5)
+                .foregroundStyle(subtitleTint)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 2)
+    }
+}
+
+/// 「我的设备」里的一格：封面 16:9 + 卡下方两行信息；点封面连接，长按出系统菜单（`.contextMenu`）
+private struct DeviceTile: View {
+    let device: SavedDevice
+    let session: RemoteSession?
+    let connecting: Bool
+    let onTap: () -> Void
+    let onRename: () -> Void
+    let onCopy: () -> Void
+    /// 菜单里的「解锁密码」：contextMenu 里放不了输入框，交给首页弹一张安全输入的表单
+    let onUnlockPassword: () -> Void
+    /// 菜单里的「封面」：点一下换下一档（本机偏好，立刻存盘）
+    let onCycleCover: () -> Void
+    let onDelete: () -> Void
+
+    private var waiting: Bool {
+        if case .waitingHost = session?.phase { return true }
+        return false
+    }
+
+    /// 会话正在跑：这台设备此刻确定在线
+    private var live: Bool { session?.phase == .live }
+
+    /// 封面：对方报上来的真实壁纸（连过一次就有了，按控制码存在内存里）
+    private var paper: UIImage? { DevicePapers.shared.paper(for: device.code) }
+
+    /// 封面上的平台符号（唯一来源：`OsKind.thumbSymbol(hostOs:)`）
+    private var symbol: String { OsKind.thumbSymbol(hostOs: device.hostOs) }
+
+    /// 这把 hostKey 能不能在钥匙串里分区存密码（和 `UnlockSecrets.account` 同一判定：
+    /// 64 位十六进制的公钥指纹。没连过的设备没有指纹，存不了）
+    private var unlockStorable: Bool { UnlockSecrets.storable(device.hostKey) }
+
+    /// 本机是否记着这台设备的解锁密码（钥匙串读一次；首页设备卡只有几格，读取成本可忽略）
+    private var unlockStored: Bool { UnlockSecrets.has(device.hostKey) }
+
+    /// 「解锁密码」这一项的文字：存不了就把原因写进这一行，不让它点了没反应
+    private var unlockTitle: String {
+        let head = L.t("unlock_password")
+        guard unlockStorable else { return "\(head) · \(L.t("unlock_no_key"))" }
+        return "\(head) · \(L.t(unlockStored ? "unlock_state_saved" : "unlock_state_none"))"
+    }
+
+    private var subtitle: String {
+        if waiting { return L.t("device_waiting") }
+        if connecting { return L.t("connecting") }
+        var parts: [String] = []
+        if live { parts.append(L.t("device_online")) }
+        parts.append(Code.format(device.code))
+        if !device.hostOs.isEmpty { parts.append(device.hostOs) }
+        if device.lastConnected > 0 { parts.append(relativeTime(device.lastConnected)) }
+        return parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            TileShell {
+                TileCover(symbol: symbol, paper: paper, spinning: connecting,
+                          kind: device.cover, os: device.os)
+            }
+            // 三点菜单收进系统的长按菜单（`.contextMenu`）：不再自绘「玻璃圆钮 + 三点图标」
+            // （照片 App 的格子也是长按出菜单，预览、动效、命中区都由系统给）
+            .onTapGesture {
+                guard !connecting, !waiting else { return }
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                onTap()
+            }
+            .contextMenu {
+                // 项序与分组照桌面端设备卡菜单（client/src/components/ConnectView.tsx 的 `DeviceCard`）：
+                // 封面 → 重命名 → 解锁密码 → 复制控制码 →（分隔）→ 移除。
+                // 桌面端每项右侧都带一个值（当前档位名 / 已保存·未保存 / 控制码），iOS 的 `.contextMenu`
+                // 只收动作项、画不出右侧槽位，所以值并进标题（`封面 · 真壁纸`）表达同一信息。
+                // 桌面端还有一项「配对码」，iOS 侧没有按设备编辑配对码的入口，未臆造，待确认后再补
+                Button { onCycleCover() } label: {
+                    Label("\(L.t("cover")) · \(L.t(device.cover.labelKey))",
+                          systemImage: "square.stack.3d.up")
+                }
+                Button { onRename() } label: { Label(L.t("rename"), systemImage: "pencil") }
+                // 解锁密码：密码用 `UnlockSecrets` 按 hostKey 存本机钥匙串，没有指纹的设备存不了，
+                // 这时整项禁用（标题里已写明原因），不会点了没反应
+                Button { onUnlockPassword() } label: {
+                    Label(unlockTitle, systemImage: "lock")
+                }
+                .disabled(!unlockStorable)
+                Button { onCopy() } label: { Label(L.t("copy_code"), systemImage: "doc.on.doc") }
+                // 桌面端用一条 `.dd-sep` 把「移除」和上面几项隔开，这里用系统菜单的分隔线表达同一分组
+                Divider()
+                Button(role: .destructive) { onDelete() } label: { Label(L.t("forget"), systemImage: "trash") }
+            }
+            .accessibilityElement(children: .ignore)
+            // 分隔符按语言来：中文全角逗号、英文半角逗号加空格
+            // （原来硬编码「，」，英文界面下读屏会念成中文标点 — HIG — Accessibility：标签需本地化）
+            .accessibilityLabel(L.list([device.title, subtitle]))
+            .accessibilityAddTraits(.isButton)
+
+            TileCaption(title: device.title, subtitle: subtitle,
+                        subtitleTint: live ? Home.good : Home.text2)
+        }
+    }
+}
+
+/// “附近”里的一格：同一网段里的一台，点一下直连（没有控制码）。形态和「我的设备」一致
+private struct NearTile: View {
+    let app: AppModel
+    let device: LanDevice
+
+    private var connecting: Bool { app.connectingLan == device.addr }
+
+    private var subtitle: String {
+        if connecting { return L.t("near_connecting") }
+        if device.busy { return L.t("near_busy") }
+        if !device.accepting { return L.t("near_waiting") }
+        return device.addr
+    }
+
+    /// 封面上的平台符号（唯一来源：`OsKind.thumbSymbol(hostOs:)`）
+    private var symbol: String { OsKind.thumbSymbol(hostOs: device.os) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            TileShell {
+                TileCover(symbol: symbol, paper: nil, spinning: connecting)
+                    .opacity(device.connectable || connecting ? 1 : 0.62)
+            }
+            // 整格不再可点：只有封面右下这颗系统按钮发起连接，点卡片别处没有任何反应
+            // （原来点一下封面就直连，容易误触；也保证和其它两栏的交互一致）
+            .overlay(alignment: .bottomTrailing) {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    app.connectLan(device)
+                } label: {
+                    // 图标 + 文字：一眼看出这是一颗按钮，而不是封面上的装饰
+                    Label(connecting ? L.t("near_connecting") : L.t("connect"),
+                          systemImage: connecting ? "hourglass" : "link")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(!device.connectable || connecting)
+                .padding(8)
+                // 读屏念「连接」，再报上这是哪一台；按钮被禁用时由系统补「变暗」
+                .accessibilityLabel(L.t("connect_to", device.title.isEmpty ? device.addr : device.title))
+            }
+            .contextMenu {
+                Button {
+                    UIPasteboard.general.string = device.addr
+                    app.show(L.t("copied"))
+                } label: { Label(L.t("copy_addr"), systemImage: "doc.on.doc") }
+            }
+            // 卡片本身不再声明成按钮（整卡点击已经取消）：名字 / 状态由下面那行文字念，
+            // 里面唯一可聚焦的按钮就是那颗「连接」（`.contain` 让子元素各自可读，不被合并吞掉）
+            .accessibilityElement(children: .contain)
+
+            TileCaption(title: device.title.isEmpty ? device.addr : device.title, subtitle: subtitle,
+                        subtitleTint: device.connectable || connecting ? Home.text2 : Home.text3)
+        }
+    }
+}
+
+/// 局域网会话（不在“我的设备”里）占的一格：点一下回到画面
+private struct LanSessionTile: View {
+    let session: RemoteSession
+    let onOpen: () -> Void
+
+    /// 封面上的平台符号（唯一来源：`OsKind.thumbSymbol(hostOs:)`）
+    private var symbol: String { OsKind.thumbSymbol(hostOs: session.os.rawValue) }
+
+    private var live: Bool { session.phase == .live }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            TileShell {
+                TileCover(symbol: symbol, paper: nil, spinning: session.phase != .live)
+            }
+            .onTapGesture { if live { onOpen() } }
+
+            TileCaption(title: session.hostName,
+                        subtitle: live ? L.t("session_live_card") : L.t("connecting"),
+                        subtitleTint: live ? Home.good : Home.text2)
+        }
+    }
+}
+
+
+// ───────────────────────────── 添加设备的输入窗口 ─────────────────────────────
+
+/// 「＋」选完之后的那张输入窗口：远程（6 位控制码 + 可选配对码 + 可选锁屏密码）/ 局域网（地址 + 可选锁屏密码）。
+/// 骨架仍是系统弹窗那四件东西：一行标题、一颗关闭圆钮、圆角输入槽、一颗主按钮；配对码和锁屏密码
+/// 都做成可选槽（留空就走原来的流程：连的时候对方再问配对码、锁屏时再弹密码窗）。
+struct AddDeviceSheet: View {
+    enum Mode: String, Identifiable {
+        case remote, lan
+        var id: String { rawValue }
+    }
+
+    /// 局域网直连的默认端口，和 Rust 的 `DEFAULT_LAN_PORT`、桌面端设置里的默认值一致
+    static let defaultLanPort = 60000
+
+    let app: AppModel
+    let mode: Mode
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+    /// 可选：第一次连这台设备要的配对码（留空也行，连的时候对方会再问一次）
+    @State private var pair = ""
+    /// 可选：对方的锁屏密码。填了就在握手后存进本机钥匙串，对方锁屏时自动投
+    @State private var unlockPw = ""
+    @State private var error: String?
+    @FocusState private var focused: Bool
+
+    private var isRemote: Bool { mode == .remote }
+
+    /// 配对码只在填满 6 位时才算数：少一位当没填，不做半截配对
+    private var pairCode: String? { pair.count == 6 ? pair : nil }
+
+    /// 去空白后的锁屏密码，空串等于没填
+    private var unlockSecret: String? {
+        let p = unlockPw.trimmingCharacters(in: .whitespaces)
+        return p.isEmpty ? nil : p
+    }
+
+    private var ready: Bool { isRemote ? Code.parse(text) != nil : Self.parseLan(text) != nil }
+
+    var body: some View {
+        // 系统表单：`.navigationTitle` 出标题、`.cancellationAction` 出「取消」、
+        // `Form` + `TextField` 出原生输入行。原来那套「手排标题 + 30pt 玻璃圆钮 + 自绘圆角输入槽
+        // + 主按钮样式」全部删掉（HIG — Forms / Text fields）
+        NavigationStack {
+            Form {
+                Section {
+                    HStack(spacing: 6) {
+                        // 控制码保持 24pt 大号数字（这是这张表单唯一要突出的输入），字号行内指定
+                        TextField("",
+                                  text: $text,
+                                  prompt: Text(isRemote ? "123456" : L.t("lan_addr_placeholder"))
+                                            .foregroundStyle(Home.text3))
+                            .keyboardType(isRemote ? .numberPad : .URL)
+                            .textContentType(isRemote ? .oneTimeCode : nil)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .scaledFont(size: isRemote ? 24 : 17, weight: .semibold, design: .rounded)
+                            .multilineTextAlignment(isRemote ? .center : .leading)
+                            .monospacedDigit()
+                            .focused($focused)
+                            .onChange(of: text) { _, v in
+                                if isRemote {
+                                    // 控制码只有 6 位数字：多输的当场吃掉，粘进来的整段也收得干净
+                                    let c = String(v.filter { $0.isASCII && $0.isNumber }.prefix(6))
+                                    if c != v { text = c }
+                                }
+                                error = nil
+                            }
+                            .accessibilityLabel(isRemote ? L.t("code_label") : L.t("lan_addr"))
+                        if isRemote {
+                            Button { paste() } label: {
+                                Image(systemName: "doc.on.clipboard")
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel(L.t("connect_paste"))
+                        }
+                    }
+                } footer: {
+                    if let error {
+                        Label(error, systemImage: "exclamationmark.circle.fill")
+                            .foregroundStyle(Home.errorText)
+                    } else {
+                        Text(isRemote ? L.t("connect_hint") : L.t("lan_addr_hint"))
+                    }
+                }
+
+                // 配对码 / 锁屏密码都是可选项：留空就走原来的流程（连的时候对方再问配对码、
+                // 锁屏时再弹密码窗）。标签交给表单左侧行首，不再手拼「标签 + 自绘输入槽」
+                if isRemote {
+                    Section {
+                        TextField(L.t("pairing_label"), text: $pair,
+                                  prompt: Text(L.t("add_pair_placeholder")))
+                            .keyboardType(.numberPad)
+                            .textContentType(.oneTimeCode)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .monospacedDigit()
+                            .onChange(of: pair) { _, v in
+                                // 和主码一样：只留 6 位数字，粘进来的整段也收得干净
+                                let c = String(v.filter { $0.isASCII && $0.isNumber }.prefix(6))
+                                if c != v { pair = c }
+                                error = nil
+                            }
+                    }
+                }
+
+                Section {
+                    SecureField(L.t("unlock_field"), text: $unlockPw,
+                                prompt: Text(L.t("add_unlock_placeholder")))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .onChange(of: unlockPw) { _, _ in error = nil }
+                }
+
+                Section {
+                    Button { submit() } label: {
+                        Text(L.t("connect")).frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .disabled(!ready)
+                }
+            }
+            .navigationTitle(isRemote ? L.t("add_remote") : L.t("add_lan"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                // 关闭：系统的取消按钮（原来是自己画的 30pt 玻璃圆钮 + xmark）
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L.t("cancel")) { dismiss() }
+                }
+            }
+            .onAppear { focused = true }
+        }
+    }
+
+    private func paste() {
+        guard let s = UIPasteboard.general.string, let code = Code.find(s) else {
+            app.show(L.t("connect_no_code_in_clipboard"))
+            return
+        }
+        text = code
+    }
+
+    private func submit() {
+        if isRemote {
+            guard let code = Code.parse(text) else {
+                error = L.t("problem_invalid_code")
+                return
+            }
+            // 配对码填了半截就别往下走：6 位是协议里定死的长度，少一位必然配对失败
+            if !pair.isEmpty, pairCode == nil {
+                error = L.t("add_pair_incomplete")
+                return
+            }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            let p = pairCode
+            let pw = unlockSecret
+            dismiss()
+            app.connect(code: code, pairing: p, unlock: pw)
+        } else {
+            guard let addr = Self.parseLan(text) else {
+                error = L.t("lan_addr_invalid")
+                return
+            }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            let pw = unlockSecret
+            let d = LanDevice(id: addr, name: "", os: "", addr: addr, accepting: true, busy: false)
+            dismiss()
+            app.connectLan(d, unlock: pw)
+        }
+    }
+
+    /// 局域网地址：`IP:端口`；只写 IP 就补默认端口（和 Rust 默认的 60000 一致），端口越界算填错
+    static func parseLan(_ raw: String) -> String? {
+        let s = raw.trimmingCharacters(in: .whitespaces)
+        guard !s.isEmpty, !s.contains(" ") else { return nil }
+        let parts = s.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+        let host = String(parts[0]).trimmingCharacters(in: .whitespaces)
+        guard !host.isEmpty, !host.contains("/") else { return nil }
+        guard parts.count == 2 else { return "\(host):\(defaultLanPort)" }
+        guard let port = Int(parts[1].trimmingCharacters(in: .whitespaces)), port > 0, port < 65536 else { return nil }
+        return "\(host):\(port)"
+    }
+}
+
+// ───────────────────────────── 顶栏状态项 / 配对码 ─────────────────────────────
+
+/// 连接状态 + 添加设备：导航栏右侧的一颗工具栏项
+/// （状态点 + 文案 + 加号塞进 `Menu` 的 label，胶囊底、命中区与按下高亮全由系统负责）
+///
+/// 外观走系统原生：不关 shared glass 底（iOS 26 的系统胶囊由系统自己画）、不自绘 `.orbGlass`、
+/// 不加内边距 —— 内容就落在工具栏项的默认基线上，和系统其余按钮同高、不下移。
+/// 加号的动作与添加设备弹窗一致：远程控制码 / 手动填局域网地址，两条都交给 `onAdd`。
+struct ServerPill: View {
+    let app: AppModel
+    /// 选完「加哪一种」之后交给首页：远程控制码 / 局域网地址
+    let onAdd: (AddDeviceSheet.Mode) -> Void
+
+    /// 三种连接状态各自的点色 / 文案 / 是否在转
+    private var state: (color: Color, text: String, spinning: Bool) {
+        switch app.controller.server {
+        case .connected: return (Home.good, L.t("server_online"), false)
+        case .connecting: return (Home.warn, L.t("server_connecting"), true)
+        case .disconnected: return (Home.bad, L.t("server_offline"), false)
+        }
+    }
+
+    var body: some View {
+        let s = state
+        // 系统 Menu：选项下拉、弹出动画、命中区、读屏与深浅外观都由系统负责，不自绘弹层
+        Menu {
+            Button(L.t("add_remote")) { onAdd(.remote) }
+            Button(L.t("add_lan")) { onAdd(.lan) }
+        } label: {
+            HStack(spacing: 5) {
+                if s.spinning {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Circle().fill(s.color)
+                        .frame(width: 8, height: 8)
+                        // HIG — Accessibility：状态已由文案表达，状态点是纯视觉冗余，读屏不重复念
+                        .accessibilityHidden(true)
+                }
+                Text(s.text)
+                    .lineLimit(1)
+                Image(systemName: "plus")
+            }
+        }
+        // 这颗按钮现在代表「添加设备」；状态文案退到 value 上，读屏仍能念出在线 / 连接中 / 离线
+        .accessibilityLabel(L.t("add_device"))
+        .accessibilityValue(s.text)
+    }
+}
+
+/// 输入配对码（对方要求配对、或者对方的身份变了）
+struct PairingSheet: View {
+    let app: AppModel
+    let request: AppModel.PairingRequest
+    @State private var code = ""
+    @FocusState private var focused: Bool
+    @Environment(\.dismiss) private var dismiss
+
+    private var problem: String { Messages.problem(request.problem) }
+
+    var body: some View {
+        // 系统表单 + 系统导航栏：标题、取消钮、输入行都由系统给。
+        // 原来那套「手排标题 + 30pt 玻璃圆钮 + 6 格自绘验证码 + 主按钮样式」全部删掉
+        // （HIG — Forms / Text fields：一次性密码用 `.textContentType(.oneTimeCode)` 交给系统）
+        NavigationStack {
+            Form {
+                Section {
+                    TextField(L.t("pairing_label"), text: $code, prompt: Text("000000"))
+                        .keyboardType(.numberPad)
+                        .textContentType(.oneTimeCode)
+                        .focused($focused)
+                        .monospacedDigit()
+                        .scaledFont(size: 24, weight: .semibold, design: .rounded)
+                        .accessibilityLabel(L.t("pairing_label"))
+                        .accessibilityValue(L.t("pairing_code_value", code.count))
+                        .onChange(of: code) { _, v in
+                            let c = String(v.filter { $0.isASCII && $0.isNumber }.prefix(6))
+                            if c != v { code = c } else if c.count == 6 { submit() }
+                        }
+                } footer: {
+                    Label(problem,
+                          systemImage: request.problem.kind == "hostKeyChanged"
+                                        ? "exclamationmark.shield.fill" : "lock.shield.fill")
+                        .foregroundStyle(request.problem.kind == "pairingRequired" ? Home.text2 : Home.warn)
+                }
+
+                Section {
+                    Text(L.t("pairing_hint"))
+                        .foregroundStyle(Home.text2)
+                }
+
+                Section {
+                    Button { submit() } label: {
+                        Text(L.t("connect")).frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .disabled(code.count != 6)
+                }
+            }
+            .navigationTitle(L.t("pairing_title"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L.t("cancel")) { dismiss() }
+                }
+            }
+            .onAppear { focused = true }
+        }
+    }
+
+    private func submit() {
+        guard code.count == 6 else { return }
+        dismiss()
+        app.connect(code: request.code, pairing: code)
+    }
+}
