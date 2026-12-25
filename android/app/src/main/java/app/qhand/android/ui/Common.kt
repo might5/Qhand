@@ -76,18 +76,16 @@ import app.qhand.android.ui.theme.Mono
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-/** 应用标志：渐变圆角方块 + 光标 */
+/** 应用标志：与启动器图标同一张图（浅米色圆角方块 + 黄色圆环） */
 @Composable
 fun Logo(size: Dp = 36.dp) {
-    Box(
+    Image(
+        painterResource(R.mipmap.ic_launcher),
+        null,
         Modifier
             .size(size)
-            .clip(RoundedCornerShape(size * 0.24f))
-            .background(Brand.gradient),
-        contentAlignment = Alignment.Center,
-    ) {
-        Image(painterResource(R.drawable.ic_launcher_foreground), null, Modifier.size(size * 1.5f))
-    }
+            .clip(RoundedCornerShape(size * 0.24f)),
+    )
 }
 
 fun osIcon(os: String?): ImageVector = when (OsKind.of(os)) {

@@ -176,4 +176,8 @@ Rust、控制台（TypeScript）、Android（Kotlin）和 iOS（Swift）用同�
 
 ### 图标
 
-源文件是 `assets/icon.svg`。修改后在 `client/` 下运行 `npx tauri icon ../assets/icon.svg -o src-tauri/icons`，然后把 `src-tauri/icons/32x32.png` 复制为 `src-tauri/icons/tray.png`。
+源图是 `assets/icon.png`（设计稿导出，1024 圆角主图标；`assets/icon.svg` 是同一图形的矢量包装，供 README 和控制台 favicon 使用）。改图标后在 `client/` 下运行 `npx tauri icon ../assets/icon.png -o src-tauri/icons` 重出各端图标，`tauri icon` 不产出的这几张再按设计稿单独覆盖：
+
+- `src-tauri/icons/tray.png`、`tray-mac.png`：Windows 托盘用透明底彩色图；macOS 菜单栏用纯黑 + alpha 的模板图（系统按菜单栏明暗自动反色）
+- `ios/Qhand/Assets.xcassets/AppIcon.appiconset/AppIcon-Dark.png`：iOS 深色外观图标
+- `android/app/src/main/res/mipmap-*/ic_launcher_foreground.png`：自适应图标前景，透明底图形居中放在 66/108 安全区内

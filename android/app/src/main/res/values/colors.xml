@@ -6,4 +6,6 @@
     <color name="brand1">#FF7B5CFF</color>
     <color name="brand2">#FF4C7DFF</color>
     <color name="brand3">#FF12D3EE</color>
+    <!-- 自适应图标的底色（浅色模式图标四角底色） -->
+    <color name="ic_launcher_background">#FFF0EEE8</color>
 </resources>
