@@ -17,6 +17,10 @@ on:
 env:
   # 自动更新：客户端编译进这个仓库，从它的 Releases 检查新版本（-rc 版本也是一次发布）
   QHAND_UPDATE_REPO: ${{ github.repository }}
+  # 与 release.yml 保持一致：桌面端也把线上中继地址与证书指纹编译进程序，
+  # 否则产物回退到 127.0.0.1:4433，装上去连不上服务器。
+  QHAND_SERVER: ${{ vars.QHAND_SERVER || 'speedqhand.igeet.cn:4433' }}
+  QHAND_SERVER_FP: ${{ vars.QHAND_SERVER_FP || '18cd38147cd7ede8bb33e4fc78eea8ba3f970833bce3662cb339fe9bb12e7ea5' }}
   CARGO_TERM_COLOR: always
 
 jobs:
