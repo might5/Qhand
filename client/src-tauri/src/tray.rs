@@ -1,6 +1,7 @@
 //! 系统托盘：图标 + 右键菜单。菜单只留几项——一行状态（被控端在不在跑、连上服务器没有、
 //! 几台设备在控制本机、有没有新版本）、控制码（点一下复制）、缺权限时的提示、打开控制台、退出。
-//! 其余开关都在控制台的设置面板里（见 `crate::config` 的 `settings_get` / `settings_set`）。
+//! macOS 另有"接收文件到…"（对方复制了文件、或正在接收时才出现，见 [`file_receive_item`]）。
+//! 其余开关都在控制台的设置面板里（见 `crate::config` 里的 `settings_get` / `settings_set`）。
 
 use std::sync::OnceLock;
 
@@ -200,6 +201,9 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
         menu.append(&label(app, line)?)?;
     }
     menu.append(&PredefinedMenuItem::separator(app)?)?;
+    // 接收文件：对方复制了文件才出现（传输中这一项变成"取消接收文件"）
+    #[cfg(target_os = "macos")]
+    file_receive_item(app, &menu)?;
     // 控制码：点一下就复制（还没连上服务器、不知道码时只说一句）
     match st.host.code {
         Some(code) if st.host.server == ServerState::Connected => {
@@ -370,6 +374,20 @@ fn permission_items(app: &AppHandle, menu: &Menu<Wry>) -> tauri::Result<()> {
                 "⚠ Needs Accessibility permission to be controlled (click to open Settings)"
             ),
         )?)?;
+    }
+    Ok(())
+}
+
+/// macOS：托盘里的「接收文件到…」/「取消接收文件」。
+///
+/// 文案和可用性都由 `clipfiles::macos::menu_item` 给：对方把文件复制到剪贴板、等着本机收的时候是
+/// 「接收文件到…」，正在收的时候是「取消接收文件」。没有待收的文件就不占一行，免得菜单里常年挂着
+/// 一项点不动的。点哪一项由 `crate::on_menu` 接着（`receive_files` / `cancel_receive`）
+#[cfg(target_os = "macos")]
+fn file_receive_item(app: &AppHandle, menu: &Menu<Wry>) -> tauri::Result<()> {
+    let (id, text, enabled) = crate::clipfiles::macos::menu_item();
+    if enabled {
+        menu.append(&MenuItem::with_id(app, id, text, true, None::<&str>)?)?;
     }
     Ok(())
 }
