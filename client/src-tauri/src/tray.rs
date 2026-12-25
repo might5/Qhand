@@ -15,9 +15,11 @@ use qhand_link::{Problem, ServerState};
 
 const TRAY_ID: &str = "qhand";
 static ICON_PNG: &[u8] = include_bytes!("../icons/tray.png");
-/// macOS 的菜单栏图标和 Windows 的托盘用同一份图案（浅米色圆角底板 + 黄色圆环，四角透明），
-/// 不用模板图：模板图只剩纯黑 + alpha，环在 18pt 下细得像个半圆，菜单栏里认不出来。
-/// 这里只是把同一张图做到 18pt @4x（72×72），菜单栏按 18pt 高显示，缩小后和 Windows 托盘一个样。
+/// macOS 用的是模板图：整张图纯黑 + alpha 承载形态（RGB 全 0），交给系统按菜单栏明暗自动上色，
+/// 深色/浅色菜单栏都清楚，也不再带底板。图案取自 Windows 那张环形图的 alpha（等比缩放不拉伸），
+/// 4× 超采样后落到 36×36：tray-icon 在 macOS 上固定按 18pt 高显示，Retina 屏上 1:1 像素映射。
+/// 右侧那段本来就是半透明（不是开口），源图 alpha 只有 55~90，缩到 18px 后几乎看不见、看着像
+/// 缺口，所以把半透明段提亮到约 1.9 倍（实心段不动），1x 屏 18px 渲染下才是闭合的环、右侧仍偏淡。
 #[cfg(target_os = "macos")]
 static ICON_MAC_PNG: &[u8] = include_bytes!("../icons/tray-mac.png");
 
@@ -48,7 +50,8 @@ fn icon_offline() -> Image<'static> {
     .clone()
 }
 
-/// macOS 菜单栏图标：和 Windows 托盘同一张彩色透明底图，未连接时整体压到 45% 透明度来区分状态。
+/// macOS 菜单栏图标：模板图（纯黑 + alpha），未连接时整体压到 60% 透明度来区分状态。
+/// 模板图由系统按 alpha 上色，alpha 压得太低在浅色菜单栏上会淡到看不见，所以取 60%。
 #[cfg(target_os = "macos")]
 fn icon_mac(dim: bool) -> Image<'static> {
     static ONLINE: OnceLock<Image<'static>> = OnceLock::new();
@@ -58,7 +61,7 @@ fn icon_mac(dim: bool) -> Image<'static> {
         let mut rgba = src.rgba().to_vec();
         if dim {
             for px in rgba.as_chunks_mut::<4>().0 {
-                px[3] = (px[3] as u32 * 45 / 100) as u8;
+                px[3] = (px[3] as u32 * 60 / 100) as u8;
             }
         }
         Image::new_owned(rgba, src.width(), src.height())
@@ -125,6 +128,9 @@ pub fn create(app: &AppHandle) -> tauri::Result<TrayIcon> {
     #[cfg(target_os = "linux")]
     let builder = builder.temp_dir_path(crate::ephemeral::process_dir().join("tray"));
     let builder = builder.icon(icon_for(false));
+    // 初始图标也要按模板图渲染（macOS）；后面刷新时统一走 set_icon_with_as_template。
+    #[cfg(target_os = "macos")]
+    let builder = builder.icon_as_template(true);
     builder
         .tooltip("Qhand")
         .menu(&build_menu(app, &st)?)
@@ -451,10 +457,10 @@ pub fn refresh(app: &AppHandle, st: &AppStatus) {
     } else {
         st.controller == ServerState::Connected
     };
-    // 图标不再是模板图（彩色透明底，和 Windows 托盘同一张），这里仍用 set_icon_with_as_template
-    // 显式把模板标记置成 false：单独 set_icon 走的是同一个 false，留着这一句是为了刷新时图标和
-    // 标记一起设置，避免闪一下。
-    let _ = tray.set_icon_with_as_template(Some(icon_for(online)), false);
+    // macOS 的图标是模板图，必须把模板标记置成 true，系统才会按菜单栏明暗自动上色（否则纯黑图在
+    // 深色菜单栏里看不见）；其它平台是彩色图，保持 false。这里用 with_as_template 一起设置图标和
+    // 标记，避免刷新时图标先按旧标记渲染、闪一下。
+    let _ = tray.set_icon_with_as_template(Some(icon_for(online)), cfg!(target_os = "macos"));
     let code_line = |code: u32| {
         let code = qhand_proto::format_code(code);
         tr!("控制码 {code}", "Control code {code}")
