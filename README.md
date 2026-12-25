@@ -8,24 +8,29 @@
 
 ---
 
-Qhand is a **high-performance, low-latency** remote desktop: the screen is encoded on the GPU (AV1 / HEVC / H.264) at up to 120 fps and sent over QUIC; when the network slows down it skips to the latest frame instead of letting lag pile up; and the mouse pointer is drawn locally, so it moves without delay.
+**Qhand is a branch of [Airhand](https://github.com/sqlpxc/airhand).** The protocol, the encoding pipeline, the relay server and the bulk of the desktop and phone clients come from upstream; this branch is tuned for one use case — **running a Mac hands-off from a phone**. The protocol is not forked, and upstream changes are welcome to be merged in.
 
-The same program is both the **host** (the device being controlled) and the **controller** (the device you control it from). The two sides meet through a **relay server** that you deploy yourself. It's small, and Docker Compose deploys it with one command. Enter the other side's 6-digit **control code** to connect.
+What it does, in short:
+
+- **Remote desktop on every screen**: Windows, macOS, Linux, Android, iOS and the browser, each of them able to be the host or the controller; enter the other side's 6-digit **control code** to connect
+- **Fast enough to feel local**: hardware encoding and decoding at up to 120 fps, the host's system audio on the controller, multi-monitor switching, one-click privacy mode, remote unlock
+- **A phone as keyboard and mouse**: trackpad or touchscreen, keyboard, pointer lock, game controls; an iPhone can broadcast its own screen (view only)
+- **Your own relay**: a small Docker Compose service that registers control codes, pairs sessions and forwards bytes, with a direct path punched between the two ends whenever the NATs allow
+
+How it works: the host encodes the screen on the GPU (AV1 / HEVC / H.264) and sends one QUIC stream per frame; the two ends first try to punch a direct path and fall back to your relay, which only forwards bytes and never decodes video; the controller decodes on the GPU and draws at once, mirrors the pointer locally and sends input back. Sessions are end-to-end encrypted — the relay sees neither the screen nor the keystrokes — and the first connection needs the pairing code from the other computer.
 
 > [!NOTE]
-> **Work in progress (0.4.0).** Build the relay, clients and web service from the same v10 revision; earlier builds cannot be mixed. Video uses one QUIC stream per frame. [Protocol versions](docs/development.md#protocol-versions)
+> **Work in progress (1.0.0-rc.1).** Build the relay, clients and web service from the same v10 revision; earlier builds cannot be mixed. Video uses one QUIC stream per frame. [Protocol versions](docs/development.md#protocol-versions)
 
-## This fork
+## What this branch changes
 
-This repository is a fork of [sqlpxc/airhand](https://github.com/sqlpxc/airhand), kept for one use case: **running a Mac hands-off from a phone**. The protocol, the encoding pipeline, the relay and the bulk of the desktop and phone clients come from upstream; this branch concentrates on picking a remote machine up from a phone:
+The changes concentrate on picking a remote machine up from a phone:
 
 - **Phone-first controls (iOS)**: a floating ball that drags to the physical screen edge, shows live frame rate and latency inside it, and stretches into a pill on long press; the menu opens above or below the ball instead of covering it, and the ball and every panel share one Liquid Glass surface (the system glass on iOS 26, a matching self-drawn glass on older versions)
 - **The same grouping on Android**: the floating menu mirrors the iOS groups, "More" expands in place, and disconnecting returns to the list in portrait
 - **Audio/video sync buffer up to 500 ms** on all three clients (80 ms by default), so the picture stays aligned with the sound on jittery links
 - **Screen recovery on macOS hosts**: when no frame arrives for about two seconds the capture stream is rebuilt on its own, and if that doesn't help the virtual display is recreated; the controller's power menu has a **Rebuild screen** entry for doing the same by hand
 - **Smaller fixes**: the macOS tray icon follows light and dark menu bars
-
-The protocol is not forked, and upstream changes are welcome to be merged in.
 
 ## Performance
 
