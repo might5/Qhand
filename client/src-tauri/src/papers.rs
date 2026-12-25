@@ -110,6 +110,7 @@ pub async fn papers_load() -> Vec<Paper> {
             .skip(first)
             .filter_map(|(path, key)| match std::fs::read(&path) {
                 Ok(bytes) if !bytes.is_empty() => Some(Paper {
+                    key,
                     image: STANDARD.encode(bytes),
                 }),
                 Ok(_) => None,
