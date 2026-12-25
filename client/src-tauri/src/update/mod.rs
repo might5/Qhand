@@ -1,7 +1,7 @@
 //! 自动更新（桌面版）：从 GitHub Releases 查新版本，下载安装包，校验之后安装。
 //!
 //! * **更新源**：构建时的环境变量 `QHAND_UPDATE_REPO`（`owner/repo`，见 [`REPO`]）。发布流程
-//!   （`.github/workflows/release.yml`）把它设成仓库自己（`sqlpxc/airhand`），发布的客户端就从这个仓库的 Releases 更新。
+//!   （`.github/workflows/release.yml`）把它设成仓库自己（`might5/Qhand`），发布的客户端就从这个仓库的 Releases 更新。
 //!   没有设置时（自己构建的）不检查更新：发布的安装包里编译进去的是发布者的中转服务器，自己部署了服务器的人
 //!   装上它就连到别人的服务器上去了；
 //! * **通道**（[`Channel`]）：正式版（默认）只看正式发布的版本（GitHub 上没有标成 Pre-release、版本号不带 `-rc.N`）；
@@ -42,7 +42,7 @@ const _: () = assert!(
         Some(r) => repo_is_valid(r),
         None => true,
     },
-    "QHAND_UPDATE_REPO must be a GitHub repository like sqlpxc/airhand"
+    "QHAND_UPDATE_REPO must be a GitHub repository like might5/Qhand"
 );
 
 const fn repo_is_valid(s: &str) -> bool {
@@ -650,7 +650,7 @@ impl Worker {
 mod tests {
     use super::*;
 
-    const REPO: &str = "sqlpxc/airhand";
+    const REPO: &str = "might5/Qhand";
     const SUFFIX: &str = "windows-x64-setup.exe";
 
     fn release(tag: &str, prerelease: bool, with_asset: bool) -> GhRelease {
@@ -779,10 +779,10 @@ mod tests {
     fn github_json() {
         // GitHub API 的回答（截取）
         let json = r#"[{"tag_name":"v0.4.1-rc.4","draft":false,"prerelease":true,
-            "html_url":"https://github.com/sqlpxc/airhand/releases/tag/v0.4.1-rc.4","published_at":"2026-11-28T10:09:12Z",
+            "html_url":"https://github.com/might5/Qhand/releases/tag/v0.4.1-rc.4","published_at":"2026-11-28T10:09:12Z",
             "assets":[{"name":"Qhand_0.4.1-rc.4_windows-x64-setup.exe","size":4331010,
             "digest":"sha256:eb9901c6be1e4a137095007aeeeb9d3d52a24fd02f3a6c13054db6291d13e714",
-            "browser_download_url":"https://github.com/sqlpxc/airhand/releases/download/v0.4.1-rc.4/Qhand_0.4.1-rc.4_windows-x64-setup.exe"}]}]"#;
+            "browser_download_url":"https://github.com/might5/Qhand/releases/download/v0.4.1-rc.4/Qhand_0.4.1-rc.4_windows-x64-setup.exe"}]}]"#;
         let list: Vec<GhRelease> = serde_json::from_str(json).unwrap();
         let r = pick(
             list,
@@ -818,7 +818,7 @@ mod tests {
 
     #[test]
     fn repo_names() {
-        assert!(repo_is_valid("sqlpxc/airhand"));
+        assert!(repo_is_valid("might5/Qhand"));
         assert!(repo_is_valid("a-b_c/d.e"));
         for bad in [
             "", "qhand", "/qhand", "sqlpxc/", "a/b/c", "a/b?c", "a b/c",

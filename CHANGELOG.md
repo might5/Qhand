@@ -3,6 +3,20 @@
 格式：每个版本一节，标题写成 `## vX.Y.Z` 或 `## vX.Y.Z-rc.N`。
 发布时 `.github/workflows/release.yml` 会把与 tag 同名的那一节插到 Release 说明的最前面，所以标题必须和 tag 完全一致。
 
+## v1.0.0-rc.2 — 2026-12-25
+
+把 rc.1 漏掉的图标补全，让四个平台的图标真正出自同一张源图。
+
+### 修复
+
+- **Windows `icon.ico` 补回浅米色圆角底板**：rc.1 里的 ico 只剩黄色圆环、底板是透明的，任务栏和桌面上看起来是个光秃秃的黄圈，小尺寸（16/24px）几乎糊成一点。现在 7 个尺寸（16–256）都逐帧从 1024 源图缩放，底板、圆角、外角透明度与 macOS `icon.icns` 逐像素一致。
+- **iOS `Logo.imageset/Logo.png`、Android TV 横幅 `tv_banner.png`、通知栏小图标 `ic_stat_qhand.xml`** 换成新图形（提交 `53c6026`）。
+
+### 变更
+
+- 版本号进到 `1.0.0-rc.2`，Android `versionCode` 1000002，可直接覆盖安装 rc.1。
+- 自动更新模块里的仓库示例与测试常量从上游 `sqlpxc/airhand` 改成本仓库 `might5/Qhand`；README 中保留的对上游 Airhand 的署名与分支说明不变。
+
 ## v1.0.0-rc.1 — 2026-12-25
 
 Qhand 从 Airhand 分出来独立发版：包标识、仓库、中转服务器全部换成 Qhand 自己的，版本基线从 1.0.0 起。

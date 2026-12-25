@@ -20,7 +20,7 @@ What it does, in short:
 How it works: the host encodes the screen on the GPU (AV1 / HEVC / H.264) and sends one QUIC stream per frame; the two ends first try to punch a direct path and fall back to your relay, which only forwards bytes and never decodes video; the controller decodes on the GPU and draws at once, mirrors the pointer locally and sends input back. Sessions are end-to-end encrypted — the relay sees neither the screen nor the keystrokes — and the first connection needs the pairing code from the other computer.
 
 > [!NOTE]
-> **Work in progress (1.0.0-rc.1).** Build the relay, clients and web service from the same v10 revision; earlier builds cannot be mixed. Video uses one QUIC stream per frame. [Protocol versions](docs/development.md#protocol-versions)
+> **Work in progress (1.0.0-rc.2).** Build the relay, clients and web service from the same v10 revision; earlier builds cannot be mixed. Video uses one QUIC stream per frame. [Protocol versions](docs/development.md#protocol-versions)
 
 ## What this branch changes
 
