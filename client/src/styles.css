@@ -93,13 +93,13 @@
      所以两套主题共用同一组值，浅色块里不覆盖。 */
   --on-dark: #f1f0ed;
   --on-dark-2: rgba(241, 240, 237, 0.74);
-  /* 唯一的彩色：极克制的暖沙，只用在焦点环和几处强调上 */
-  --accent: #cbb896;
+  /* 唯一的彩色：品牌金，只用在焦点环和几处强调上（取自图标金环，三端同一值 #E5B845） */
+  --accent: #e5b845;
   /* 工具条图标的「开启态」高亮（用户要的橙色）：一个图标同时表达三件事里的两件也能分清 ——
      亮着=开着、橙=当前这一档，深色底上 7.4:1，一眼能看见又不像告警。 */
   --hot: #ff9f45;
   --good: #4fb98a;
-  --ok: #e0a94a;
+  --ok: #f0923c;
   --bad: #f26574;
   --danger: #e86064;
   --shadow: 0 22px 56px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.3);
@@ -960,7 +960,7 @@ kbd {
   background: var(--accent);
   box-shadow:
     0 0 0 2px var(--bg),
-    0 0 8px rgba(124, 149, 255, 0.7);
+    0 0 8px rgba(242, 198, 58, 0.7);
 }
 .am-update {
   display: flex;
@@ -1184,8 +1184,8 @@ kbd {
   color: var(--text-3);
 }
 .sp-input:focus {
-  border-color: rgba(124, 149, 255, 0.9);
-  box-shadow: 0 0 0 3px rgba(91, 124, 255, 0.18);
+  border-color: rgba(229, 184, 69, 0.9);
+  box-shadow: 0 0 0 3px rgba(229, 184, 69, 0.20);
 }
 .sp-input.invalid:not(:focus) {
   border-color: rgba(255, 93, 108, 0.45);
@@ -3042,7 +3042,7 @@ kbd {
   content: "";
   position: absolute;
   inset: 8px;
-  border: 2px dashed var(--accent, #6aa8ff);
+  border: 2px dashed var(--accent, #e5b845);
   border-radius: 14px;
   pointer-events: none;
   z-index: 2;
@@ -3155,14 +3155,14 @@ kbd {
 /* 一段 92° / 74° 的细弧：用 conic-gradient 挖出扇区，再用径向遮罩只留最外 2px */
 .turn-ring.outer {
   inset: 0;
-  background: conic-gradient(from 0deg, #7b5cff 0deg 92deg, rgba(123, 92, 255, 0) 92deg);
+  background: conic-gradient(from 0deg, #f2c63a 0deg 92deg, rgba(242, 198, 58, 0) 92deg);
   -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 2px));
   mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 2px));
   animation: turn-spin 1.05s linear infinite;
 }
 .turn-ring.inner {
   inset: 14px;
-  background: conic-gradient(from 150deg, #12d3ee 0deg 74deg, rgba(18, 211, 238, 0) 74deg);
+  background: conic-gradient(from 150deg, #fbe89f 0deg 74deg, rgba(251, 232, 159, 0) 74deg);
   -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 1.5px), #000 calc(100% - 1.5px));
   mask: radial-gradient(farthest-side, transparent calc(100% - 1.5px), #000 calc(100% - 1.5px));
   animation: turn-spin 1.45s linear infinite reverse;
@@ -3347,7 +3347,7 @@ kbd {
 }
 .unlock-input:focus {
   outline: none;
-  border-color: var(--accent, #6aa8ff);
+  border-color: var(--accent, #e5b845);
 }
 .unlock-remember {
   display: flex;
@@ -4077,11 +4077,11 @@ input[type="range"]::-webkit-slider-thumb {
   --brand-2: #1a1a1d;
   --brand-3: #3d3d44;
   --on-brand: #fbfbfc;
-  --accent: #846836;
+  --accent: #8a5f00;
   /* 浅底上的同一种橙：压深到 5.5:1，白底上不刺眼也读得清 */
   --hot: #a8500a;
   --good: #117b59;
-  --ok: #98600e;
+  --ok: #9f5a0d;
   --bad: #c53846;
   --danger: #c62b31;
   --shadow: 0 22px 56px rgba(15, 15, 20, 0.16), 0 2px 8px rgba(15, 15, 20, 0.08);
@@ -4131,10 +4131,10 @@ input[type="range"]::-webkit-slider-thumb {
    * 画面上的提示条、按钮底色仍是深色 --pop，照搬过去就是深绿/深红压在近黑上（2.4:1 上下），
    * 字等于消失。0.4.12 的浅色适配里，解锁条和画面提示就是这么被写坏的。 */
   --good: #4fb98a;
-  --ok: #e0a94a;
+  --ok: #f0923c;
   --bad: #f26574;
   --danger: #e86064;
-  --accent: #cbb896;
+  --accent: #e5b845;
   --hot: #ff9f45;
   --brand-1: #faf9f6;
   --brand-2: #dedcd6;

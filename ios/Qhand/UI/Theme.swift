@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// 配色和图标的渐变一致（#7B5CFF → #4C7DFF → #12D3EE），深色界面，和 Android 版一样
+/// 配色和图标的渐变一致（#D99A2B → #F2C63A → #FBE89F，取自 `assets/icon.png` 的金色圆环），深色界面，和 Android 版一样
 /// 全 App 的底色与层级：**一套中性灰**，和首页 `Home.bg` 的 #1C1C1C 同族。
 ///
 /// 以前这里是一套偏蓝的深色（#0B0D14 / #151925 / #1D2231），首页换成 #1C1C1C 之后，
@@ -9,17 +9,18 @@ import UIKit
 /// 现在底色直接取首页那一档，菜单 / 弹层只靠**明暗**（card / cardHi）和描边分层，
 /// 不再出现任何一种独立配色的「蓝板」。可读性靠文字三级色（text / sub / faint）保证。
 enum Theme {
-    static let c1 = Color(hex: 0x7B5CFF)
-    static let c2 = Color(hex: 0x4C7DFF)
-    static let c3 = Color(hex: 0x12D3EE)
-    /// 品牌强调色：用于 `.tint`、选中态、较大字号与图形（在深色面上 4.3:1 左右，够大够粗的场景）
-    static let accent = Color(hex: 0x5B7CFF)
-    /// 小字场景的强调色（C3）：#5B7CFF 在 card / cardHi 上只有 4.32 / 3.95，
-    /// 承载 10–13pt 文字时不达标；提亮一档后各面均 ≥ 4.5:1。
+    static let c1 = Color(hex: 0xD99A2B)
+    static let c2 = Color(hex: 0xF2C63A)
+    static let c3 = Color(hex: 0xFBE89F)
+    /// 品牌强调色：用于 `.tint`、选中态、较大字号与图形（深色面上 bg / card / cardHi 为 9.15 / 8.44 / 7.71:1）
+    static let accent = Color(hex: 0xE5B845)
+    /// 小字场景的强调色（C3）：金色在深色面上本就远超 4.5:1，但 10–13pt 文字用浅一档更透气，
+    /// 且与主金拉开层级（11.25 / 10.37 / 9.47:1）。
     /// 规则：用 `.caption` / `.footnote` 及以下字号承载强调色时用这一档。
-    static let accentText = Color(hex: 0x7A93FF)
+    static let accentText = Color(hex: 0xF5CE5A)
     static let good = Color(hex: 0x4FB98A)
-    static let warn = Color(hex: 0xE0A94A)
+    /// 状态色提橙：品牌色转金之后 warn 必须与 accent 拉开距离，否则「忙碌 / 提醒」和「强调」混成一片
+    static let warn = Color(hex: 0xF0923C)
     static let bad = Color(hex: 0xF26574)
     /// 页面底色：与首页 `Home.bg` 同一档 #1C1C1C
     static let bg = Color.adaptive(dark: 0x1C1C1C, light: .systemBackground)
@@ -483,7 +484,7 @@ func relativeTime(_ t: Double) -> String {
 /// `.newtab` 的底色与光晕、`.nt-card` 的实色卡片 + 细描边、`.code-box` 的输入格、
 /// `.primary-btn` 的中性白金属主按钮、`.device-item` 的设备行、`.section-title` 的段标题。
 ///
-/// 首页正文只用这一套中性灰白，品牌紫青渐变只留在应用标志这类装饰处；
+/// 首页正文只用这一套中性灰白，品牌金渐变只留在应用标志这类装饰处；
 /// 设置、共享本机等其它页面仍走 `Theme.*`，不受这套改动影响。
 enum Home {
     // 底色：定稿截图取的纯色 #1C1C1C（不带渐变、不带光晕，三端统一）
@@ -509,24 +510,25 @@ enum Home {
     /// 与 `Theme.faint` 同一档：原 #6B6A65 在深色面上只有 3.1:1 左右，提到 #919190 后 ≥ 4.55:1（C2）
     static let text3 = Color.adaptive(dark: 0x919190, highContrast: 0xA9A8A5, light: .tertiaryLabel)
 
-    // 品牌色：直接取自 App 图标（紫 #7B5CFF → 蓝 #4C7DFF → 青 #12D3EE）。
+    // 品牌色：直接取自 App 图标（深金 #D99A2B → 主金 #F2C63A → 浅金高光 #FBE89F）。
     // 只用在「当前这一步操作」的地方（控制码焦点格、dock 选中项），正文仍是中性灰白
-    static let brand1 = Color(hex: 0x7B5CFF)
-    static let brand2 = Color(hex: 0x4C7DFF)
-    static let brand3 = Color(hex: 0x12D3EE)
-    /// 控制码焦点格的描边：上紫下青，和图标同一道渐变
+    static let brand1 = Color(hex: 0xD99A2B)
+    static let brand2 = Color(hex: 0xF2C63A)
+    static let brand3 = Color(hex: 0xFBE89F)
+    /// 控制码焦点格的描边：左上深金到右下浅金，和图标同一道渐变
     static let focusLine = LinearGradient(colors: [brand1, brand2, brand3], startPoint: .topLeading, endPoint: .bottomTrailing)
     /// 焦点格的底色（叠在 well 上）：很淡的品牌色，框亮但字仍压得住
     static let focusWell = LinearGradient(colors: [brand1.opacity(0.30), brand2.opacity(0.16), brand3.opacity(0.10)],
                                           startPoint: .topLeading, endPoint: .bottomTrailing)
     /// 焦点格的柔光（描边外一圈同色扩散）
-    static let focusGlow = Color(hex: 0x6C7DFF)
+    static let focusGlow = Color(hex: 0xE8B94A)
 
     // 状态色
     static let good = Color(hex: 0x4FB98A)
     /// 「附近」图标的绿：对齐桌面端 / 安卓端 / 网页端同一颗绿色圆底放大镜
     static let nearGreen = Color(hex: 0x34C759)
-    static let warn = Color(hex: 0xE0A94A)
+    /// 与 `Theme.warn` 同一档橙：品牌金之外的状态色，不和 accent 抢
+    static let warn = Color(hex: 0xF0923C)
     static let bad = Color(hex: 0xF26574)
     static let errorText = Color(hex: 0xFFA3AC)
 

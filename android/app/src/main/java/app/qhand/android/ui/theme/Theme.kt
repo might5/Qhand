@@ -29,14 +29,17 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** 品牌色：与桌面控制台和图标一致 */
+/** 品牌色：取自 App 图标（浅米色底板 + 金色圆环），三端共用同一道金色渐变 */
 object Brand {
-    val c1 = Color(0xFF7B5CFF)
-    val c2 = Color(0xFF4C7DFF)
-    val c3 = Color(0xFF12D3EE)
-    val accent = Color(0xFF5B7CFF)
+    /** 深金（琥珀）→ 主金 → 浅金高光，与 `assets/icon.png` 的金环同一族 */
+    val c1 = Color(0xFFD99A2B)
+    val c2 = Color(0xFFF2C63A)
+    val c3 = Color(0xFFFBE89F)
+    /** 强调色：深色面上正文级对比 9.15:1（bg）/ 8.44:1（card），比主金稳一档 */
+    val accent = Color(0xFFE5B845)
     val good = Color(0xFF35D49A)
-    val warn = Color(0xFFF5B84A)
+    /** 状态色提橙：品牌色转金之后，warn 必须与 accent 拉开距离，否则"忙碌/提醒"和"强调"混成一片 */
+    val warn = Color(0xFFF0923C)
     val bad = Color(0xFFFF5D6C)
     val gradient = Brush.linearGradient(listOf(c1, c2, c3))
 }
@@ -44,7 +47,7 @@ object Brand {
 /**
  * 首页（远程）跟桌面端控制台（`client/src/components/ConnectView.tsx` + `styles.css` 的 `.newtab` /
  * `.nt-card` / `.code-box` / `.primary-btn` / `.device-item`）一致的中性配色：
- * 深蓝灰底、实色卡片 + 1px 细描边、配色收敛为中性灰白（品牌紫青只留在应用标志上）、中性白金属主按钮。
+ * 深蓝灰底、实色卡片 + 1px 细描边、配色收敛为中性灰白（品牌金只留在应用标志这类装饰处）、中性白金属主按钮。
  */
 object Home {
     /** 定稿截图取的纯色底 #1C1C1C（不带渐变、不带光晕，三端统一）。全 App 唯一的地色 */
@@ -68,12 +71,13 @@ object Home {
     val softer = Color(0x08FFFFFF)
     /** 输入槽 --well */
     val well = Color(0x6B000000)
-    /** 唯一保留的彩色：沙色描边 --accent，以及状态色 */
-    val accent = Color(0xFFCBB896)
+    /** 唯一保留的彩色：金色描边 --accent（与品牌金环同一族），以及状态色 */
+    val accent = Color(0xFFE5B845)
     val good = Color(0xFF4FB98A)
     /** 「附近」图标专用的绿：三端统一（iOS `Home.nearGreen`、桌面端 `--near-green` 同一值） */
     val nearGreen = Color(0xFF34C759)
-    val warn = Color(0xFFE0A94A)
+    /** 与 `Brand.warn` 同一档橙：品牌金之外的状态色，不和 accent 抢 */
+    val warn = Color(0xFFF0923C)
     val bad = Color(0xFFF26574)
     val errorText = Color(0xFFFFA3AC)
     /** 主按钮的中性白金属（--brand-1 → --brand-2）与按钮上的深色文字 */
@@ -90,15 +94,15 @@ object Home {
     /** 顶部那道极淡的中性白光（桌面端 .newtab 的径向光，这里用纵向渐近似） */
     val topGlow = Brush.verticalGradient(listOf(Color(0x0BFFFFFF), Color(0x00FFFFFF)))
 
-    // ── 品牌三色：#7B5CFF → #4C7DFF → #12D3EE，与 iOS / 桌面端共用同一道渐变 ──
-    val brandPurple = Color(0xFF7B5CFF)
-    val brandBlue = Color(0xFF4C7DFF)
-    val brandCyan = Color(0xFF12D3EE)
-    /** 控制码焦点格的描边（左上紫 → 右下青） */
-    val focusLine = Brush.linearGradient(listOf(brandPurple, brandBlue, brandCyan))
+    // ── 品牌三色：#D99A2B → #F2C63A → #FBE89F，与 iOS / 桌面端 / 网页登录页共用同一道金色渐变 ──
+    val brandGold1 = Color(0xFFD99A2B)
+    val brandGold2 = Color(0xFFF2C63A)
+    val brandGold3 = Color(0xFFFBE89F)
+    /** 控制码焦点格的描边（左上深金 → 右中主金 → 右下浅金） */
+    val focusLine = Brush.linearGradient(listOf(brandGold1, brandGold2, brandGold3))
     /** 焦点格的淡渐变底（叠在 well 上，框亮但字仍压得住） */
     val focusWell = Brush.linearGradient(
-        listOf(brandPurple.copy(alpha = 0.30f), brandBlue.copy(alpha = 0.16f), brandCyan.copy(alpha = 0.10f)),
+        listOf(brandGold1.copy(alpha = 0.30f), brandGold2.copy(alpha = 0.16f), brandGold3.copy(alpha = 0.10f)),
     )
 
     // ── 设备缩略图的「屏幕上那张壁纸」：每个系统挑最眼熟的一张 ──
@@ -153,27 +157,30 @@ private val Dark = darkColorScheme(
     onErrorContainer = Color(0xFFFFDADC),
 )
 
+/* 浅色配色：跟随新品牌金改为暖白 + 深金强调（原来是蓝白 + 蓝紫 primary）。
+ * 深色才是本产品的品牌外观（首页与各页都锁深色），浅色只做系统跟随时的兜底，
+ * 但既然是兜底就得同样属于金色这一族，不能留一套蓝白色板。 */
 private val Light = lightColorScheme(
-    primary = Color(0xFF4256E0),
+    primary = Color(0xFF8A5F00),
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFDEE1FF),
-    onPrimaryContainer = Color(0xFF00105B),
-    secondary = Color(0xFF00838F),
-    secondaryContainer = Color(0xFFCCF2F7),
-    onSecondaryContainer = Color(0xFF002024),
-    background = Color(0xFFF7F8FC),
-    onBackground = Color(0xFF151824),
-    surface = Color(0xFFF7F8FC),
-    onSurface = Color(0xFF151824),
-    surfaceVariant = Color(0xFFE3E5F0),
-    onSurfaceVariant = Color(0xFF4A5063),
+    primaryContainer = Color(0xFFF7E7BC),
+    onPrimaryContainer = Color(0xFF2A1D00),
+    secondary = Color(0xFF7A5400),
+    secondaryContainer = Color(0xFFF5E3B8),
+    onSecondaryContainer = Color(0xFF2A1D00),
+    background = Color(0xFFF7F6F2),
+    onBackground = Color(0xFF1C1A17),
+    surface = Color(0xFFF7F6F2),
+    onSurface = Color(0xFF1C1A17),
+    surfaceVariant = Color(0xFFE9E6DE),
+    onSurfaceVariant = Color(0xFF55524B),
     surfaceContainerLowest = Color.White,
-    surfaceContainerLow = Color(0xFFF1F2F8),
-    surfaceContainer = Color(0xFFEBEDF5),
-    surfaceContainerHigh = Color(0xFFE5E7F0),
-    surfaceContainerHighest = Color(0xFFDFE1EB),
-    outline = Color(0xFF7A8095),
-    outlineVariant = Color(0xFFCACEDC),
+    surfaceContainerLow = Color(0xFFF2F1EC),
+    surfaceContainer = Color(0xFFEDEBE5),
+    surfaceContainerHigh = Color(0xFFE7E5DE),
+    surfaceContainerHighest = Color(0xFFE1DED7),
+    outline = Color(0xFF7A7568),
+    outlineVariant = Color(0xFFCFCAC0),
     error = Color(0xFFD32F45),
 )
 
@@ -194,7 +201,7 @@ fun QhandTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () ->
 
 /**
  * 首页（远程）专用的配色覆盖：把 M3 的 colorScheme 换成桌面端控制台那一套（底色 #1C1C1C、
- * 卡片 #232323、三级文字、沙色强调、中性白主按钮），排版与控件形态一律不动。
+ * 卡片 #232323、三级文字、金色强调、中性白主按钮），排版与控件形态一律不动。
  * 全 App 统一这一套中性灰，不再有偏蓝的独立色板。
  *
  * 只在「远程」页包一层，其它页面的配色保持原样。
