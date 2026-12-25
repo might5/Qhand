@@ -569,7 +569,7 @@ private fun TvDeviceCard(
         Box(
             Modifier
                 .matchParentSize()
-                .border(2.dp, if (focused) Color.White else Color.Transparent, shape),
+                .border(2.dp, if (focused) Brand.c1 else Color.Transparent, shape),
         )
     }
 }
@@ -862,9 +862,9 @@ private fun TvSettingRow(
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
-    val bg = if (focused) Color.White else MaterialTheme.colorScheme.surfaceContainerHigh
-    val fg = if (focused) Color(0xFF1C1C1C) else MaterialTheme.colorScheme.onSurface
-    val sub = if (focused) Color(0xFF1C1C1C) else MaterialTheme.colorScheme.onSurfaceVariant
+    val bg = if (focused) Brand.c1 else MaterialTheme.colorScheme.surfaceContainerHigh
+    val fg = if (focused) Color.White else MaterialTheme.colorScheme.onSurface
+    val sub = if (focused) Color.White.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
     Row(
         modifier
             .fillMaxWidth()
@@ -1102,7 +1102,7 @@ private fun TvNearCard(
         Box(
             Modifier
                 .matchParentSize()
-                .border(2.dp, if (focused) Color.White else Color.Transparent, shape),
+                .border(2.dp, if (focused) Brand.c1 else Color.Transparent, shape),
         )
     }
 }
