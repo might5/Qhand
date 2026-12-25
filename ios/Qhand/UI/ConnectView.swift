@@ -203,11 +203,19 @@ private struct HomePage: View {
             let maxCols = maxColumns(width: geo.size.width)
             let landscape = maxCols > 2
             let cols = min(max(landscape ? app.settings.homeColsLandscape : app.settings.homeColsPortrait, 1), maxCols)
-            gallery(cols: cols)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .background(background)
-                // 照片 App 改列数就是双指捏合：放大 → 格子变大（列数减），捏小 → 列数加
-                .simultaneousGesture(pinch(landscape: landscape, maxCols: maxCols))
+            Group {
+                if isNear {
+                    // 「附近」不摆图库大卡：这一档拿不到对方的真壁纸，16:9 封面只能填一层渐变，
+                    // 却占掉快半屏，信息密度反而低于一行文字，所以改回系统列表行（见 `nearList`）
+                    nearList
+                } else {
+                    gallery(cols: cols)
+                        // 照片 App 改列数就是双指捏合：放大 → 格子变大（列数减），捏小 → 列数加
+                        .simultaneousGesture(pinch(landscape: landscape, maxCols: maxCols))
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(background)
         }
         // 顶栏交给系统导航栏：标题走 `.navigationTitle`，左右两侧都是原生工具栏项，滚动边缘交给系统
         .navigationTitle("Qhand")
@@ -295,14 +303,15 @@ private struct HomePage: View {
         return app.devices.list.contains { $0.code == s.code } ? nil : s
     }
 
+    /// 图库的格数（只算「我的设备」这一档；「附近」走 `nearList` 的列表，不摆格子）
     private var cellCount: Int {
-        isNear ? peers.count : app.devices.list.count + (lanSession == nil ? 0 : 1)
+        app.devices.list.count + (lanSession == nil ? 0 : 1)
     }
 
     private func gallery(cols: Int) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                if !isNear, app.settings.server.trimmingCharacters(in: .whitespaces).isEmpty {
+                if app.settings.server.trimmingCharacters(in: .whitespaces).isEmpty {
                     serverRow
                 }
                 // 两档共用同一条判定：一格都没有就走空态，有格子才画网格。
@@ -322,6 +331,45 @@ private struct HomePage: View {
         .nativeTopScrollEdge()
     }
 
+    // ── 「附近」：系统列表行 ──
+
+    /// 「附近」这一档用系统 `List`（`.insetGrouped`）而不是图库网格：
+    /// 附近设备没有真壁纸（拿不到对方的桌面画面），16:9 大卡的封面只能填渐变，
+    /// 分组、行高、分隔线、高亮、置灰全交给系统，一行读完「平台 · 名字 · 地址 · 能不能连」。
+    /// 列数捏合在这一档没有意义，所以也不挂 `pinch`。
+    private var nearList: some View {
+        List {
+            if !peers.isEmpty {
+                Section {
+                    ForEach(peers) { d in
+                        NearbyRow(app: app, device: d)
+                    }
+                } header: {
+                    // 分组头交回系统：`.insetGrouped` 自己给小号灰字，不自定字体
+                    Text(L.t("discovered_devices"))
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .overlay {
+            // 空态交给系统的 `ContentUnavailableView`：和搜索档的空结果同一套观感，不自绘
+            if peers.isEmpty { nearEmpty }
+        }
+    }
+
+    /// 「附近」的空态：系统空态容器 + 那颗统一的绿色圆底放大镜
+    private var nearEmpty: some View {
+        ContentUnavailableView {
+            Label {
+                Text(L.t("near_empty"))
+            } icon: {
+                NearbyGlyph(size: 34)
+            }
+        } description: {
+            Text(L.t("near_empty_help"))
+        }
+    }
+
     /// 分组头：两档共用同一套排版（`.headline`、`Home.text`、左对齐、读屏当标题），
     /// 只差文案 key——「我的设备」/「发现的设备」
     private func sectionHeader(_ key: String) -> some View {
@@ -335,44 +383,33 @@ private struct HomePage: View {
     private func grid(cols: Int) -> some View {
         // 卡片形态：16:9 宽扁封面 + 卡片下方两行信息，格间放到 18（参考版式的疏密），两侧仍留 20
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 18), count: cols), spacing: 22) {
-            if isNear {
-                // 分组头「发现的设备」：交给 LazyVGrid 的 Section header 渲染，横跨所有列、不占卡片格位。
-                // 网格只在附近有设备时才画（见 `gallery`），所以这个头不会孤零零地出现
-                Section {
-                    ForEach(peers) { d in
-                        NearTile(app: app, device: d)
-                    }
-                } header: {
-                    sectionHeader("discovered_devices")
+            // 只画「我的设备」：附近那档走 `nearList` 的系统列表，不再进这套网格
+            if let s = lanSession {
+                LanSessionTile(session: s) { app.showingSession = true }
+            }
+            // 分组头「我的设备」：交给 LazyVGrid 的 Section header 渲染，系统会把它排成横跨所有列的一整行，
+            // 不占卡片格位，因此 16:9 卡片尺寸、18/22 间距、捏合换列与 contextMenu 均不受影响。
+            // 局域网会话不在「我的设备」里，所以留在 Section 之外
+            Section {
+                ForEach(app.devices.list) { d in
+                    DeviceTile(
+                        device: d,
+                        session: app.session?.code == d.code ? app.session : nil,
+                        connecting: app.connectingCode == d.code,
+                        onTap: { tap(d) },
+                        onRename: { onRename(d) },
+                        onCopy: {
+                            UIPasteboard.general.string = Code.format(d.code)
+                            app.show(L.t("copied"))
+                        },
+                        onUnlockPassword: { onUnlockPassword(d) },
+                        // 封面只换本机偏好：和桌面端一样默默切换、不弹提示，卡片自己会变
+                        onCycleCover: { _ = app.devices.cycleCover(d.code) },
+                        onDelete: { onDelete(d) }
+                    )
                 }
-            } else {
-                if let s = lanSession {
-                    LanSessionTile(session: s) { app.showingSession = true }
-                }
-                // 分组头「我的设备」：交给 LazyVGrid 的 Section header 渲染，系统会把它排成横跨所有列的一整行，
-                // 不占卡片格位，因此 16:9 卡片尺寸、18/22 间距、捏合换列与 contextMenu 均不受影响。
-                // 局域网会话不在「我的设备」里，所以留在 Section 之外
-                Section {
-                    ForEach(app.devices.list) { d in
-                        DeviceTile(
-                            device: d,
-                            session: app.session?.code == d.code ? app.session : nil,
-                            connecting: app.connectingCode == d.code,
-                            onTap: { tap(d) },
-                            onRename: { onRename(d) },
-                            onCopy: {
-                                UIPasteboard.general.string = Code.format(d.code)
-                                app.show(L.t("copied"))
-                            },
-                            onUnlockPassword: { onUnlockPassword(d) },
-                            // 封面只换本机偏好：和桌面端一样默默切换、不弹提示，卡片自己会变
-                            onCycleCover: { _ = app.devices.cycleCover(d.code) },
-                            onDelete: { onDelete(d) }
-                        )
-                    }
-                } header: {
-                    sectionHeader("my_devices")
-                }
+            } header: {
+                sectionHeader("my_devices")
             }
         }
         .padding(.horizontal, 20)
@@ -382,27 +419,17 @@ private struct HomePage: View {
         tapDevice(app, d)
     }
 
-    /// 空图库：照片 App 的空态也是居中的一句话，不摆卡片
+    /// 空图库（「我的设备」这一档）：照片 App 的空态也是居中的一句话，不摆卡片。
+    /// 「附近」的空态在 `nearEmpty`，走系统的 `ContentUnavailableView`
     private var empty: some View {
         VStack(spacing: 10) {
-            if isNear {
-                // 「附近」的空态也用那颗统一的绿色圆底放大镜，不另摆一个 wifi 符号
-                NearbyGlyph(size: 34)
-            } else {
-                Image(systemName: "rectangle.on.rectangle.slash")
-                    .scaledFont(size: 30, weight: .light)
-                    .foregroundStyle(Home.text3)
-            }
-            Text(isNear ? L.t("near_empty") : L.t("my_devices_empty"))
+            Image(systemName: "rectangle.on.rectangle.slash")
+                .scaledFont(size: 30, weight: .light)
+                .foregroundStyle(Home.text3)
+            Text(L.t("my_devices_empty"))
                 .scaledFont(size: 14)
                 .foregroundStyle(Home.text2)
                 .multilineTextAlignment(.center)
-            if isNear {
-                Text(L.t("near_empty_help"))
-                    .scaledFont(size: 12)
-                    .foregroundStyle(Home.text3)
-                    .multilineTextAlignment(.center)
-            }
         }
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 44)
@@ -767,7 +794,8 @@ private struct TileCover: View {
     /// 真实远程壁纸；没有就 nil
     let paper: UIImage?
     let spinning: Bool
-    /// 封面档（本机偏好，来源 `SavedDevice.cover`）。默认真壁纸：`NearTile` / `LanSessionTile` 不传就是它
+    /// 封面档（本机偏好，来源 `SavedDevice.cover`）。默认真壁纸：只有 `DeviceTile` 会传，
+    /// `LanSessionTile`（局域网会话拿不到壁纸）不传就走默认档
     var kind: CoverKind = .auto
     /// 对端系统：只用来挑「渐变」档的配色（桌面端 `f-mac / f-win / f-linux …` 的同一套）
     var os: OsKind = .unknown
@@ -970,61 +998,79 @@ private struct DeviceTile: View {
     }
 }
 
-/// “附近”里的一格：同一网段里的一台，点一下直连（没有控制码）。形态和「我的设备」一致
-private struct NearTile: View {
+/// 「附近」里的一行：同一网段里的一台，点一下直连（没有控制码）。
+///
+/// **为什么是列表行**：这一档拿不到对方的真壁纸，16:9 大卡的封面只能填一层渐变，
+/// 占掉快半屏却几乎不传达信息；改成系统列表行后分组、行高、分隔线、高亮、置灰全归系统。
+/// 行内排布与搜索档的行保持一致：平台符号 + 名字 / 地址 + 尾部状态，不另加自绘底。
+private struct NearbyRow: View {
     let app: AppModel
     let device: LanDevice
 
     private var connecting: Bool { app.connectingLan == device.addr }
 
-    private var subtitle: String {
+    /// 平台符号（唯一来源：`OsKind.thumbSymbol(hostOs:)`）
+    private var symbol: String { OsKind.thumbSymbol(hostOs: device.os) }
+
+    /// 尾部状态：只有「正在连」和「连不上」才有话说；能连的时候留空——
+    /// 系统列表里行本身就是入口，不再多摆一颗按钮
+    private var note: String? {
         if connecting { return L.t("near_connecting") }
         if device.busy { return L.t("near_busy") }
         if !device.accepting { return L.t("near_waiting") }
-        return device.addr
+        return nil
     }
 
-    /// 封面上的平台符号（唯一来源：`OsKind.thumbSymbol(hostOs:)`）
-    private var symbol: String { OsKind.thumbSymbol(hostOs: device.os) }
+    private func connect() {
+        guard device.connectable, !connecting else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        app.connectLan(device)
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            TileShell {
-                TileCover(symbol: symbol, paper: nil, spinning: connecting)
-                    .opacity(device.connectable || connecting ? 1 : 0.62)
-            }
-            // 整格不再可点：只有封面右下这颗系统按钮发起连接，点卡片别处没有任何反应
-            // （原来点一下封面就直连，容易误触；也保证和其它两栏的交互一致）
-            .overlay(alignment: .bottomTrailing) {
-                Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    app.connectLan(device)
-                } label: {
-                    // 图标 + 文字：一眼看出这是一颗按钮，而不是封面上的装饰
-                    Label(connecting ? L.t("near_connecting") : L.t("connect"),
-                          systemImage: connecting ? "hourglass" : "link")
-                        .font(.caption.weight(.semibold))
+        // 整行是 `Button`：命中区与系统列表行一致，读屏也自带按钮语义；
+        // 不给 `.disabled`（会把长按菜单一起冻住），能不能连在动作里判、视觉上用透明度表达
+        Button(action: connect) {
+            HStack(spacing: 12) {
+                Image(systemName: symbol)
+                    .symbolRenderingMode(.hierarchical)
+                    .font(.system(size: 20))
+                    .frame(width: 28)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(device.title)
+                        .lineLimit(1)
+                    Text(device.addr)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-                .disabled(!device.connectable || connecting)
-                .padding(8)
-                // 读屏念「连接」，再报上这是哪一台；按钮被禁用时由系统补「变暗」
-                .accessibilityLabel(L.t("connect_to", device.title.isEmpty ? device.addr : device.title))
+                Spacer(minLength: 8)
+                if connecting {
+                    ProgressView()
+                        .controlSize(.small)
+                } else if let note {
+                    Text(note)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.trailing)
+                }
             }
-            .contextMenu {
-                Button {
-                    UIPasteboard.general.string = device.addr
-                    app.show(L.t("copied"))
-                } label: { Label(L.t("copy_addr"), systemImage: "doc.on.doc") }
-            }
-            // 卡片本身不再声明成按钮（整卡点击已经取消）：名字 / 状态由下面那行文字念，
-            // 里面唯一可聚焦的按钮就是那颗「连接」（`.contain` 让子元素各自可读，不被合并吞掉）
-            .accessibilityElement(children: .contain)
-
-            TileCaption(title: device.title.isEmpty ? device.addr : device.title, subtitle: subtitle,
-                        subtitleTint: device.connectable || connecting ? Home.text2 : Home.text3)
+            .contentShape(Rectangle())
         }
+        // `.plain`：列表里不该再摆高填充按钮——`.borderedProminent` 是页面主操作的样式，
+        // 一屏十行全是蓝钮既重也不合列表惯例
+        .buttonStyle(.plain)
+        .opacity(device.connectable || connecting ? 1 : 0.55)
+        .contextMenu {
+            Button {
+                UIPasteboard.general.string = device.addr
+                app.show(L.t("copied"))
+            } label: { Label(L.t("copy_addr"), systemImage: "doc.on.doc") }
+        }
+        // 读屏：整行念成一句「名字，地址」，状态当值；`.ignore` 不让地址被念两遍
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(L.list([device.title, device.addr]))
+        .accessibilityValue(note ?? "")
     }
 }
 
