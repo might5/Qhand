@@ -17,10 +17,11 @@ use qhand_link::{Problem, ServerState};
 const TRAY_ID: &str = "qhand";
 static ICON_PNG: &[u8] = include_bytes!("../icons/tray.png");
 /// macOS 用的是模板图：整张图纯黑 + alpha 承载形态（RGB 全 0），交给系统按菜单栏明暗自动上色，
-/// 深色/浅色菜单栏都清楚，也不再带底板。图案取自 Windows 那张环形图的 alpha（等比缩放不拉伸），
-/// 4× 超采样后落到 36×36：tray-icon 在 macOS 上固定按 18pt 高显示，Retina 屏上 1:1 像素映射。
-/// 右侧那段本来就是半透明（不是开口），源图 alpha 只有 55~90，缩到 18px 后几乎看不见、看着像
-/// 缺口，所以把半透明段提亮到约 1.9 倍（实心段不动），1x 屏 18px 渲染下才是闭合的环、右侧仍偏淡。
+/// 深色/浅色菜单栏都清楚，也不再带底板。图案取自「深色图去背景」那张母版的 alpha（等比缩放不拉伸），
+/// 占画布 78%（18pt 里约 14pt，别家系统图标也是这个块头），4× 超采样后落到 36×36：
+/// tray-icon 在 macOS 上固定按 18pt 高显示，Retina 屏上 1:1 像素映射。
+/// 母版环身是半透明玻璃质感，直接当 alpha 会在菜单栏里糊成一片灰，所以生成时把 alpha
+/// 做了软化阈值（0.30 以下透明、0.70 以上实心），只留边缘抗锯齿。
 #[cfg(target_os = "macos")]
 static ICON_MAC_PNG: &[u8] = include_bytes!("../icons/tray-mac.png");
 

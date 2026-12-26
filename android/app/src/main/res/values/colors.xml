@@ -9,5 +9,5 @@
     <color name="brand2">#FFF2C63A</color>
     <color name="brand3">#FFFBE89F</color>
     <!-- 自适应图标的底色（浅色模式图标四角底色） -->
-    <color name="ic_launcher_background">#FFF0EEE8</color>
+    <color name="ic_launcher_background">#FFFFFFFF</color>
 </resources>

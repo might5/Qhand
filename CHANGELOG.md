@@ -3,6 +3,24 @@
 格式：每个版本一节，标题写成 `## vX.Y.Z` 或 `## vX.Y.Z-rc.N`。
 发布时 `.github/workflows/release.yml` 会把与 tag 同名的那一节插到 Release 说明的最前面，所以标题必须和 tag 完全一致。
 
+## v1.0.0-rc.6 — 2026-12-26
+
+全平台换上重新绘制的应用图标：一枚浅色、一枚深色，图形是金黄发光的断裂圆环，全端都不带任何「AI 生成」水印。
+
+### 变更
+
+- **桌面 / 移动 / 电视图标统一换新**：`assets/icon.png`、`assets/icon-dark.png` 与 `assets/icon.svg` 重出，再按各端规范分发——macOS `icon.icns`、`128x128.png`、`128x128@2x.png`、`32x32.png`、`64x64.png`、Windows 商店图 10 张、Android `mipmap-*` 各密度 `ic_launcher.png` 与自适应前景 `ic_launcher_foreground.png`、iOS `AppIcon.png` 与深色外观变体 `AppIcon-Dark.png`、`Logo.imageset`。
+- **Windows dock 栏（任务栏）图标用深色图去背景**：`icons/icon.ico` 七帧全部由深色图标抠出透明前景重排，四角 alpha 为 0，任务栏上是没有底板的彩环，不再顶着浅色方块。
+- **macOS 菜单栏图标用深色图去背景画成模板图**：`icons/tray-mac.png` 为 36×36、按 18pt 渲染的纯黑 + alpha 模板图（RGB 全 0，alpha 软化阈值 0.30/0.70），系统随菜单栏明暗自动反色，无底板。
+- **「关于」与「控制台」选项卡前的 Logo 换新**：`client/public/logo.png` 改成深色图标去背景后的透明底彩环（256×256，构图收紧到 84%），`Logo.tsx` 说明同步更新；18px 下仍能辨认圆环轮廓。
+- **电视端横幅重出**：`tv_banner.png`（xhdpi / xxhdpi）按浅色主题重绘，只有品牌字样，无水印。
+- **网页控制台登录页 Logo 同步**：`web/src/login.rs` 内联的 96px base64 图换成新图标（256 色量化，体积不涨）。
+- 通知栏小图标 `ic_stat_qhand.xml` 改为取圆环轮廓的单色矢量（系统只保留 alpha 上色），`ic_launcher_background` 由 `#FFF0EEE8` 改为 `#FFFFFFFF`。
+
+### 修复
+
+- **Tauri `128x128@2x.png` 之前漏换**：`tauri.conf.json` 引的是 128×128@2x（256 像素），旧的重出脚本只写了 `256x256.png`，这个文件一直沿用上一版图标；现在按 `128x128@2x.png` 的名字直接出图。
+
 ## v1.0.0-rc.5 — 2026-12-26
 
 局域网直连补上配对码和公钥记忆，「附近」连过的不再转眼就丢，「我的设备」多了在线 / 不在线。
