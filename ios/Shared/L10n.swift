@@ -53,6 +53,8 @@ enum L {
         "cancel": "取消", "close": "关闭", "save": "保存", "delete": "删除", "done": "完成", "undo": "撤销",
         "copy": "复制", "copied": "已复制", "share": "分享", "ok": "好", "on": "开", "off": "关", "retry": "立即重试",
         "connect": "连接", "connecting": "连接中…", "disconnect": "断开", "rename": "重命名", "forget": "移除",
+        // 设备卡右上角那颗「⋯」的读屏标签（菜单已从长按挪到这里，长按让给拖动排序）
+        "more": "更多",
         // 「附近」卡片上那颗按钮的读屏标签：按钮本身上面只有「连接」两个字，读屏要报出是哪一台
         "connect_to": "连接到 %@",
         "unknown_device": "未知设备", "hardware": "硬件", "software": "软件", "open_settings": "打开设置",
@@ -85,6 +87,8 @@ enum L {
         "near_saved": "连接过的设备", "near_offline": "不在线", "near_forget": "移除",
         "near_forgotten": "已移除“%@”",
         "device_waiting": "对方不在线 · 上线后自动连接", "device_online": "在线", "device_away": "不在线",
+        // 在线标记的第三档：这一轮没问出结果（没连上中转服务器 / 超时 / 对面服务器版本不认识 Look）
+        "device_unknown": "未知",
         "copy_code": "复制控制码",
         "device_more": "更多", "copy_addr": "复制地址",
         "device_delete_title": "删除设备？", "device_delete_text": "从“我的设备”里删除“%@”。之后需要重新输入控制码才能连接。",
@@ -341,6 +345,7 @@ enum L {
         "cancel": "Cancel", "close": "Close", "save": "Save", "delete": "Delete", "done": "Done", "undo": "Undo",
         "copy": "Copy", "copied": "Copied", "share": "Share", "ok": "OK", "on": "On", "off": "Off", "retry": "Retry now",
         "connect": "Connect", "connecting": "Connecting…", "disconnect": "Disconnect", "rename": "Rename", "forget": "Remove",
+        "more": "More",
         "connect_to": "Connect to %@",
         "unknown_device": "Unknown device", "hardware": "hardware", "software": "software", "open_settings": "Open Settings",
         "tab_connect": "Remote", "tab_share": "Share", "tab_settings": "Settings",

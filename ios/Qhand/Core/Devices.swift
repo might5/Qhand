@@ -92,14 +92,23 @@ final class DeviceStore {
     private(set) var list: [SavedDevice] = []
     private let file = "devices.json"
 
+    /// 刚删掉的那台和它原来待的位置：「移除 + 撤销」时要插回原位。
+    /// 顺序由用户手排（`move(_:to:)`），撤销还一律追加到末尾就等于把排好的顺序打乱一次。
+    /// 只活在内存里，不落盘——撤销本来也只是同一次前台内的操作
+    private var removed: (device: SavedDevice, index: Int)?
+
     init() {
+        // 存档里的数组顺序就是用户排好的顺序，原样读出，不再按 `lastConnected` 重排
         list = SharedStore.read(file, as: [SavedDevice].self) ?? []
-        sort()
     }
 
     func get(_ code: String) -> SavedDevice? { list.first { $0.code == code } }
 
     /// 开始会话时记下（名称、系统、凭证、对方公钥）
+    ///
+    /// **这里不许动顺序**：原来先 `removeAll` 再 `append`，连上的那台就被挪到末尾，紧接着 `save()`
+    /// 又按 `lastConnected` 重排——于是每次连接成功，「我的设备」整张表格的顺序都会跳一次。
+    /// 现在：已经存过的设备原地改字段（格子不动），只有第一次连上的新设备才追加到末尾
     func connected(code: String, name: String, os: String, resume: String, hostKey: String?) {
         var d = get(code) ?? SavedDevice(code: code, name: name)
         if !name.isEmpty { d.name = name }
@@ -107,8 +116,21 @@ final class DeviceStore {
         if !resume.isEmpty { d.resume = resume }
         if let hostKey, !hostKey.isEmpty { d.hostKey = hostKey }
         d.lastConnected = Date().timeIntervalSince1970
-        list.removeAll { $0.code == code }
-        list.append(d)
+        if let i = list.firstIndex(where: { $0.code == code }) {
+            list[i] = d
+        } else {
+            list.append(d)
+        }
+        save()
+    }
+
+    /// 长按拖动排序：把这台挪到 `target` 现在待的那一格上
+    func move(_ code: String, to target: String) {
+        guard code != target,
+              let from = list.firstIndex(where: { $0.code == code }),
+              let to = list.firstIndex(where: { $0.code == target }) else { return }
+        let d = list.remove(at: from)
+        list.insert(d, at: min(to, list.count))
         save()
     }
 
@@ -128,25 +150,34 @@ final class DeviceStore {
     }
 
     func remove(_ code: String) {
-        list.removeAll { $0.code == code }
+        if let i = list.firstIndex(where: { $0.code == code }) {
+            removed = (list[i], i)
+            list.remove(at: i)
+        } else {
+            list.removeAll { $0.code == code }
+        }
         save()
     }
 
+    /// 撤销移除：插回它原来那一格，不再追加到末尾
     func restore(_ d: SavedDevice) {
         list.removeAll { $0.code == d.code }
-        list.append(d)
+        if let r = removed, r.device.code == d.code {
+            list.insert(d, at: min(r.index, list.count))
+        } else {
+            list.append(d)
+        }
+        removed = nil
         save()
     }
 
     func clear() {
         list = []
+        removed = nil
         save()
     }
 
-    private func sort() { list.sort { $0.lastConnected > $1.lastConnected } }
-
-    private func save() {
-        sort()
-        SharedStore.write(file, list)
-    }
+    /// 存盘：`list` 的数组顺序就是显示顺序，原样写下去，**不再排序**。
+    /// （原来这里带一次 `sort { lastConnected }`，改名、换封面、连接这些动作都会顺手把顺序重排一遍）
+    private func save() { SharedStore.write(file, list) }
 }

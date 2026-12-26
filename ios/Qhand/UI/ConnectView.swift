@@ -193,6 +193,9 @@ private struct HomePage: View {
     /// 捏合的基准值：手指张合跨过阈值就换一档列数
     @State private var pinchAnchor: CGFloat?
 
+    /// 此刻手指悬停在哪个格子上（控制码）：那一格描一圈边，告诉用户「松手会插到这里」
+    @State private var dropTargetCode: String?
+
     /// 「我的设备」这几台在不在线（控制码 → 在不在）：服务器给的，和本地缓存的会话状态无关。
     /// 只停在首页这一档时才问（见 `presenceLoop`），问不到的那一轮留白、不冒充「不在线」
     @State private var presence: [String: Bool] = [:]
@@ -345,6 +348,18 @@ private struct HomePage: View {
         .task(id: app.devices.list.map { "\($0.code):\($0.resume)" }.joined(separator: ",")) {
             await presenceLoop()
         }
+        // 三处「刚空出来」的时刻各补问一轮，不必干等 12 秒那一拍：从远程画面回到主页
+        // （`showingSession` 落回 false）、App 回前台、中转服务器刚连上（`handle` 从 0 变非 0，
+        // 那之前 `look` 一律问不出去，只能留白）
+        .onChange(of: app.showingSession) { _, showing in
+            if !showing { askPresence() }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { askPresence() }
+        }
+        .onChange(of: app.controller.server) { _, server in
+            if server.isConnected { askPresence() }
+        }
     }
 
     /// 停在首页这一档时每 12 秒问一次「在不在线」，连同第一轮。
@@ -370,6 +385,13 @@ private struct HomePage: View {
             for it in items { next[it.code] = got.contains(it.code) }
             presence = next
         }
+    }
+
+    /// 一格的在线状态：「我的设备」里的每一台都连接成功过，凭证一定在；剩下就只看这一轮服务器答没答。
+    /// 没答（没连上中转服务器 / 超时 / 对面服务器版本不认识 `Look`）= 未知，不冒充「不在线」
+    private func presenceState(for d: SavedDevice) -> DevicePresence {
+        guard let online = presence[d.code] else { return .unknown }
+        return online ? .online : .offline
     }
 
     // ── 「附近」：系统列表行 ──
@@ -455,7 +477,7 @@ private struct HomePage: View {
                         device: d,
                         session: app.session?.code == d.code ? app.session : nil,
                         connecting: app.connectingCode == d.code,
-                        presence: presence[d.code],
+                        presence: presenceState(for: d),
                         onTap: { tap(d) },
                         onRename: { onRename(d) },
                         onCopy: {
@@ -467,6 +489,33 @@ private struct HomePage: View {
                         onCycleCover: { _ = app.devices.cycleCover(d.code) },
                         onDelete: { onDelete(d) }
                     )
+                    // 长按拖动排序：顺序只由用户决定（`DeviceStore.move` 落盘），不再有任何自动排序。
+                    // 系统 `.draggable` 的预览就是这张卡的快照，抬起、飞行、落位全由系统给，
+                    // 不另造拖动手势，也不改卡片的点按与菜单（菜单已挪到封面右上角的「⋯」，
+                    // 长按这一下让给拖动——两者都是长按起步，放在同一块区域上必然互相抢手势）
+                    .draggable(d.code)
+                    .dropDestination(for: String.self) { items, _ in
+                        guard let from = items.first else { return false }
+                        withAnimation(.snappy(duration: 0.22)) {
+                            app.devices.move(from, to: d.code)
+                        }
+                        dropTargetCode = nil
+                        return true
+                    } isTargeted: { inside in
+                        // 拖动经过时给目标格描边；离开就撤掉，只留当前这一格亮
+                        if inside {
+                            dropTargetCode = d.code
+                        } else if dropTargetCode == d.code {
+                            dropTargetCode = nil
+                        }
+                    }
+                    .overlay {
+                        // 描边只是提示，不吃点击（`allowsHitTesting(false)`），否则卡片点不动
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(Home.good, lineWidth: 2)
+                            .opacity(dropTargetCode == d.code ? 1 : 0)
+                            .allowsHitTesting(false)
+                    }
                 }
             } header: {
                 sectionHeader("my_devices")
@@ -934,21 +983,56 @@ private extension Color {
     }
 }
 
-/// 设备名右端的在线标记：一颗小圆点 + 「在线 / 不在线」。
+/// 「我的设备」里一格的在线状态，三档。
 ///
-/// 口径和副行文字原本那套一样（会话在跑 = 确定在线；没在跑就看服务器这一轮的答复），
-/// 只是位置从副行文字挪到名称行最右端：状态一眼能扫到，不必读完整行。
-private struct PresenceTag: View {
-    let online: Bool
+/// 「我的设备」里的每一台都连接成功过（列表只加连通的设备），所以手上都有重连凭证，`look` 会带上它
+/// 去问服务器（见 `ClientMsg::Look`：服务器只回答凭证对得上的查询）。那么只剩两种情况会让状态问不出来：
+/// 中转服务器没连上 / 超时，或者对面的服务器版本还不认识 `Look`——那是**不知道**，不是**不在线**，
+/// 必须单独一档显示，不能留白，也不能冒充「不在线」。
+private enum DevicePresence {
+    /// 服务器说在线（会话正在跑时也是这一档）
+    case online
+    /// 服务器说不在线（这一轮问到了答复，只是被控端没在）
+    case offline
+    /// 这一轮没问出结果：没连上中转服务器、超时，或者对面服务器版本还不认识 `Look`
+    case unknown
 
-    private var tint: Color { online ? Home.good : Home.text2 }
+    var labelKey: String {
+        switch self {
+        case .online: "device_online"
+        case .offline: "device_away"
+        case .unknown: "device_unknown"
+        }
+    }
+
+    /// 有实心点的是服务器真答过的两档；`unknown` 用空心圈，形状上就与「确定」区分开
+    var solid: Bool { self == .online || self == .offline }
+}
+
+/// 设备名右端的在线标记：一颗小圆点 + 一档文字（在线 / 不在线 / 未知）。
+///
+/// 口径：会话在跑 = 确定在线；没在跑就看服务器这一轮的答复。问不出来时给的是「未知」灰字，
+/// 不再整块留白——留白看着像坏了，也分不清「不在线」和「没问到」。
+/// 位置在名称行最右端：状态一眼能扫到，不必读完整行。
+private struct PresenceTag: View {
+    let presence: DevicePresence
+
+    private var tint: Color {
+        switch presence {
+        case .online: Home.good
+        case .offline: Home.text2
+        case .unknown: Home.text3
+        }
+    }
 
     var body: some View {
         HStack(spacing: 4) {
+            // 实心 = 服务器答过；空心 = 这一轮没问到
             Circle()
-                .fill(tint)
+                .fill(presence.solid ? tint : .clear)
+                .overlay(Circle().strokeBorder(tint, lineWidth: 1))
                 .frame(width: 6, height: 6)
-            Text(L.t(online ? "device_online" : "device_away"))
+            Text(L.t(presence.labelKey))
                 .scaledFont(size: 10.5, weight: .medium)
                 .foregroundStyle(tint)
                 .lineLimit(1)
@@ -966,8 +1050,8 @@ private struct TileCaption: View {
     let title: String
     let subtitle: String
     let subtitleTint: Color
-    /// 设备名最右端的在线标记：`nil` 时整块不画（这一轮没问出来 / 没有重连凭证，界面不表态）
-    var presence: Bool? = nil
+    /// 设备名最右端的在线标记：`nil` 时整块不画（只有不做状态判断的格子才传 nil，例如局域网会话）
+    var presence: DevicePresence? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -979,7 +1063,7 @@ private struct TileCaption: View {
                     .lineLimit(1)
                 Spacer(minLength: 0)
                 if let presence {
-                    PresenceTag(online: presence)
+                    PresenceTag(presence: presence)
                 }
             }
             Text(subtitle)
@@ -998,8 +1082,8 @@ private struct DeviceTile: View {
     let device: SavedDevice
     let session: RemoteSession?
     let connecting: Bool
-    /// 服务器说这台在不在线（`nil` = 这一轮没问出来 / 没有重连凭证，界面上不表态）
-    let presence: Bool?
+    /// 这台在不在线（见 `DevicePresence`：问不出来也有「未知」这一档说法，不留白）
+    let presence: DevicePresence
     let onTap: () -> Void
     let onRename: () -> Void
     let onCopy: () -> Void
@@ -1037,8 +1121,8 @@ private struct DeviceTile: View {
         return "\(head) · \(L.t(unlockStored ? "unlock_state_saved" : "unlock_state_none"))"
     }
 
-    /// 名称右端的在线标记：会话在跑 = 确定在线；没在跑就看服务器这一轮的答复；都没有就不表态
-    private var presenceMark: Bool? { live ? true : presence }
+    /// 名称右端的在线标记：会话在跑 = 确定在线；没在跑就看服务器这一轮的答复；问不出来就是未知
+    private var presenceMark: DevicePresence { live ? .online : presence }
 
     private var subtitle: String {
         if waiting { return L.t("device_waiting") }
@@ -1050,54 +1134,77 @@ private struct DeviceTile: View {
         return parts.joined(separator: " · ")
     }
 
+    /// 卡片菜单的内容（封面 → 重命名 → 解锁密码 → 复制控制码 →（分隔）→ 移除）。
+    ///
+    /// 项序与分组照桌面端设备卡菜单（client/src/components/ConnectView.tsx 的 `DeviceCard`）。
+    /// 桌面端每项右侧都带一个值（当前档位名 / 已保存·未保存 / 控制码），系统菜单画不出右侧槽位，
+    /// 所以值并进标题（`封面 · 真壁纸`）表达同一信息。
+    /// 桌面端还有一项「配对码」，iOS 侧没有按设备编辑配对码的入口，未臆造，待确认后再补
+    @ViewBuilder private var menuItems: some View {
+        Button { onCycleCover() } label: {
+            Label("\(L.t("cover")) · \(L.t(device.cover.labelKey))",
+                  systemImage: "square.stack.3d.up")
+        }
+        Button { onRename() } label: { Label(L.t("rename"), systemImage: "pencil") }
+        // 解锁密码：密码用 `UnlockSecrets` 按 hostKey 存本机钥匙串，没有指纹的设备存不了，
+        // 这时整项禁用（标题里已写明原因），不会点了没反应
+        Button { onUnlockPassword() } label: {
+            Label(unlockTitle, systemImage: "lock")
+        }
+        .disabled(!unlockStorable)
+        Button { onCopy() } label: { Label(L.t("copy_code"), systemImage: "doc.on.doc") }
+        // 桌面端用一条 `.dd-sep` 把「移除」和上面几项隔开，这里用系统菜单的分隔线表达同一分组
+        Divider()
+        Button(role: .destructive) { onDelete() } label: { Label(L.t("forget"), systemImage: "trash") }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            TileShell {
-                TileCover(symbol: symbol, paper: paper, spinning: connecting,
-                          kind: device.cover, os: device.os)
-            }
-            // 三点菜单收进系统的长按菜单（`.contextMenu`）：不再自绘「玻璃圆钮 + 三点图标」
-            // （照片 App 的格子也是长按出菜单，预览、动效、命中区都由系统给）
-            .onTapGesture {
-                guard !connecting, !waiting else { return }
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                onTap()
-            }
-            .contextMenu {
-                // 项序与分组照桌面端设备卡菜单（client/src/components/ConnectView.tsx 的 `DeviceCard`）：
-                // 封面 → 重命名 → 解锁密码 → 复制控制码 →（分隔）→ 移除。
-                // 桌面端每项右侧都带一个值（当前档位名 / 已保存·未保存 / 控制码），iOS 的 `.contextMenu`
-                // 只收动作项、画不出右侧槽位，所以值并进标题（`封面 · 真壁纸`）表达同一信息。
-                // 桌面端还有一项「配对码」，iOS 侧没有按设备编辑配对码的入口，未臆造，待确认后再补
-                Button { onCycleCover() } label: {
-                    Label("\(L.t("cover")) · \(L.t(device.cover.labelKey))",
-                          systemImage: "square.stack.3d.up")
+            // 封面和右上角那颗「⋯」是 ZStack 里的两个兄弟：封面整块合成一个无障碍元素
+            // （`.accessibilityElement(children: .ignore)` + 下面那串标签），菜单要单独被读屏点到，
+            // 就不能放在封面的 overlay 里——那样会被一起吞进合成元素
+            ZStack(alignment: .topTrailing) {
+                TileShell {
+                    TileCover(symbol: symbol, paper: paper, spinning: connecting,
+                              kind: device.cover, os: device.os)
                 }
-                Button { onRename() } label: { Label(L.t("rename"), systemImage: "pencil") }
-                // 解锁密码：密码用 `UnlockSecrets` 按 hostKey 存本机钥匙串，没有指纹的设备存不了，
-                // 这时整项禁用（标题里已写明原因），不会点了没反应
-                Button { onUnlockPassword() } label: {
-                    Label(unlockTitle, systemImage: "lock")
+                .onTapGesture {
+                    guard !connecting, !waiting else { return }
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    onTap()
                 }
-                .disabled(!unlockStorable)
-                Button { onCopy() } label: { Label(L.t("copy_code"), systemImage: "doc.on.doc") }
-                // 桌面端用一条 `.dd-sep` 把「移除」和上面几项隔开，这里用系统菜单的分隔线表达同一分组
-                Divider()
-                Button(role: .destructive) { onDelete() } label: { Label(L.t("forget"), systemImage: "trash") }
+                .accessibilityElement(children: .ignore)
+                // 分隔符按语言来：中文全角逗号、英文半角逗号加空格
+                // （原来硬编码「，」，英文界面下读屏会念成中文标点 — HIG — Accessibility：标签需本地化）
+                // 在线状态已经从副行挪到名称右端，读屏标签里补回去，念出来还是「名字、在线、控制码…」
+                .accessibilityLabel(L.list(
+                    [device.title, L.t(presenceMark.labelKey)] + [subtitle]
+                ))
+                .accessibilityAddTraits(.isButton)
+
+                // 菜单从长按（`.contextMenu`）挪到封面右上角的「⋯」：长按这一下现在归拖动排序
+                // （见 `ConnectView.grid(cols:)`）——两者都是长按起步，放在同一块区域上必然互抢手势。
+                // 菜单本身仍是系统 `Menu`（项与分组见 `menuItems`），分隔线、置灰、动效都由系统给
+                Menu {
+                    menuItems
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .scaledFont(size: 13, weight: .bold)
+                        .foregroundStyle(.white)
+                        // 画的圆是 28，外边再套一圈到 44：看起来不臃肿，手指也够得着（HIG — 最小可点区 44×44）
+                        .frame(width: 28, height: 28)
+                        .background(.ultraThinMaterial, in: Circle())
+                        .overlay { Circle().strokeBorder(.white.opacity(0.28), lineWidth: 0.5) }
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
+                }
+                .padding(2)
+                .accessibilityLabel(L.t("more"))
             }
-            .accessibilityElement(children: .ignore)
-            // 分隔符按语言来：中文全角逗号、英文半角逗号加空格
-            // （原来硬编码「，」，英文界面下读屏会念成中文标点 — HIG — Accessibility：标签需本地化）
-            // 在线状态已经从副行挪到名称右端，读屏标签里补回去，念出来还是「名字、在线、控制码…」
-            .accessibilityLabel(L.list(
-                [device.title]
-                    + (presenceMark.map { [L.t($0 ? "device_online" : "device_away")] } ?? [])
-                    + [subtitle]
-            ))
-            .accessibilityAddTraits(.isButton)
+
 
             TileCaption(title: device.title, subtitle: subtitle,
-                        subtitleTint: live || presence == true ? Home.good : Home.text2,
+                        subtitleTint: presenceMark == .online ? Home.good : Home.text2,
                         presence: presenceMark)
         }
     }
