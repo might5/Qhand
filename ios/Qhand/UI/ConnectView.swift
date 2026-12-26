@@ -19,13 +19,6 @@ struct ConnectView: View {
     /// 首页只挂一张 sheet：添加设备 / 重命名共用同一个 item，避免两个 `.sheet` 抢同一个呈现位
     @State private var sheet: HomeSheet?
     @State private var deleting: SavedDevice?
-    /// 「我的设备」这几台在不在线（控制码 → 在不在）：服务器给的，和本地缓存的会话状态无关。
-    /// 只停在首页这一档时才问（见 `presenceLoop`），问不到的那一轮留白、不冒充「不在线」
-    @State private var presence: [String: Bool] = [:]
-    /// 自动问「在不在线」的周期（纳秒）：和桌面端 `PRESENCE_EVERY_MS` 取同一个数
-    private static let presenceEvery: UInt64 = 12_000_000_000
-    /// App 在不在前台：退到后台就停问，回前台立刻补一轮
-    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         tabs
@@ -199,6 +192,14 @@ private struct HomePage: View {
 
     /// 捏合的基准值：手指张合跨过阈值就换一档列数
     @State private var pinchAnchor: CGFloat?
+
+    /// 「我的设备」这几台在不在线（控制码 → 在不在）：服务器给的，和本地缓存的会话状态无关。
+    /// 只停在首页这一档时才问（见 `presenceLoop`），问不到的那一轮留白、不冒充「不在线」
+    @State private var presence: [String: Bool] = [:]
+    /// 自动问「在不在线」的周期（纳秒）：和桌面端 `PRESENCE_EVERY_MS` 取同一个数
+    private static let presenceEvery: UInt64 = 12_000_000_000
+    /// App 在不在前台：退到后台就停问，回前台立刻补一轮
+    @Environment(\.scenePhase) private var scenePhase
 
     // HIG — Layout：列数上限按 size class 判定（iPad 分屏 / 旋转都能走对分支），不再只看宽高比
     @Environment(\.horizontalSizeClass) private var hSizeClass
