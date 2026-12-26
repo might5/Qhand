@@ -23,6 +23,8 @@ use qhand_link::net::{MemoryTrust, Report, TrustStore, format_fingerprint, parse
 use qhand_link::secure::{Identity, hex, unhex32};
 use qhand_link::{LinkConfig, Problem, ServerState};
 use qhand_proto::discovery::LanDiscovery;
+use qhand_proto::parse_code;
+use qhand_proto::signal::{Look, MAX_LOOK, ResumeToken};
 use anyhow::Result;
 use serde::Deserialize;
 use serde_json::json;
@@ -149,6 +151,13 @@ pub enum Cmd {
     /// 界面看不看得见「附近」：`false` 把发现层停下（别在看不见的时候一直收广播），
     /// `true` 恢复配置里的档位。和 [`Cmd::LanMode`] 的区别是不用知道档位是多少
     LanWatch { on: bool },
+    /// 看一眼这些设备在不在线（"我的设备"上的状态点，见 [`ControllerService::look`]）：不发起会话，
+    /// 被控端收不到任何东西。回复在线的那几个控制码（数字）。没有重连凭证的跳过
+    /// （服务器不回答没凭证的询问）
+    Look {
+        #[serde(default)]
+        devices: Vec<LookAsk>,
+    },
     /// 局域网上直接连 `addr`（"附近"里的一台）：`addr` 是 [`crate::lan::Device::addr`] 或手输的 `IP:端口`。
     /// 和 `connect` 一样回复 `SessionInfo`，只是没有服务器、没有控制码
     ConnectLan {
@@ -159,6 +168,15 @@ pub enum Cmd {
     /// 对会话的操作
     #[serde(untagged)]
     Session(Command),
+}
+
+/// [`Cmd::Look`] 里的一台：控制码（`"123 456"` 这种带空格的也行）和重连凭证（连上过才有）
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LookAsk {
+    pub code: String,
+    #[serde(default)]
+    pub resume: Option<ResumeToken>,
 }
 
 pub struct Ctl {
@@ -247,6 +265,23 @@ impl Ctl {
             Cmd::LanWatch { on } => {
                 self.lan.set_watching(on);
                 return ok(());
+            }
+            Cmd::Look { devices } => {
+                // 控制码认不出的、没凭证的都不用问了（服务器不回答没凭证的询问，见 `ClientMsg::Look`）
+                let asked: Vec<Look> = devices
+                    .into_iter()
+                    .take(MAX_LOOK)
+                    .filter_map(|d| {
+                        Some(Look {
+                            code: parse_code(&d.code)?,
+                            resume: d.resume?,
+                        })
+                    })
+                    .collect();
+                return match rt().block_on(self.svc.look(asked)) {
+                    Ok(online) => json!({ "ok": online }).to_string(),
+                    Err(p) => err(p),
+                };
             }
             Cmd::LanMode { mode } => {
                 let Some(m) = LanDiscovery::parse(&mode) else {
@@ -369,6 +404,42 @@ mod tests {
         // 第一次连：只有控制码
         let c: Cmd = serde_json::from_str(r#"{"cmd":"connect","code":"123456"}"#).unwrap();
         assert!(matches!(c, Cmd::Connect { opts, .. } if opts == ConnectOptions::default()));
+    }
+
+    /// 手机上"我的设备"问在线状态的那条（iOS / Android 发的形状一样）：这条漏了会被当成未知命令，
+    /// 界面上的状态点就全都停在"未知"
+    #[test]
+    fn look_parses() {
+        let resume: Vec<u8> = (0..16).collect();
+        let json = json!({
+            "cmd": "look",
+            "devices": [
+                { "code": "123 456", "resume": resume },
+                { "code": "654321" },
+            ],
+        })
+        .to_string();
+        let Cmd::Look { devices } = serde_json::from_str(&json).unwrap() else {
+            panic!("not a look");
+        };
+        assert_eq!(devices.len(), 2);
+        assert_eq!(devices[0].code, "123 456");
+        assert_eq!(devices[0].resume, Some([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]));
+        // 没带的凭证、折成 null 的都当作没有（没凭证的设备不问，见 `ClientMsg::Look`）
+        assert_eq!(devices[1].resume, None);
+        let Cmd::Look { devices } = serde_json::from_str(
+            r#"{"cmd":"look","devices":[{"code":"123456","resume":null}]}"#,
+        )
+        .unwrap()
+        else {
+            panic!("not a look");
+        };
+        assert_eq!(devices[0].resume, None);
+        // 一台都没有（设备表空着）也算合法：不发请求
+        let Cmd::Look { devices } = serde_json::from_str(r#"{"cmd":"look"}"#).unwrap() else {
+            panic!("not a look");
+        };
+        assert!(devices.is_empty());
     }
 
     #[test]
