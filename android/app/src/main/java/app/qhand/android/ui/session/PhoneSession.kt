@@ -990,8 +990,8 @@ private fun StatsHud(session: RemoteSession) {
     val dec = decoder
     val none = "--"
     val (w, h) = video ?: st?.takeIf { it.width > 0 }?.let { it.width to it.height } ?: (0 to 0)
-    // 走的路：收到画面之后才知道
-    val link = st?.takeIf { w > 0 }?.let { stringResource(if (it.direct) R.string.hud_path_direct else R.string.hud_path_relayed) } ?: none
+    // 走的路：收到画面之后才知道（局域网会话单独一态，见 pathLabel）
+    val link = st?.takeIf { w > 0 }?.let { stringResource(pathLabel(session, it.direct, hud = true)) } ?: none
     // 编码格式：短名 + 软硬标识并成一项（Web / iOS / TV 一致），硬解的 H/W 用 warn 橙高亮，软解 S/W 用次要色。
     // 以前是「编码格式: H265」「解码器: 硬件」两项中文，占地方又和别端不一样。
     val codecHw = dec?.hardware ?: encoder?.hardware
@@ -1131,8 +1131,8 @@ internal fun MainMenu(
                 stats?.let { AnnotatedString("${it.fps.roundToInt()} fps") },
                 stats?.rttMs?.let { AnnotatedString(stringResource(R.string.latency_ms, it.roundToInt())) },
                 stats?.let { AnnotatedString(if (it.kbps >= 1000) "%.1f Mbps".format(it.kbps / 1000) else "${it.kbps.roundToInt()} kbps") },
-                // 画面走的路：收到画面之后才知道
-                stats?.takeIf { it.width > 0 }?.let { AnnotatedString(stringResource(if (it.direct) R.string.path_direct else R.string.path_relayed)) },
+                // 画面走的路：收到画面之后才知道（局域网会话单独一态，见 pathLabel）
+                stats?.takeIf { it.width > 0 }?.let { AnnotatedString(stringResource(pathLabel(session, it.direct))) },
             )
             // 一行放不下就整行不占位（以前拿控制码兜底，现在宁可空着也不显示控制码）
             val line = if (parts.isEmpty()) null else buildAnnotatedString {

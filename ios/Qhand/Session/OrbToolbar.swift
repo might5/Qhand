@@ -279,7 +279,8 @@ struct OrbToolbar: View {
             parts.append(st.kbps >= 1000
                 ? String(format: "%.1f Mbps", st.kbps / 1000)
                 : "\(Int(st.kbps.rounded())) kbps")
-            parts.append(st.direct ? L.t("bar_direct") : L.t("bar_via"))
+            // 走的路：局域网直连的会话只有这一条局域网连接，被控端的 direct 恒为 false，不能当「中转」显示
+            parts.append(session.lanAddr != nil ? L.t("bar_lan") : (st.direct ? L.t("bar_direct") : L.t("bar_via")))
             if st.width > 0, st.height > 0 { parts.append("\(st.width)×\(st.height) px") }
         }
         // 编码格式：优先用被控端报上来的实际编码，还没收到（连接中）就用设置里的格式

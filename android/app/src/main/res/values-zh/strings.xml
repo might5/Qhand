@@ -306,12 +306,14 @@
     <string name="disconnect_title">断开连接？</string>
     <string name="disconnect_text">断开与“%1$s”的连接。</string>
     <string name="latency_ms">延迟 %1$d ms</string>
-    <!-- 画面走的路：直连不经过服务器，中转经过服务器 -->
+    <!-- 画面走的路：直连不经过服务器，中转经过服务器；局域网这条路两头在同一网段里，既没有中转也没有打洞 -->
     <string name="path_direct">直连</string>
     <string name="path_relayed">中转</string>
+    <string name="path_lan">局域网</string>
     <string name="hud_connection">连接</string>
     <string name="hud_path_direct">直连 UDP</string>
     <string name="hud_path_relayed">中转 UDP</string>
+    <string name="hud_path_lan">局域网 UDP</string>
     <string name="hud_codec">编码格式</string>
     <string name="hud_fps">帧率</string>
     <string name="hud_resolution">分辨率</string>

@@ -465,8 +465,8 @@ private fun InfoBar(session: RemoteSession, name: String, modifier: Modifier) {
         stats?.let { AnnotatedString("${it.fps.roundToInt()} fps") },
         stats?.rttMs?.let { AnnotatedString(stringResource(R.string.latency_ms, it.roundToInt())) },
         stats?.let { AnnotatedString("%.1f Mbps".format(it.kbps / 1000)) },
-        // 画面走的路：收到画面之后才知道
-        stats?.takeIf { it.width > 0 }?.let { AnnotatedString(stringResource(if (it.direct) R.string.path_direct else R.string.path_relayed)) },
+        // 画面走的路：收到画面之后才知道（局域网会话单独一态，见 pathLabel）
+        stats?.takeIf { it.width > 0 }?.let { AnnotatedString(stringResource(pathLabel(session, it.direct))) },
     )
     val line = if (parts.isEmpty()) null else buildAnnotatedString {
         parts.forEachIndexed { i, p ->

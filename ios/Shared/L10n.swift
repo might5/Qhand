@@ -230,7 +230,7 @@ enum L {
         "unlock_password_failed": "没能保存解锁密码，请稍后再试",
         // 设备卡长按菜单里的「封面」（对齐桌面端 home.cover / home.coverAuto / home.coverFrame / home.coverGradient）
         "cover": "封面", "cover_auto": "真壁纸", "cover_frame": "画面", "cover_gradient": "渐变",
-        "bar_expand": "展开按钮", "bar_collapse": "收起按钮", "bar_direct": "直连", "bar_via": "中转",
+        "bar_expand": "展开按钮", "bar_collapse": "收起按钮", "bar_direct": "直连", "bar_via": "中转", "bar_lan": "局域网",
         "menu_fit": "适应屏幕", "menu_rotate": "旋转画面", "menu_to_portrait": "切到竖屏", "menu_to_landscape": "切到横屏",
         "menu_help": "手势说明", "menu_files": "发送文件",
         "menu_game": "游戏按键", "menu_minimize": "回到首页", "menu_mode": "操作方式", "menu_more": "更多",
@@ -502,7 +502,7 @@ enum L {
         "unlock_password_cleared": "Unlock password removed for this device",
         "unlock_password_failed": "Could not save the unlock password. Try again later",
         "cover": "Cover", "cover_auto": "Real wallpaper", "cover_frame": "Frame", "cover_gradient": "Gradient",
-        "bar_expand": "Show buttons", "bar_collapse": "Hide buttons", "bar_direct": "Direct", "bar_via": "Relay",
+        "bar_expand": "Show buttons", "bar_collapse": "Hide buttons", "bar_direct": "Direct", "bar_via": "Relay", "bar_lan": "LAN",
         "menu_fit": "Fit screen", "menu_rotate": "Rotate", "menu_to_portrait": "To portrait", "menu_to_landscape": "To landscape",
         "menu_help": "Gestures", "menu_files": "Send files",
         "menu_game": "Game controls", "menu_minimize": "Home", "menu_mode": "Input mode", "menu_more": "More",

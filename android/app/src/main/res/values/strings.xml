@@ -314,12 +314,14 @@
     <string name="disconnect_title">Disconnect?</string>
     <string name="disconnect_text">Disconnect from “%1$s”.</string>
     <string name="latency_ms">%1$d ms</string>
-    <!-- 画面走的路：直连不经过服务器，中转经过服务器 -->
+    <!-- 画面走的路：直连不经过服务器，中转经过服务器；局域网这条路两头在同一网段里，既没有中转也没有打洞 -->
     <string name="path_direct">Direct</string>
     <string name="path_relayed">Relayed</string>
+    <string name="path_lan">LAN</string>
     <string name="hud_connection">Link</string>
     <string name="hud_path_direct">Direct UDP</string>
     <string name="hud_path_relayed">Relayed UDP</string>
+    <string name="hud_path_lan">LAN UDP</string>
     <string name="hud_codec">Codec</string>
     <string name="hud_fps">FPS</string>
     <string name="hud_resolution">Resolution</string>
