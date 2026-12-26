@@ -3,6 +3,28 @@
 格式：每个版本一节，标题写成 `## vX.Y.Z` 或 `## vX.Y.Z-rc.N`。
 发布时 `.github/workflows/release.yml` 会把与 tag 同名的那一节插到 Release 说明的最前面，所以标题必须和 tag 完全一致。
 
+## v1.0.1-rc.5 — 2026-12-26
+
+全平台图标统一放大一圈：同样的画布上图形占比更高，Dock、桌面、任务栏、手机桌面与电视横屏入口都更容易辨认。图形内容与配色未变，只调放大比例。
+
+### 变更
+
+- **方形主图组 62% → 80%**：`assets/icon.png`、`client/src-tauri/icons/icon.png`、`icon.ico`、`icon.icns`、`Square*Logo`、`StoreLogo`、`128x128.png`、`32x32.png`、`64x64.png`、`128x128@2x.png` 同步放大，四角留白相应收窄。
+- **macOS 分层图标 glyph 62% → 79.8%**：`AppIcon.icon/Assets/glyph.png` 随主图同步，浅色/深色外观保持一致观感。
+- **Android 自适应前景层 61.1%×60.2% → 71.5%×71.1%**：`mipmap-*/ic_launcher_foreground.png` 各密度同步。前景可见区上限是 72/108，再放大就会被系统圆形遮罩切边，71.5% 已取到安全上限。
+- **iOS 图标 84.4% → 96.1%**：`Assets.xcassets/Logo.imageset/Logo.png`；AppIcon 浅色/深色 1024 本就满版，保持 100%。
+- **网页控制台 logo 84.4%×83.2% → 95.7%×94.5%**：`client/public/logo.png`，登录页与控制台顶栏同步。
+- **菜单栏图标**：`tray.png` 87.5%×84.4% → 93.8%×90.6%，`tray-mac.png` 77.8%×77.8% → 94.4%×91.7%，在细长菜单栏里更醒目。
+- **电视横幅标志占高 53% → 72%**：`drawable-xhdpi/tv_banner.png`、`drawable-xxhdpi/tv_banner.png` 重做，底色改为米白 `#F7F5EE`、文字用深色墨黑，横屏入口的图形不再显得偏小。
+- **Android 通知小图标** `drawable/ic_stat_qhand.xml` 92% → 96%，状态栏小图更实。
+- **内嵌位图同步**：`assets/icon.svg`、`client/public/icon.svg` 里的内嵌位图与 `assets/icon.png` 逐像素一致，避免矢量包装里藏着旧图。
+- **`android/scripts/gen_icons.py` 重写为 Qhand 版**：弃用 Airhand 遗留的紫蓝渐变底与白色信号波，改为 Qhand glyph + 米白纸底，`FOREGROUND_RATIO=0.68`、`PAPER=#F7F5EE`，重跑结果幂等。
+
+### 说明
+
+- versionCode 1000105（1.0.1-rc.5 按 主×1000000 + 次×10000 + 修订×100 + rc 序号 算出），比 rc.4 的 1000104 大，可直接覆盖升级。
+- 图形本身未改，无需重新授权；macOS 的 TCC 授权绑定证书身份，不受图标变化影响。
+
 ## v1.0.1-rc.4 — 2026-12-26
 
 电视端外接键盘的 Esc 真正修好了：按 Esc 不再是安卓返回（不再弹「是否断开」），键盘的 Esc 直接送到对方电脑。
