@@ -509,6 +509,11 @@ class RemoteSession(
         // 首连就留黑边；重连时对方可能是新起的进程，更得重新知道一次。手动模式下也照报，对方同样
         // 得知道窗口多大，只是界面上的过场不归它管（见 fitViewport）
         sentViewport = true
+        // 自适应开关也要在这里说一次：首连那条握手里没有它（见 run 里直接写 sentSettings），只在
+        // 设置变了之后才补发（见 refreshSettings）——被控端没收到就当作「这个控制端不跟着窗口走」，
+        // 报上去的尺寸白报，得用户手点一次「适配当前画面」才建（电视端就是这样：那边没有画面区
+        // 尺寸变化可以补救，见 TvSession）。先表态再报尺寸，对方才把它这一次报的算数
+        pushAdaptive()
         reportViewport(force = true)
         _phase.value = Phase.Live
     }

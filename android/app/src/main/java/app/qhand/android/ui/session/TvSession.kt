@@ -274,6 +274,10 @@ fun TvSession(
             factory = { view },
             modifier = Modifier
                 .fillMaxSize()
+                // 画面区的实际像素尺寸报给会话（和手机端同一个入口，见 RemoteSession.setViewportPx）：
+                // 被控端按它建补屏用的那块虚拟显示器。电视上没有转屏、没有键盘收起，这个尺寸通常只
+                // 报一次，但它得在布局量出来之后报——首连握手里报的是整屏扣系统栏的近似值
+                .onSizeChanged { session.setViewportPx(it.width, it.height) }
                 // materials-allow: 守则 2.2-8 过场过渡态，动画结束即复原，不用于静止功能层
                 .blur(turnBlur, edgeTreatment = BlurredEdgeTreatment.Unbounded),
         )

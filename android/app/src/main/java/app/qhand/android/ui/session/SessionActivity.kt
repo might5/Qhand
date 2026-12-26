@@ -254,6 +254,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
                 (event.keyCode == KeyEvent.KEYCODE_ESCAPE ||
                     (event.keyCode == KeyEvent.KEYCODE_BACK && fromLetterKeyboard(event)))
             ) {
+                logKey(event, "esc → host")
                 if (event.action == KeyEvent.ACTION_DOWN) view.sendKeys(listOf("Escape"))
                 return true
             }
@@ -261,9 +262,35 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
             // 有外接键盘时照样把按键发给对方，不然回车 / 方向键会落回 Compose 那一层，本机菜单自己弹出来
             // （菜单展开期间整屏放指针、吃掉所有左键，看着就像「鼠标能动但控制不了对方」）。
             // 本机对话框、菜单开着的时候不发，留给本机；遥控器的按键在 [RemoteView.hardwareKey] 里被挡掉
-            if (view.hardwareKey(event, QhandApp.isTv(this) && !DismissStack.any())) return true
+            if (view.hardwareKey(event, QhandApp.isTv(this) && !DismissStack.any())) {
+                logKey(event, "hardware → host")
+                return true
+            }
+            logKey(event, "→ 本机界面")
+        } else {
+            logKey(event, "会话不在 Live → 本机界面")
         }
         return super.dispatchKeyEvent(event)
+    }
+
+    /**
+     * 电视上的返回 / Esc 这次是谁处理的：发给对方、被硬件键转发吃掉，还是落回本机界面。
+     *
+     * 现场只看到「按 Esc 变成了安卓的返回」时，光看界面判断不出卡在哪一条（会话没 Live、菜单/对话框
+     * 开着、设备不是带字母的键盘、画面视图不吃按键），这里把判断依据都打出来（`adb logcat -s qhand`）。
+     */
+    private fun logKey(event: KeyEvent, route: String) {
+        if (event.keyCode != KeyEvent.KEYCODE_ESCAPE && event.keyCode != KeyEvent.KEYCODE_BACK) return
+        if (!QhandApp.isTv(this)) return
+        val d = event.device
+        android.util.Log.i(
+            "qhand",
+            "key ${event.keyCode} action ${event.action} $route " +
+                "(live ${session?.phase?.value == RemoteSession.Phase.Live}, " +
+                "interactive ${if (::view.isInitialized) view.interactive else false}, " +
+                "layers ${DismissStack.any()}, letter ${fromLetterKeyboard(event)}, " +
+                "device ${d?.name} virtual ${d?.isVirtual} keyboardType ${d?.keyboardType} sources ${d?.sources})"
+        )
     }
 
     /** 这个按键是不是外接鼠标 / 触控板发出来的（遥控器和软键盘都不是） */
