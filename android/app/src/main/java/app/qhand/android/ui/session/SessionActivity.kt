@@ -249,10 +249,10 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
             }
             // 外接键盘的 Esc：真 Esc 键码，或者有些电视盒子把 Esc 报成「返回」——后者落到返回键就成了
             // 「是否断开」弹框，键盘根本没法用。能操作的电视会话里一律当对方的 Esc 发过去；
-            // 带字母键盘才认「返回」形的 Esc（遥控器的返回要照常退出），菜单、浮层开着时也不动（先关本机这一层）
+            // 外接键盘才认「返回」形的 Esc（遥控器的返回要照常退出），菜单、浮层开着时也不动（先关本机这一层）
             if (QhandApp.isTv(this) && view.interactive && !DismissStack.any() &&
                 (event.keyCode == KeyEvent.KEYCODE_ESCAPE ||
-                    (event.keyCode == KeyEvent.KEYCODE_BACK && fromLetterKeyboard(event)))
+                    (event.keyCode == KeyEvent.KEYCODE_BACK && KeyboardDevices.isKeyboard(event)))
             ) {
                 logKey(event, "esc → host")
                 if (event.action == KeyEvent.ACTION_DOWN) view.sendKeys(listOf("Escape"))
@@ -288,7 +288,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
             "key ${event.keyCode} action ${event.action} $route " +
                 "(live ${session?.phase?.value == RemoteSession.Phase.Live}, " +
                 "interactive ${if (::view.isInitialized) view.interactive else false}, " +
-                "layers ${DismissStack.any()}, letter ${fromLetterKeyboard(event)}, " +
+                "layers ${DismissStack.any()}, keyboard ${KeyboardDevices.isKeyboard(event)}, " +
                 "device ${d?.name} virtual ${d?.isVirtual} keyboardType ${d?.keyboardType} sources ${d?.sources})"
         )
     }
@@ -298,13 +298,6 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         val sources = event.device?.sources ?: return false
         return (sources and InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE ||
             (sources and InputDevice.SOURCE_TOUCHPAD) == InputDevice.SOURCE_TOUCHPAD
-    }
-
-    /** 这个按键是不是一把带字母的键盘发出来的（遥控器、手柄、虚拟键盘都不是） */
-    private fun fromLetterKeyboard(event: KeyEvent): Boolean {
-        val d = event.device ?: return false
-        if (d.isVirtual) return false
-        return d.keyboardType != Configuration.KEYBOARD_NOKEYS && d.keyboardType != Configuration.KEYBOARD_12KEY
     }
 
     override fun onSurface(surface: Surface?) {

@@ -3,6 +3,21 @@
 格式：每个版本一节，标题写成 `## vX.Y.Z` 或 `## vX.Y.Z-rc.N`。
 发布时 `.github/workflows/release.yml` 会把与 tag 同名的那一节插到 Release 说明的最前面，所以标题必须和 tag 完全一致。
 
+## v1.0.1-rc.3 — 2026-12-26
+
+电视端外接键盘的识别修好了：Esc 不再变成安卓返回（「是否断开」弹框），键盘按键不再落回本机弹菜单。
+
+### 修复
+
+- **键盘类型判据混用了两套常量**：`KeyEvent.device.keyboardType` 给的是 `InputDevice.KEYBOARD_TYPE_*`（NONE 0 / NON_ALPHABETIC 1 / ALPHABETIC 2），代码却拿 `Configuration.KEYBOARD_*`（NOKEYS 0 / QWERTY 1 / 12KEY 2）去比。一把 2.4G 键鼠（键盘类型 ALPHABETIC，值 2）因此被当成 12 键遥控器：电视上 Esc / 返回被判定「不是键盘发的」，落到本机返回键就成了「是否断开」弹框；其余按键也因 `keyboardsOnly` 被挡在 `RemoteView.hardwareKey` 外，落回 Compose 弹本机菜单。
+- **新增 `KeyboardDevices`**：ALPHABETIC 直接认键盘，其余按设备名兜底——带 IR / KEYPAD / REMOTE / GAMEPAD 等字样的一律不算键盘，剩下的必须名字里真带 keyboard 才算（遥控器的返回照常退出会话）。
+- **Esc 路由与硬件键转发统一用同一判据**：`SessionActivity.dispatchKeyEvent` 的 Esc 分支与 `RemoteView.hardwareKey` 的 `keyboardsOnly` 判断不再各写一套。
+
+### 说明
+
+- Android versionCode 依版本号自动递增；已装 rc 版本的设备不会自动升级到同版本新资产，需手动覆盖安装。
+- 现场判定依据：`adb shell dumpsys input` 里 `Telink Xiaomi Wireless Keyboard and Mouse Combo 2` 的 `KeyboardType` 为 2（ALPHABETIC）。
+
 ## v1.0.1-rc.2 — 2026-12-26
 
 电视端连上就按电视的屏适配，不用再手点一次「适配当前画面」；键盘 Esc 的路由带上现场日志。

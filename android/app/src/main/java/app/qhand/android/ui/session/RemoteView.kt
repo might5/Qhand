@@ -2,7 +2,6 @@ package app.qhand.android.ui.session
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -976,15 +975,8 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         // 那段时间按键会被挡在这里，落回 Compose 就成了「回车 / 方向键弹本机菜单」
         if (!ignoreWindowFocus && !hasWindowFocus()) return false
         if (e.device?.isVirtual != false) return false
-        if (keyboardsOnly && !isLetterKeyboard(e)) return false
+        if (keyboardsOnly && !KeyboardDevices.isKeyboard(e)) return false
         return host.keyboard.key(e)
-    }
-
-    /** 一把带字母的键盘（不是遥控器 / 手柄）。遥控器的键盘类型是 NOKEYS / 12KEY，只有真键盘是 QWERTY */
-    private fun isLetterKeyboard(e: KeyEvent): Boolean {
-        val d = e.device ?: return false
-        val type = d.keyboardType
-        return type == Configuration.KEYBOARD_QWERTY
     }
 
     /** 外接键盘在输入法之前发的按键 */
