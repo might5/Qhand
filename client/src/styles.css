@@ -3103,7 +3103,7 @@ kbd {
   opacity: 1;
   transition: opacity var(--turn-in) var(--turn-in-curve);
 }
-/* 正中那颗玻璃球：外圈品牌紫顺时针、内圈青色逆时针，中心是目标方向的图标，
+/* 正中那颗玻璃球：外圈品牌金顺时针、内圈浅金逆时针，中心是目标方向的图标，
    下面一行切换后的尺寸，最底下一句进度。弧都是极细的一段、圆头，转起来像轨道而不是进度圈
    （不代表进度，和两端手机版一样） */
 .turn-orb {
@@ -3121,10 +3121,15 @@ kbd {
   justify-content: center;
   padding: 18px 22px 16px;
   border-radius: 22px;
-  /* 过场球底色写死深灰：字与图标一律用 --on-dark，别跟着主题变 */
+  /* 过场球底色写死深夜色：字与图标一律用 --on-dark，别跟着主题变。
+   * 这个值从品牌金 #E5B845 推出来（hsl 38° 19% 8%）：明度与原来的 #16161c 几乎一样
+   * （相对亮度 0.0082 / 0.0083），但色相从 240°（蓝紫）转到 38°（金）。
+   * 「过场方块看着偏紫」就是原先那 6 点蓝色偏移 —— 全站其它深色（--bg #1c1c1c、--pop #262626、
+   * --edge-2 #3a3a3a）都是 R=G=B 的中性灰，只有这里带蓝，压在深色遮罩上格外明显。 */
   color: var(--on-dark);
-  background: #16161c;
-  border: 1px solid var(--edge-2);
+  background: #191611;
+  /* 描边同样从 --edge-2 往品牌金偏一档（8% 金）：中性灰的边配暖底会显脏 */
+  border: 1px solid color-mix(in srgb, var(--accent) 8%, var(--edge-2));
   /* 只留一圈贴身的投影：60px 的大范围暗影铺在过场遮罩上会形成一圈说不清的暗晕 */
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.4);
   opacity: 0;
