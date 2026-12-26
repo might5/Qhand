@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" width="960" height="540">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0.8" y2="1">
+      <stop offset="0" stop-color="#071C22" />
+      <stop offset="0.5" stop-color="#0E3138" />
+      <stop offset="1" stop-color="#04131A" />
+    </linearGradient>
+    <linearGradient id="a1" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#14554B" />
+      <stop offset="0.5" stop-color="#2F8F7E" />
+      <stop offset="1" stop-color="#A9E8D8" />
+    </linearGradient>
+    <linearGradient id="a2" x1="0.1" y1="0" x2="0.9" y2="1">
+      <stop offset="0" stop-color="#1E2A6B" />
+      <stop offset="0.55" stop-color="#3D54B8" />
+      <stop offset="1" stop-color="#8FB6FF" />
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#8FD8C6" stop-opacity="0.4" />
+      <stop offset="1" stop-color="#8FD8C6" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="shade" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#04131A" stop-opacity="0" />
+      <stop offset="1" stop-color="#04131A" stop-opacity="0.74" />
+    </linearGradient>
+    <filter id="soft" x="-45%" y="-45%" width="190%" height="190%">
+      <feGaussianBlur stdDeviation="24" />
+    </filter>
+  </defs>
+  <rect width="960" height="540" fill="url(#bg)" />
+  <ellipse cx="540" cy="240" rx="360" ry="250" fill="url(#glow)" />
+  <g filter="url(#soft)" transform="translate(540 244)">
+    <ellipse rx="240" ry="150" transform="rotate(-18)" fill="none" stroke="url(#a1)" stroke-width="52" opacity="0.7" />
+    <ellipse rx="168" ry="104" transform="rotate(14)" fill="none" stroke="url(#a2)" stroke-width="44" opacity="0.62" />
+    <ellipse rx="96" ry="60" transform="rotate(-8)" fill="none" stroke="#CFEFE6" stroke-width="30" opacity="0.28" />
+    <circle cx="0" cy="0" r="46" fill="#3FA897" opacity="0.4" />
+  </g>
+  <rect y="300" width="960" height="240" fill="url(#shade)" />
+</svg>
