@@ -61,7 +61,7 @@ enum L {
         "tab_connect": "远程", "tab_share": "共享本机", "tab_settings": "设置",
         "home_tagline": "远程桌面，触手可及",
         // 首页 header 的药丸只有一颗齿轮的宽度预算：文案统一收到两三个字，与状态点在视觉上合成一颗胶囊
-        "server_online": "在线", "server_connecting": "连接中…", "server_offline": "离线",
+        "server_online": "已连接", "server_connecting": "连接中…", "server_offline": "未连接",
         "server_not_set": "还没有设置服务器",
         "connect_title": "连接到设备", "connect_hint": "输入对方 Qhand 上显示的 6 位控制码",
         "connect_paste": "粘贴", "connect_no_code_in_clipboard": "剪贴板里没有控制码", "code_label": "控制码",
@@ -351,7 +351,7 @@ enum L {
         "tab_connect": "Remote", "tab_share": "Share", "tab_settings": "Settings",
         "home_tagline": "Remote desktop, within reach",
         // 首页 header 的药丸只有一颗齿轮的宽度预算：文案统一收到两三个字，与状态点在视觉上合成一颗胶囊
-        "server_online": "Online", "server_connecting": "Connecting…", "server_offline": "Offline",
+        "server_online": "Connected", "server_connecting": "Connecting…", "server_offline": "Disconnected",
         "server_not_set": "No server configured",
         "connect_title": "Connect to a device", "connect_hint": "Enter the 6-digit control code shown in Qhand on the other device",
         "connect_paste": "Paste", "connect_no_code_in_clipboard": "No control code in the clipboard", "code_label": "Control code",

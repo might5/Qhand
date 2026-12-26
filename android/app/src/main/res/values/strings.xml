@@ -38,8 +38,8 @@
 
     <!-- Server -->
     <string name="server">Server</string>
-    <string name="server_online">Online</string>
-    <string name="server_offline">Offline</string>
+    <string name="server_online">Connected</string>
+    <string name="server_offline">Disconnected</string>
     <string name="server_connecting">Connecting to the server…</string>
     <string name="server_connected">Connected to the server</string>
 
