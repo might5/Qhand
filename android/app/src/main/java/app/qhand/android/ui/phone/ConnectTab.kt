@@ -107,6 +107,8 @@ import app.qhand.android.ui.DeviceThumb
 import app.qhand.android.ui.EditTextDialog
 import app.qhand.android.ui.Logo
 import app.qhand.android.ui.Messages
+import app.qhand.android.ui.PRESENCE_EVERY_MS
+import app.qhand.android.ui.PresenceTag
 import app.qhand.android.ui.PulseMark
 import app.qhand.android.ui.ServerPill
 import app.qhand.android.ui.session.SessionActivity
@@ -597,33 +599,6 @@ private fun paperBrush(os: String?): Brush = when (OsKind.of(os)) {
 }
 
 /**
- * 设备名右端的在线标记：一颗小圆点 + 「在线 / 不在线」（和 iOS `PresenceTag` 同一处、同一套口径）。
- *
- * 封面底色明暗不定，绿色只用在在线：不在线退成六成白，压得住又不抢名称。
- * 卡片整体没有合并语义（名称、副行各自播报），所以这里不屏蔽读屏，「在线 / 不在线」照常念出来。
- */
-@Composable
-private fun PresenceTag(online: Boolean) {
-    val tint = if (online) Home.nearGreen else Color.White.copy(alpha = 0.62f)
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(
-            Modifier
-                .size(6.dp)
-                .clip(CircleShape)
-                .background(tint),
-        )
-        Spacer(Modifier.width(4.dp))
-        Text(
-            stringResource(if (online) R.string.device_online else R.string.device_away),
-            fontSize = 10.5.sp,
-            color = tint,
-            maxLines = 1,
-            style = TextStyle(shadow = coverShadow),
-        )
-    }
-}
-
-/**
  * 首页设备卡：和桌面端 `.hc-card` 同一个形态——16:10 一整块封面（真壁纸 → 该系统的渐变底），
  * 名字与状态压在封面下沿，三点菜单挂在卡片右下角。不是原来那张"小图标 + 两行字"的横条。
  */
@@ -759,9 +734,6 @@ private fun DeviceCard(
         }
     }
 }
-
-// 首页"我的设备"的在线状态多久问一次（和桌面端、iOS 一样，只停在首页时才问）
-private const val PRESENCE_EVERY_MS = 12_000L
 
 /** 封面上的字：一层淡阴影，浅色壁纸上也读得清 */
 private val coverShadow = Shadow(color = Color.Black.copy(alpha = 0.45f), offset = Offset(0f, 1f), blurRadius = 4f)

@@ -88,6 +88,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.qhand.android.QhandApp
 import app.qhand.android.R
 import app.qhand.android.controller.LanDevice
@@ -109,6 +111,8 @@ import app.qhand.android.ui.DismissStack
 import app.qhand.android.ui.Logo
 import app.qhand.android.ui.Messages
 import app.qhand.android.ui.OsAvatar
+import app.qhand.android.ui.PRESENCE_EVERY_MS
+import app.qhand.android.ui.PresenceTag
 import app.qhand.android.ui.ServerPill
 import app.qhand.android.ui.phone.RateDialog
 import app.qhand.android.ui.phone.codecSettingName
@@ -174,6 +178,27 @@ private fun TvHome(onSettings: () -> Unit) {
     val peers by app.controller.peers.collectAsState()
     // 「附近」里连接成功过的（口径：只收连成功过的）：发现层过期也不消失，离线那档读它（见 LanSeenStore）
     val seen by app.lanSeen.items.collectAsState()
+    // 对方在不在线：电视停在这一屏的时候每 12 秒问一轮（只用重连凭证问服务器，见 `ControllerClient.look`）。
+    // 和手机端 / 桌面端同一套口径：没有重连凭证的那台不问，也就没有标记（不冒充「不在线」）
+    val presenceAsk = devices
+        .mapNotNull { d -> d.resume?.takeIf { it.isNotBlank() }?.let { d.code to it } }
+        .sortedBy { it.first }
+    var presence by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
+    val owner = LocalLifecycleOwner.current
+    LaunchedEffect(presenceAsk, session) {
+        if (session != null) return@LaunchedEffect
+        while (true) {
+            if (presenceAsk.isNotEmpty() && owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                app.controller.look(presenceAsk) { got ->
+                    if (got != null) {
+                        // 服务器回的是数字（没有前导零），和存的控制码对上就算在线
+                        presence = presenceAsk.associate { it.first to (got.contains(it.first) || got.contains(it.first.trimStart('0'))) }
+                    }
+                }
+            }
+            delay(PRESENCE_EVERY_MS)
+        }
+    }
     // 附近占满整宽后左栏折叠成的那颗胶囊：焦点得放上去，遥控器才按得动
     val foldFocus = remember { FocusRequester() }
     // 从「附近」退回远程时，右栏那颗「附近」胶囊是刚出现的，焦点得还给它
@@ -364,6 +389,7 @@ private fun TvHome(onSettings: () -> Unit) {
                             paper = papers[d.code],
                             waiting = waitingCode == d.code,
                             connecting = busy && session?.code == d.code,
+                            presence = presence[d.code],
                             modifier = Modifier.focusRequester(focus),
                             onDelete = { deleting = d },
                         ) {
@@ -501,6 +527,7 @@ private fun TvDeviceCard(
     paper: ImageBitmap?,
     waiting: Boolean,
     connecting: Boolean,
+    presence: Boolean?,
     modifier: Modifier = Modifier,
     onDelete: () -> Unit,
     onClick: () -> Unit,
@@ -565,15 +592,24 @@ private fun TvDeviceCard(
                     .padding(start = 14.dp, end = 30.dp, bottom = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                Text(
-                    d.title().ifBlank { Code.format(d.code) },
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    style = TextStyle(shadow = coverShadow),
-                )
+                // 名称行：名字占满剩余宽度、放不下就截尾，在线标记钉在最右端（和手机端 / iOS `TileCaption` 同一处）
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        d.title().ifBlank { Code.format(d.code) },
+                        modifier = Modifier.weight(1f),
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = TextStyle(shadow = coverShadow),
+                    )
+                    presence?.let {
+                        Spacer(Modifier.width(8.dp))
+                        // 电视远看：圆点和文字都比手机端放大一号
+                        PresenceTag(it, fontSize = 12.sp, dot = 8.dp)
+                    }
+                }
                 val sub = when {
                     waiting -> stringResource(R.string.device_waiting_tv)
                     connecting -> stringResource(R.string.connecting)
