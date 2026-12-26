@@ -349,6 +349,9 @@ jobs:
           echo "enabled=true" >> "$GITHUB_OUTPUT"
           security find-identity -v -p codesigning
 
+      - name: 编译 macOS 分层图标（Assets.car，浅色 / 深色随系统外观切换）
+        run: bash .github/scripts/make-mac-icon.sh
+
       # CI=true 时 Tauri 打 dmg 跳过 Finder 排版（CI 里没有图形会话）
       - name: Build
         working-directory: client
@@ -360,7 +363,10 @@ jobs:
             security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
           fi
           npm ci --no-audit --no-fund
-          npx tauri build --target ${{ matrix.target }}
+          # macOS 26 起的分层图标（浅色 / 深色随系统外观切换）由 Assets.car 提供，
+          # 该文件只能由装了 Xcode 26+ 的 runner 用 actool 编译，所以只在这条流水线注入，
+          # 免得用 macos-15（Xcode 16）的其它流水线因为缺少 Assets.car 打包失败。
+          npx tauri build --target ${{ matrix.target }} --config src-tauri/tauri.mac-icon.conf.json
 
       # 身份不生效就让构建失败：装上一个 ad-hoc 的包会让用户以为修复无效
       - name: Verify signature

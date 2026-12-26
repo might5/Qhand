@@ -13,3 +13,6 @@ web/.env
 
 # 本机覆盖安装留下的 .app 备份副本，不进仓库（长期归档放 ~/.config/qhand/backups/）
 /backup/
+
+# actool 在 CI 上编译出的 macOS 分层图标（每次构建重新生成，不入库）
+client/src-tauri/mac-icon/

@@ -149,6 +149,9 @@ jobs:
           echo "enabled=true" >> "$GITHUB_OUTPUT"
           security find-identity -v -p codesigning
 
+      - name: 编译 macOS 分层图标（Assets.car，浅色 / 深色随系统外观切换）
+        run: bash .github/scripts/make-mac-icon.sh
+
       - name: Build
         working-directory: client
         env:
@@ -158,7 +161,8 @@ jobs:
             security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
           fi
           npm ci --no-audit --no-fund
-          npx tauri build --target aarch64-apple-darwin
+          # 分层图标（浅色 / 深色）经 Assets.car 注入，见 .github/scripts/make-mac-icon.sh
+          npx tauri build --target aarch64-apple-darwin --config src-tauri/tauri.mac-icon.conf.json
 
       - name: Verify signature
         if: steps.signing.outputs.enabled == 'true'
