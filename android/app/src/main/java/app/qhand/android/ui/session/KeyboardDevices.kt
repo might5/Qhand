@@ -35,8 +35,26 @@ object KeyboardDevices {
     )
 
     /** 这个按键是不是外接键盘发出来的（遥控器、手柄、虚拟键盘、软键盘都不是） */
-    fun isKeyboard(event: KeyEvent): Boolean {
-        val d = event.device ?: return false
+    fun isKeyboard(event: KeyEvent): Boolean = isKeyboardDevice(event.device)
+
+    /**
+     * 电视上现在插着几把能用键盘的设备（遥控、红外、手柄、摄像头不算）。
+     *
+     * 给「按键本身认不出是谁发的」那种情况兜底：MTK 这类电视盒子会把外接键盘的 Esc
+     * 改写成「返回」再重新派发一遍，重发的事件 [KeyEvent.getDevice] 是空的（或者被标成虚拟设备），
+     * 只看事件本身会把键盘当成遥控器——Esc 就落到本机返回键，弹出「是否断开」。
+     * 这时按「机器上有没有外接键盘」来判断，才不会把键盘的 Esc 当遥控器的返回。
+     */
+    fun anyExternalKeyboard(): Boolean {
+        for (id in InputDevice.getDeviceIds()) {
+            val d = InputDevice.getDevice(id) ?: continue
+            if (isKeyboardDevice(d)) return true
+        }
+        return false
+    }
+
+    private fun isKeyboardDevice(d: InputDevice?): Boolean {
+        if (d == null) return false
         if (d.isVirtual) return false
         if (d.keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC) return true
         val name = d.name?.lowercase() ?: return false

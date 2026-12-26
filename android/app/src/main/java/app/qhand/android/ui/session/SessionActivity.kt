@@ -250,9 +250,12 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
             // 外接键盘的 Esc：真 Esc 键码，或者有些电视盒子把 Esc 报成「返回」——后者落到返回键就成了
             // 「是否断开」弹框，键盘根本没法用。能操作的电视会话里一律当对方的 Esc 发过去；
             // 外接键盘才认「返回」形的 Esc（遥控器的返回要照常退出），菜单、浮层开着时也不动（先关本机这一层）
+            // 键盘的认定：先看这个按键是谁发的；盒子把 Esc 改写后重发的事件认不出设备（device 空 / 虚拟），
+            // 这时退一步看机器上有没有真的插着键盘——插着键盘的电视，返回形的 Esc 就是键盘的 Esc
             if (QhandApp.isTv(this) && view.interactive && !DismissStack.any() &&
                 (event.keyCode == KeyEvent.KEYCODE_ESCAPE ||
-                    (event.keyCode == KeyEvent.KEYCODE_BACK && KeyboardDevices.isKeyboard(event)))
+                    (event.keyCode == KeyEvent.KEYCODE_BACK &&
+                        (KeyboardDevices.isKeyboard(event) || KeyboardDevices.anyExternalKeyboard())))
             ) {
                 logKey(event, "esc → host")
                 if (event.action == KeyEvent.ACTION_DOWN) view.sendKeys(listOf("Escape"))
@@ -283,14 +286,25 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         if (event.keyCode != KeyEvent.KEYCODE_ESCAPE && event.keyCode != KeyEvent.KEYCODE_BACK) return
         if (!QhandApp.isTv(this)) return
         val d = event.device
-        android.util.Log.i(
-            "qhand",
+        val text =
             "key ${event.keyCode} action ${event.action} $route " +
                 "(live ${session?.phase?.value == RemoteSession.Phase.Live}, " +
                 "interactive ${if (::view.isInitialized) view.interactive else false}, " +
                 "layers ${DismissStack.any()}, keyboard ${KeyboardDevices.isKeyboard(event)}, " +
+                "keyboardAny ${KeyboardDevices.anyExternalKeyboard()}, " +
                 "device ${d?.name} virtual ${d?.isVirtual} keyboardType ${d?.keyboardType} sources ${d?.sources})"
-        )
+        android.util.Log.i("qhand", text)
+        // 电视上 logcat 拿不到（系统的 /dev/log 不存在）：同时落到应用外部目录，
+        // `adb shell cat /sdcard/Android/data/app.qhand.android/files/qhand-key.log` 就能看
+        try {
+            val dir = getExternalFilesDir(null)
+            if (dir != null) {
+                val f = java.io.File(dir, "qhand-key.log")
+                if (f.length() > 128 * 1024) f.delete()
+                f.appendText(text + "\n")
+            }
+        } catch (_: Throwable) {
+        }
     }
 
     /** 这个按键是不是外接鼠标 / 触控板发出来的（遥控器和软键盘都不是） */
