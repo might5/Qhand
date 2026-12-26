@@ -597,6 +597,33 @@ private fun paperBrush(os: String?): Brush = when (OsKind.of(os)) {
 }
 
 /**
+ * 设备名右端的在线标记：一颗小圆点 + 「在线 / 不在线」（和 iOS `PresenceTag` 同一处、同一套口径）。
+ *
+ * 封面底色明暗不定，绿色只用在在线：不在线退成六成白，压得住又不抢名称。
+ * 卡片整体没有合并语义（名称、副行各自播报），所以这里不屏蔽读屏，「在线 / 不在线」照常念出来。
+ */
+@Composable
+private fun PresenceTag(online: Boolean) {
+    val tint = if (online) Home.nearGreen else Color.White.copy(alpha = 0.62f)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(tint),
+        )
+        Spacer(Modifier.width(4.dp))
+        Text(
+            stringResource(if (online) R.string.device_online else R.string.device_away),
+            fontSize = 10.5.sp,
+            color = tint,
+            maxLines = 1,
+            style = TextStyle(shadow = coverShadow),
+        )
+    }
+}
+
+/**
  * 首页设备卡：和桌面端 `.hc-card` 同一个形态——16:10 一整块封面（真壁纸 → 该系统的渐变底），
  * 名字与状态压在封面下沿，三点菜单挂在卡片右下角。不是原来那张"小图标 + 两行字"的横条。
  */
@@ -642,32 +669,34 @@ private fun DeviceCard(
         Column(
             Modifier
                 .align(Alignment.BottomStart)
+                .fillMaxWidth()
                 .padding(start = 11.dp, end = 34.dp, bottom = 9.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Text(
-                d.title().ifBlank { Code.format(d.code) },
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style = TextStyle(shadow = coverShadow),
-            )
-            val presenceText = when (presence) {
-                true -> stringResource(R.string.device_online)
-                false -> stringResource(R.string.device_away)
-                null -> null
+            // 名称行：名字占满剩余宽度、放不下就截尾，在线标记钉在最右端（和 iOS `TileCaption` 同一处）
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    d.title().ifBlank { Code.format(d.code) },
+                    modifier = Modifier.weight(1f),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = TextStyle(shadow = coverShadow),
+                )
+                presence?.let {
+                    Spacer(Modifier.width(6.dp))
+                    PresenceTag(it)
+                }
             }
             val sub = when {
                 error != null -> error
                 waiting -> stringResource(R.string.cover_offline)
                 connecting -> stringResource(R.string.connecting)
-                // 对方在不在线（服务器登记的）：这句话放最前面，和 iOS 的设备卡一致
-                else -> (
-                    listOfNotNull(presenceText) +
-                        listOf(Code.format(d.code), d.hostOs, Messages.ago(ctx, d.lastUsed))
-                    ).filter { it.isNotBlank() }
+                // 在线状态已经在名称行右端，副行只留控制码 / 系统 / 使用时间（和 iOS 一致）
+                else -> listOf(Code.format(d.code), d.hostOs, Messages.ago(ctx, d.lastUsed))
+                    .filter { it.isNotBlank() }
                     .joinToString(" · ")
             }
             Text(

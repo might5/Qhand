@@ -934,19 +934,54 @@ private extension Color {
     }
 }
 
-/// 卡片下方的两行信息：第一行设备名（较大、加粗），第二行状态 / 控制码 / 地址 / 最后连接时间。
+/// 设备名右端的在线标记：一颗小圆点 + 「在线 / 不在线」。
+///
+/// 口径和副行文字原本那套一样（会话在跑 = 确定在线；没在跑就看服务器这一轮的答复），
+/// 只是位置从副行文字挪到名称行最右端：状态一眼能扫到，不必读完整行。
+private struct PresenceTag: View {
+    let online: Bool
+
+    private var tint: Color { online ? Home.good : Home.text2 }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Circle()
+                .fill(tint)
+                .frame(width: 6, height: 6)
+            Text(L.t(online ? "device_online" : "device_away"))
+                .scaledFont(size: 10.5, weight: .medium)
+                .foregroundStyle(tint)
+                .lineLimit(1)
+        }
+        // 名称再长也不许把标记挤变形
+        .fixedSize()
+        // 卡片整体的 accessibilityLabel 已经含状态，这里不重复念
+        .accessibilityHidden(true)
+    }
+}
+
+/// 卡片下方的两行信息：第一行设备名（较大、加粗）＋最右端的在线标记，第二行状态 / 控制码 / 地址 / 最后连接时间。
 /// 行宽跟卡片同宽并向左对齐，长名字截断，不换行把整排卡片撑歪。
 private struct TileCaption: View {
     let title: String
     let subtitle: String
     let subtitleTint: Color
+    /// 设备名最右端的在线标记：`nil` 时整块不画（这一轮没问出来 / 没有重连凭证，界面不表态）
+    var presence: Bool? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(title)
-                .scaledFont(size: 14, weight: .semibold)
-                .foregroundStyle(Home.text)
-                .lineLimit(1)
+            // 名称行：名字占满剩余宽度、放不下就截尾，在线标记钉在最右端（用户圈的位置）
+            HStack(alignment: .center, spacing: 6) {
+                Text(title)
+                    .scaledFont(size: 14, weight: .semibold)
+                    .foregroundStyle(Home.text)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                if let presence {
+                    PresenceTag(online: presence)
+                }
+            }
             Text(subtitle)
                 .scaledFont(size: 11.5)
                 .foregroundStyle(subtitleTint)
@@ -1002,13 +1037,13 @@ private struct DeviceTile: View {
         return "\(head) · \(L.t(unlockStored ? "unlock_state_saved" : "unlock_state_none"))"
     }
 
+    /// 名称右端的在线标记：会话在跑 = 确定在线；没在跑就看服务器这一轮的答复；都没有就不表态
+    private var presenceMark: Bool? { live ? true : presence }
+
     private var subtitle: String {
         if waiting { return L.t("device_waiting") }
         if connecting { return L.t("connecting") }
         var parts: [String] = []
-        // 会话在跑就是确定的在线；没在跑就看服务器这一轮的答复（和桌面端设备卡同一套口径）
-        if live { parts.append(L.t("device_online")) }
-        else if let presence { parts.append(L.t(presence ? "device_online" : "device_away")) }
         parts.append(Code.format(device.code))
         if !device.hostOs.isEmpty { parts.append(device.hostOs) }
         if device.lastConnected > 0 { parts.append(relativeTime(device.lastConnected)) }
@@ -1053,11 +1088,17 @@ private struct DeviceTile: View {
             .accessibilityElement(children: .ignore)
             // 分隔符按语言来：中文全角逗号、英文半角逗号加空格
             // （原来硬编码「，」，英文界面下读屏会念成中文标点 — HIG — Accessibility：标签需本地化）
-            .accessibilityLabel(L.list([device.title, subtitle]))
+            // 在线状态已经从副行挪到名称右端，读屏标签里补回去，念出来还是「名字、在线、控制码…」
+            .accessibilityLabel(L.list(
+                [device.title]
+                    + (presenceMark.map { [L.t($0 ? "device_online" : "device_away")] } ?? [])
+                    + [subtitle]
+            ))
             .accessibilityAddTraits(.isButton)
 
             TileCaption(title: device.title, subtitle: subtitle,
-                        subtitleTint: live || presence == true ? Home.good : Home.text2)
+                        subtitleTint: live || presence == true ? Home.good : Home.text2,
+                        presence: presenceMark)
         }
     }
 }
