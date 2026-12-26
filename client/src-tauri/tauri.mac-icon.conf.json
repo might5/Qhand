@@ -3,7 +3,7 @@
   "bundle": {
     "macOS": {
       "files": {
-        "mac-icon/Assets.car": "Assets.car"
+        "Resources/Assets.car": "mac-icon/Assets.car"
       }
     }
   }

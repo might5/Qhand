@@ -3,7 +3,8 @@
 # 编译成 Assets.car，供 macOS 26+ 在浅色 / 深色 / 着色样式下渲染。
 #
 # 产物：client/src-tauri/mac-icon/Assets.car
-#   - tauri.conf.json 里 bundle.macOS.files 把它拷进 .app/Contents/Resources/Assets.car
+#   - tauri.mac-icon.conf.json 的 bundle.macOS.files 把它拷进 .app/Contents/Resources/Assets.car
+#     （这张表是「目标，相对 Contents」→「源，相对 src-tauri」；写反了打包会报 Assets.car does not exist）
 #   - Info.plist 里 CFBundleIconName=AppIcon 指名用它
 # 同时产出的 AppIcon.icns 只留作参考，不覆盖 icons/icon.icns（旧系统继续用高分辨率扁平图）。
 #
