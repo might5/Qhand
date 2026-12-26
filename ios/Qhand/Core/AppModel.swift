@@ -12,6 +12,10 @@ final class AppModel {
     }
 
     let devices = DeviceStore()
+    /// 局域网直连按地址记下的对方公钥：下次点“附近”里同一台就不用再输配对码
+    let lanKeys = LanKeyStore()
+    /// 「附近」里连接成功过的设备：发现层过期后卡片也不消失，改成标"不在线"（口径：只收连成功过的）
+    let lanSeen = LanSeenStore()
     let games = GameStore()
     @ObservationIgnored private(set) var controller: ControllerClient!
 
@@ -45,8 +49,11 @@ final class AppModel {
 
     struct PairingRequest: Identifiable {
         var code: String
+        /// 局域网直连来的请求没有控制码，答案得凭地址交回同一条路（见 `PairingSheet.submit`）
+        var lanAddr: String? = nil
+        var lanName: String = ""
         var problem: Problem
-        var id: String { code + problem.kind }
+        var id: String { (lanAddr ?? code) + problem.kind }
     }
 
     /// 纯提示（不用点）：需要人点一下的一律走 `Prompt` / 系统 `.alert`
@@ -170,14 +177,16 @@ final class AppModel {
     }
 
     /// 连局域网里的一台（首页“附近”）：没有控制码、也没有服务器那一步，直接连它的地址。
-    /// 连上之后和别的会话一样进入远程画面；它不写进“我的设备”（下次还在“附近”里点）
-    func connectLan(_ d: LanDevice, unlock: String? = nil) {
+    /// 连上之后和别的会话一样进入远程画面；它不写进“我的设备”（下次还在“附近”里点）。
+    /// `pairing`：对方要配对或认不出我们时，把配对码带给被控端；`forgetKey`：对方公钥换了（重装过），扔掉记下的再连
+    func connectLan(_ d: LanDevice, pairing: String? = nil, forgetKey: Bool = false, unlock: String? = nil) {
         session?.close()
         session = nil
         showingSession = false
         stopConnectWatchdog()
-        let s = RemoteSession(app: self, code: "", resume: nil, hostKey: nil, pairing: nil,
-                              lanAddr: d.addr, lanName: d.title, unlock: unlock)
+        let key = forgetKey ? nil : lanKeys.get(d.addr)
+        let s = RemoteSession(app: self, code: "", resume: nil, hostKey: key, pairing: pairing,
+                              lanAddr: d.addr, lanName: d.title, lanPeerId: d.id, unlock: unlock)
         session = s
         connectingCode = nil
         connectingLan = d.addr
@@ -187,7 +196,7 @@ final class AppModel {
             self.onPhase(s, phase)
         }
         s.start()
-        armConnectWatchdog(("", nil, false, unlock, d))
+        armConnectWatchdog(("", pairing, forgetKey, unlock, d))
     }
 
     /// 开始数秒：连上、看到第一帧、或者进入明确的失败 / 离线等待，都会把它撤掉
@@ -237,7 +246,7 @@ final class AppModel {
         connectError = nil
         ask(L.t("connect_timeout"), primary: L.t("retry")) { [weak self] in
             guard let self, let a = args else { return }
-            if let d = a.lan { self.connectLan(d, unlock: a.unlock) } else { self.connect(code: a.code, pairing: a.pairing, forgetKey: a.forgetKey, unlock: a.unlock) }
+            if let d = a.lan { self.connectLan(d, pairing: a.pairing, forgetKey: a.forgetKey, unlock: a.unlock) } else { self.connect(code: a.code, pairing: a.pairing, forgetKey: a.forgetKey, unlock: a.unlock) }
         }
     }
 
@@ -257,7 +266,7 @@ final class AppModel {
             session = nil
             showingSession = false
             if p.needsPairing {
-                pairingFor = PairingRequest(code: s.code, problem: p)
+                pairingFor = PairingRequest(code: s.code, lanAddr: s.lanAddr, lanName: s.lanName, problem: p)
             } else {
                 connectError = Messages.problem(p)
             }

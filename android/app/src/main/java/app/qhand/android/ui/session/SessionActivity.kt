@@ -189,7 +189,13 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
     /** 一直没等到画面、这次连接已经被停掉之后，在原地再连一次：换一条新会话，页面重建 */
     private fun retry() {
         val old = session ?: return
-        session = app.startSession(old.code, old.viewOnly)
+        // 局域网直连的那台没有控制码：按地址原路再连一次，不然重试会变成"控制码应为 6 位数字"
+        val addr = old.lanAddr
+        session = if (addr != null) {
+            app.startLanSession(addr, old.lanName, viewOnly = old.viewOnly)
+        } else {
+            app.startSession(old.code, old.viewOnly)
+        }
         recreate()
     }
 

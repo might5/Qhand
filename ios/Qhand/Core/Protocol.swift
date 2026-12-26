@@ -84,9 +84,11 @@ enum Commands {
 
     /// 直连局域网里的一台（首页“附近”，见 `LanDevice`）：没有服务器、没有控制码，回复的 ok 和 `connect` 一样。
     /// `addr` 用 `LanDevice.addr`（或手输的 `IP:端口`）
-    static func connectLan(addr: String, settings: Quality, pairing: String?, audio: Bool,
+    /// `hostKey`：局域网里那台之前确认过的对方公钥（按地址记着，见 `LanKeyStore`）：
+    /// 带着它握手就直接认身份、不再要配对码；对不上说明对方重装过，会回 `hostKeyChanged`
+    static func connectLan(addr: String, settings: Quality, hostKey: String?, pairing: String?, audio: Bool,
                            privacy: Bool = false, route: String = AppSettings.routeAuto) -> JSON {
-        ["cmd": "connectLan", "addr": addr, "resume": NSNull(), "hostKey": NSNull(),
+        ["cmd": "connectLan", "addr": addr, "resume": NSNull(), "hostKey": hostKey ?? NSNull(),
          "pairing": pairing ?? NSNull(), "settings": settings.json, "audio": audio,
          "privacy": privacy, "route": route]
     }
@@ -137,6 +139,13 @@ enum Commands {
     }
     static func clipboard(_ sid: UInt32, _ text: String) -> JSON { var c = cmd("clipboard", sid); c["text"] = text; return c }
     static func disconnect(_ sid: UInt32) -> JSON { cmd("disconnect", sid) }
+
+    /// 问服务器这几台在不在线（见 `qhand-link` 的 `look`）：不发起会话、不唤醒被控端。
+    /// 没有重连凭证的传 `NSNull`，服务器不会答它——这条命令要验过凭证才肯说谁在线，
+    /// 否则 6 位控制码就成了免费的名录
+    static func look(_ items: [(code: String, resume: String)]) -> JSON {
+        ["cmd": "look", "devices": items.map { ["code": $0.code, "resume": Resume.toJson($0.resume)] as [String: Any] }]
+    }
 }
 
 /// 重连凭证：Rust 那边是 16 个字节（JSON 数组），这里存成十六进制字符串

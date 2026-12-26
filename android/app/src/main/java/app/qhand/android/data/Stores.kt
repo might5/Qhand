@@ -7,6 +7,7 @@ import android.util.AtomicFile
 import android.util.Log
 import app.qhand.android.BuildConfig
 import app.qhand.android.controller.AvSync
+import app.qhand.android.controller.LanDevice
 import app.qhand.android.core.Preset
 import app.qhand.android.core.optStringOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -434,6 +435,147 @@ class DeviceStore(context: Context) {
 
     companion object {
         const val MAX = 50
+    }
+}
+
+/**
+ * 局域网直连按地址记下的对方公钥（`lan_keys.json`，地址 → 64 位十六进制公钥）。
+ * 局域网没有控制码这个"身份"，被控端认的是配对时留下的公钥：不按地址记住它，
+ * 每次点"附近"里同一台都要重新输配对码，锁屏密码也没处落进钥匙串。
+ * 地址变了就当新设备重新配对（和 iOS、桌面端一个口径）
+ */
+class LanKeyStore(context: Context) {
+    private val file = File(context.filesDir, "lan_keys.json")
+    private val map: MutableMap<String, String> = HashMap<String, String>()
+
+    init {
+        val text = JsonFile.read(file)
+        if (text != null) runCatching {
+            val o = JSONObject(text)
+            o.keys().forEach { k ->
+                o.optStringOrNull(k)?.takeIf { it.isNotBlank() }?.let { map[k] = it }
+            }
+        }
+    }
+
+    @Synchronized
+    fun get(addr: String): String? = map[addr]?.takeIf { it.isNotBlank() }
+
+    @Synchronized
+    fun set(addr: String, key: String?) {
+        val k = key?.trim()
+        if (k.isNullOrEmpty()) map.remove(addr) else map[addr] = k
+        save()
+    }
+
+    @Synchronized
+    fun clear() {
+        map.clear()
+        save()
+    }
+
+    private fun save() {
+        val o = JSONObject()
+        map.forEach { (k, v) -> o.put(k, v) }
+        JsonFile.write(file, o.toString())
+    }
+}
+
+/**
+ * 局域网里连接成功过的一台（`lan_seen.json`）：口径是"只收连接成功过的"——光是出现在发现列表里不算，
+ * 握过手才记一笔（见 `RemoteSession.onHello`）。记下来之后卡片不随 Rust 发现层 20 秒过期而消失，
+ * 只是标成不在线；用户自己移除才走 [LanSeenStore.forget]。和 iOS 的 `LanSeenStore`、桌面端 `lib/lanSeen.ts` 同一份数据
+ */
+data class LanSeen(
+    /** 端到端身份的公钥指纹：和发现列表同一个身份，重启不会变 */
+    val id: String,
+    val name: String,
+    val os: String,
+    /** 最后一次连上的 `IP:端口` */
+    val addr: String,
+    /** 最后一次连上的时刻（毫秒），列表按它倒序 */
+    val lastSeen: Long,
+) {
+    val title: String get() = name.ifBlank { addr }
+
+    /** 现在没被发现到时照存档拼一台出来（accepting/busy 都当不能连，行上标"不在线"） */
+    fun offlineDevice(): LanDevice = LanDevice(id, name, os, addr, accepting = false, busy = false)
+}
+
+class LanSeenStore(context: Context) {
+    private val file = File(context.filesDir, "lan_seen.json")
+    private val _items = MutableStateFlow<List<LanSeen>>(emptyList())
+    /** 最近连过的在前面：首页「附近」直接收集它，删掉一台界面立刻跟着变 */
+    val items: StateFlow<List<LanSeen>> = _items.asStateFlow()
+
+    init {
+        val text = JsonFile.read(file)
+        if (text != null) runCatching {
+            val o = JSONObject(text)
+            val list = ArrayList<LanSeen>(o.length())
+            o.keys().forEach { k ->
+                val v = o.optJSONObject(k) ?: return@forEach
+                val addr = v.optString("addr")
+                if (addr.isBlank()) return@forEach
+                list += LanSeen(
+                    id = k,
+                    name = v.optString("name"),
+                    os = v.optString("os"),
+                    addr = addr,
+                    lastSeen = v.optLong("lastSeen"),
+                )
+            }
+            _items.value = list.sortedByDescending { it.lastSeen }
+        }
+    }
+
+    /**
+     * 连接成功：按设备指纹 upsert（没有指纹就用地址兜底），名字、系统、地址更新成这次握手拿到的。
+     * 同一台（指纹相同，或者地址相同）以前留下的旧条目一起并掉，不留重复项
+     */
+    @Synchronized
+    fun seen(id: String, name: String, os: String, addr: String, now: Long = System.currentTimeMillis()) {
+        val key = id.ifBlank { addr }
+        if (key.isBlank()) return
+        val old = _items.value.firstOrNull { it.id == key } ?: _items.value.firstOrNull { it.addr == addr }
+        val item = LanSeen(
+            id = key,
+            name = name.ifBlank { old?.name.orEmpty() },
+            os = os.ifBlank { old?.os.orEmpty() },
+            addr = addr,
+            lastSeen = now,
+        )
+        _items.value = (_items.value.filter { it.id != key && it.addr != addr } + item)
+            .sortedByDescending { it.lastSeen }
+        save()
+    }
+
+    @Synchronized
+    fun forget(id: String) {
+        val rest = _items.value.filter { it.id != id }
+        if (rest.size == _items.value.size) return
+        _items.value = rest
+        save()
+    }
+
+    /** 移除之后后悔了：照原样放回去（首页「附近」删掉后那颗撤销用） */
+    @Synchronized
+    fun restore(item: LanSeen) {
+        _items.value = (_items.value.filter { it.id != item.id } + item).sortedByDescending { it.lastSeen }
+        save()
+    }
+
+    private fun save() {
+        val o = JSONObject()
+        _items.value.forEach { s ->
+            o.put(s.id, JSONObject().apply {
+                put("name", s.name)
+                put("os", s.os)
+                put("addr", s.addr)
+                put("lastSeen", s.lastSeen)
+            })
+        }
+        JsonFile.write(file, o.toString())
     }
 }
 

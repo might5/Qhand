@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use qhand_link::wire::read_msg;
 use qhand_proto::handshake::MAX_MSG;
 use qhand_proto::signal::{
-    ClientMsg, ConnectError, Peer, Reclaim, ResumeToken, ServerMsg, SessionGrant,
+    ClientMsg, ConnectError, Look, MAX_LOOK, Peer, Reclaim, ResumeToken, ServerMsg, SessionGrant,
 };
 use qhand_proto::{CODE_MAX, CODE_MIN, MAX_SIGNAL_MSG};
 use anyhow::{Result, bail};
@@ -31,6 +31,10 @@ pub(super) const RESERVE_TTL: Duration = Duration::from_secs(10 * 60);
 
 /// 每条控制端连接最多同时等这么多个被控端上线，再多就忘掉最早的
 pub(super) const MAX_WAITING: usize = 32;
+
+/// 同一条控制端连接两次 [`ClientMsg::Look`] 至少隔这么久：回答只是查一下内存里的登记表，很便宜，
+/// 但也不该被当成不限速的接口刷（界面自己会节流，见各个客户端的"我的设备"）
+pub(super) const LOOK_INTERVAL: Duration = Duration::from_millis(500);
 
 pub(super) struct HostEntry {
     conn_id: u64,
@@ -484,8 +488,29 @@ impl Broker {
         };
         // 这条连接在等哪些被控端上线（最早的在前面）
         let mut waiting: Vec<u32> = Vec::new();
+        // 上次回答 `Look` 的时刻：看一眼设备列表很便宜，但也不该被刷（见 `LOOK_INTERVAL`）
+        let mut looked: Option<Instant> = None;
         let result = async {
             while let Some(msg) = read_msg::<_, ClientMsg>(&mut recv, MAX_SIGNAL_MSG, buf).await? {
+                if let ClientMsg::Look { req_id, items } = msg {
+                    if looked.is_some_and(|t| t.elapsed() < LOOK_INTERVAL) {
+                        debug!(%peer, "device list looked again too soon, ignoring");
+                        continue;
+                    }
+                    looked = Some(Instant::now());
+                    let online = self.look(&items);
+                    debug!(
+                        %peer,
+                        asked = items.len().min(MAX_LOOK),
+                        online = online.len(),
+                        "looked at the device list"
+                    );
+                    let _ = tx.send(ServerMsg::Looked {
+                        req_id,
+                        online,
+                    });
+                    continue;
+                }
                 let ClientMsg::Connect {
                     req_id,
                     code,
@@ -520,6 +545,28 @@ impl Broker {
             forget_waiter(&mut all, code, conn_id);
         }
         result
+    }
+
+    /// 看一眼这些控制码对应的被控端在不在线（见 [`ClientMsg::Look`]）：只回答凭证对得上的。
+    /// 不在线的、凭证过期或者控制码换了主人的都不列出来——回答的形状和"不在线"一样，看不出区别。
+    /// 只查登记表，不通知被控端，也不记猜码。
+    fn look(&self, items: &[Look]) -> Vec<u32> {
+        let hosts = self.hosts.lock();
+        let mut online = Vec::new();
+        for it in items.iter().take(MAX_LOOK) {
+            // 不是本服务器为这个控制码发的凭证：不回答（这种回答只取决于凭证本身，不能用来猜码）
+            if !self.vouches(it.code, &it.resume) {
+                continue;
+            }
+            let Some(h) = hosts.get(&it.code).filter(|h| h.ready) else {
+                continue;
+            };
+            // 被控端换过密钥（断开过所有控制端）、控制码换了主人：凭证作废，当作不在线
+            if ct_eq(&self.resume_token(it.code, &h.secrets.cur), &it.resume) {
+                online.push(it.code);
+            }
+        }
+        online
     }
 
     /// `resume` 是控制端带来的重连凭证（见 [`Broker::resume_token`]）。

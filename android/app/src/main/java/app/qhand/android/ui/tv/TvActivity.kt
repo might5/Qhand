@@ -97,6 +97,7 @@ import app.qhand.android.core.Code
 import app.qhand.android.core.Codec
 import app.qhand.android.core.Native
 import app.qhand.android.core.OsKind
+import app.qhand.android.core.PairingAsk
 import app.qhand.android.core.Preset
 import app.qhand.android.data.DevicePapers
 import app.qhand.android.data.SavedDevice
@@ -165,11 +166,14 @@ private fun TvHome(onSettings: () -> Unit) {
     val papers by DevicePapers.papers.collectAsState()
     var opened by remember { mutableStateOf<RemoteSession?>(null) }
     var deleting by remember { mutableStateOf<SavedDevice?>(null) }
-    // 对方要配对码（或者对方的身份变了，要重新配对）：数字键盘输入的是这个控制码的配对码
-    var pairingFor by remember { mutableStateOf<String?>(null) }
+    // 对方要配对码（或者对方的身份变了，要重新配对）：数字键盘输入的是这一台的配对码。
+    // 局域网直连的那台没有控制码，得凭地址交回 `startLanSession`（见 `PairingAsk`）
+    var pairingFor by remember { mutableStateOf<PairingAsk?>(null) }
     // 右栏：false = 最近连接，true = 附近（同一局域网里可以直接连的，和桌面端右栏是同一件事）
     var nearTab by remember { mutableStateOf(false) }
     val peers by app.controller.peers.collectAsState()
+    // 「附近」里连接成功过的（口径：只收连成功过的）：发现层过期也不消失，离线那档读它（见 LanSeenStore）
+    val seen by app.lanSeen.items.collectAsState()
     // 附近占满整宽后左栏折叠成的那颗胶囊：焦点得放上去，遥控器才按得动
     val foldFocus = remember { FocusRequester() }
     // 从「附近」退回远程时，右栏那颗「附近」胶囊是刚出现的，焦点得还给它
@@ -210,7 +214,7 @@ private fun TvHome(onSettings: () -> Unit) {
             is RemoteSession.Phase.Failed -> {
                 error = Messages.problem(ctx, phase.reason)
                 if (phase.reason.needsPairing) {
-                    pairingFor = s.code
+                    pairingFor = PairingAsk(s.code, s.lanAddr, s.lanName, phase.reason)
                     code = ""
                     // 要重新配对：直接把输码的弹窗弹出来（原来这一块常驻在左栏）
                     codeSheet = true
@@ -225,13 +229,20 @@ private fun TvHome(onSettings: () -> Unit) {
     val waitingCode = session?.code.takeIf { phase is RemoteSession.Phase.WaitingHost }
 
     fun connect(c: String) {
-        // 输入的是配对码：带着它连刚才那台
-        pairingFor?.let { target ->
+        // 输入的是配对码：带着它连刚才那台（局域网那台按地址原路回去）
+        pairingFor?.let { ask ->
             if (c.length != 6) return
             pairingFor = null
             error = null
             code = ""
-            app.startSession(target, viewOnly = false, pairing = c)
+            // 对方身份变了（重装过）：输码认可新身份之后把旧公钥扔掉
+            val forget = ask.problem.kind == "hostKeyChanged"
+            val addr = ask.lanAddr
+            if (addr != null) {
+                app.startLanSession(addr, ask.lanName, pairing = c, forgetKey = forget)
+            } else {
+                app.startSession(ask.code, viewOnly = false, pairing = c, forgetKey = forget)
+            }
             return
         }
         val parsed = Code.parse(c) ?: run {
@@ -393,8 +404,10 @@ private fun TvHome(onSettings: () -> Unit) {
             val lanConnecting = lanAddr != null &&
                 (phase is RemoteSession.Phase.Connecting || phase is RemoteSession.Phase.Reconnecting ||
                     phase is RemoteSession.Phase.Live || phase is RemoteSession.Phase.WaitingHost)
+            // 连过、但这会儿没被发现到的那些（指纹或地址任一对上就算在线，不重复列第二遍）
+            val offline = seen.filter { s -> peers.none { it.id == s.id || it.addr == s.addr } }
             // 只有空态才需要一行说明：有对端时列表直接顶上，不再重复一个"附近"标题
-            if (peers.isEmpty()) {
+            if (peers.isEmpty() && offline.isEmpty()) {
                 Text(
                     stringResource(R.string.near_empty),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -412,7 +425,26 @@ private fun TvHome(onSettings: () -> Unit) {
                     val mine = lanConnecting && lanAddr == d.addr
                     TvNearCard(d, connecting = mine) {
                         // 正在连的就是它：不重复发；连的是别的一台：直接换成这一台
-                        if (!mine) app.startLanSession(d.addr, d.title)
+                        if (!mine) app.startLanSession(d.addr, d.title, peerId = d.id)
+                    }
+                }
+                // 连接成功过的：不随发现层过期消失，排成第二档标"不在线"；只有这一档给移除
+                if (offline.isNotEmpty()) {
+                    item(key = "seen-title") {
+                        Text(
+                            stringResource(R.string.near_saved),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                    items(offline, key = { "seen-${it.id}" }) { s ->
+                        TvNearCard(
+                            d = s.offlineDevice(),
+                            connecting = false,
+                            offline = true,
+                            onForget = { app.lanSeen.forget(s.id) },
+                            onClick = {},
+                        )
                     }
                 }
             }
@@ -1029,10 +1061,14 @@ private fun TvNearCard(
     d: LanDevice,
     connecting: Boolean,
     modifier: Modifier = Modifier,
+    /** 存档里那台：这轮没被发现到，标"不在线"，右边那颗按钮换成"移除" */
+    offline: Boolean = false,
+    onForget: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
-    val enabled = d.accepting && !d.busy && !connecting
-    val connectToLabel = stringResource(R.string.connect_to, d.title)
+    val enabled = !offline && d.accepting && !d.busy && !connecting
+    val connectToLabel = if (offline) stringResource(R.string.near_forget) else
+        stringResource(R.string.connect_to, d.title)
     var focused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(18.dp)
     // 和首页设备卡同一套结构：外层只管放大/焦点，内层负责圆角裁剪，白框单独一层画在外面。
@@ -1064,6 +1100,11 @@ private fun TvNearCard(
                     maxLines = 1,
                 )
                 when {
+                    offline -> Text(
+                        stringResource(R.string.near_offline),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
                     d.busy && !connecting -> Text(stringResource(R.string.near_busy), color = Brand.warn, style = MaterialTheme.typography.bodyMedium)
                     !d.accepting -> Text(
                         stringResource(R.string.near_not_accepting),
@@ -1074,8 +1115,8 @@ private fun TvNearCard(
             }
             Spacer(Modifier.width(12.dp))
             Button(
-                onClick = onClick,
-                enabled = enabled,
+                onClick = if (offline && onForget != null) onForget else onClick,
+                enabled = if (offline) onForget != null else enabled,
                 shape = RoundedCornerShape(14.dp),
                 contentPadding = PaddingValues(horizontal = 18.dp, vertical = 9.dp),
                 colors = ButtonDefaults.buttonColors(
@@ -1089,12 +1130,14 @@ private fun TvNearCard(
                     .onFocusChanged { focused = it.isFocused }
                     .semantics { contentDescription = connectToLabel },
             ) {
-                if (connecting) {
-                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.width(10.dp))
-                    Text(stringResource(R.string.connecting), style = MaterialTheme.typography.bodyMedium)
-                } else {
-                    Text(stringResource(R.string.connect), style = MaterialTheme.typography.bodyMedium)
+                when {
+                    offline -> Text(stringResource(R.string.near_forget), style = MaterialTheme.typography.bodyMedium)
+                    connecting -> {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Text(stringResource(R.string.connecting), style = MaterialTheme.typography.bodyMedium)
+                    }
+                    else -> Text(stringResource(R.string.connect), style = MaterialTheme.typography.bodyMedium)
                 }
             }
         }

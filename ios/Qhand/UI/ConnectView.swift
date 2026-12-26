@@ -19,6 +19,13 @@ struct ConnectView: View {
     /// 首页只挂一张 sheet：添加设备 / 重命名共用同一个 item，避免两个 `.sheet` 抢同一个呈现位
     @State private var sheet: HomeSheet?
     @State private var deleting: SavedDevice?
+    /// 「我的设备」这几台在不在线（控制码 → 在不在）：服务器给的，和本地缓存的会话状态无关。
+    /// 只停在首页这一档时才问（见 `presenceLoop`），问不到的那一轮留白、不冒充「不在线」
+    @State private var presence: [String: Bool] = [:]
+    /// 自动问「在不在线」的周期（纳秒）：和桌面端 `PRESENCE_EVERY_MS` 取同一个数
+    private static let presenceEvery: UInt64 = 12_000_000_000
+    /// App 在不在前台：退到后台就停问，回前台立刻补一轮
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         tabs
@@ -332,6 +339,36 @@ private struct HomePage: View {
         .scrollDismissesKeyboard(.interactively)
         // 滚动边缘：iOS 26 起交给系统的 `scrollEdgeEffectStyle`，老系统退回等效渐隐遮罩
         .nativeTopScrollEdge()
+        // 「只停在首页才自动刷新」：这个循环挂在图库这一档上，切到「附近」、进设置、进远程画面
+        // 都会把视图摘走、连带取消循环；`id` 用设备列表本身，增删改一台就立刻补问一轮
+        .task(id: app.devices.list.map { "\($0.code):\($0.resume)" }.joined(separator: ",")) {
+            await presenceLoop()
+        }
+    }
+
+    /// 停在首页这一档时每 12 秒问一次「在不在线」，连同第一轮。
+    /// 退到后台就不发（`scenePhase`），回前台不等满一轮、下一拍立刻补问；
+    /// 进了远程画面（`showingSession`）也不问——首页在导航栈里还留着，只该在它自己露着的时候问
+    private func presenceLoop() async {
+        while !Task.isCancelled {
+            if scenePhase == .active && !app.showingSession { askPresence() }
+            try? await Task.sleep(nanoseconds: Self.presenceEvery)
+        }
+    }
+
+    /// 问一轮：只问有重连凭证的那几台（服务器要验过凭证才肯说谁在线）。
+    /// 问不到就留着上一轮的结果，首轮问不到则整片留白——宁可不说，也不冒充「不在线」
+    private func askPresence() {
+        let items = app.devices.list
+            .filter { !$0.resume.isEmpty }
+            .map { (code: $0.code, resume: $0.resume) }
+        guard !items.isEmpty else { return }
+        app.controller.look(items) { got in
+            guard let got else { return }
+            var next: [String: Bool] = [:]
+            for it in items { next[it.code] = got.contains(it.code) }
+            presence = next
+        }
     }
 
     // ── 「附近」：系统列表行 ──
@@ -340,6 +377,14 @@ private struct HomePage: View {
     /// 附近设备没有真壁纸（拿不到对方的桌面画面），16:9 大卡的封面只能填渐变，
     /// 分组、行高、分隔线、高亮、置灰全交给系统，一行读完「平台 · 名字 · 地址 · 能不能连」。
     /// 列数捏合在这一档没有意义，所以也不挂 `pinch`。
+    /// 连过、但这会儿没被发现到的那些（按指纹排、也按地址排一遍：万一对方的指纹变了，地址还在同一台）
+    /// 口径是"只收连接成功过的"（见 `LanSeenStore`），发现层 20 秒过期不再把卡片带走，只把它标成不在线
+    private var offlineSeen: [LanSeen] {
+        let ids = Set(peers.map(\.id))
+        let addrs = Set(peers.map(\.addr))
+        return app.lanSeen.items.filter { !ids.contains($0.id) && !addrs.contains($0.addr) }
+    }
+
     private var nearList: some View {
         List {
             if !peers.isEmpty {
@@ -352,11 +397,21 @@ private struct HomePage: View {
                     Text(L.t("discovered_devices"))
                 }
             }
+            // 连接成功过的：不随发现层过期消失，排成第二段，标"不在线"；只在这里给移除
+            if !offlineSeen.isEmpty {
+                Section {
+                    ForEach(offlineSeen) { s in
+                        NearbyRow(app: app, device: s.offlineDevice, online: false, canForget: true)
+                    }
+                } header: {
+                    Text(L.t("near_saved"))
+                }
+            }
         }
         .listStyle(.insetGrouped)
         .overlay {
             // 空态交给系统的 `ContentUnavailableView`：和搜索档的空结果同一套观感，不自绘
-            if peers.isEmpty { nearEmpty }
+            if peers.isEmpty && offlineSeen.isEmpty { nearEmpty }
         }
     }
 
@@ -399,6 +454,7 @@ private struct HomePage: View {
                         device: d,
                         session: app.session?.code == d.code ? app.session : nil,
                         connecting: app.connectingCode == d.code,
+                        presence: presence[d.code],
                         onTap: { tap(d) },
                         onRename: { onRename(d) },
                         onCopy: {
@@ -906,6 +962,8 @@ private struct DeviceTile: View {
     let device: SavedDevice
     let session: RemoteSession?
     let connecting: Bool
+    /// 服务器说这台在不在线（`nil` = 这一轮没问出来 / 没有重连凭证，界面上不表态）
+    let presence: Bool?
     let onTap: () -> Void
     let onRename: () -> Void
     let onCopy: () -> Void
@@ -947,7 +1005,9 @@ private struct DeviceTile: View {
         if waiting { return L.t("device_waiting") }
         if connecting { return L.t("connecting") }
         var parts: [String] = []
+        // 会话在跑就是确定的在线；没在跑就看服务器这一轮的答复（和桌面端设备卡同一套口径）
         if live { parts.append(L.t("device_online")) }
+        else if let presence { parts.append(L.t(presence ? "device_online" : "device_away")) }
         parts.append(Code.format(device.code))
         if !device.hostOs.isEmpty { parts.append(device.hostOs) }
         if device.lastConnected > 0 { parts.append(relativeTime(device.lastConnected)) }
@@ -996,7 +1056,7 @@ private struct DeviceTile: View {
             .accessibilityAddTraits(.isButton)
 
             TileCaption(title: device.title, subtitle: subtitle,
-                        subtitleTint: live ? Home.good : Home.text2)
+                        subtitleTint: live || presence == true ? Home.good : Home.text2)
         }
     }
 }
@@ -1009,8 +1069,12 @@ private struct DeviceTile: View {
 private struct NearbyRow: View {
     let app: AppModel
     let device: LanDevice
+    /// 这一行是不是刚被发现到的：不是的话（连过、这轮没看见）标"不在线"
+    var online: Bool = true
+    /// 能不能从存档里移除：只有存档里的行才给，发现到的行删掉它下次还会冒出来，给了反而误导
+    var canForget: Bool = false
 
-    private var connecting: Bool { app.connectingLan == device.addr }
+    private var connecting: Bool { online && app.connectingLan == device.addr }
 
     /// 平台符号（唯一来源：`OsKind.thumbSymbol(hostOs:)`）
     private var symbol: String { OsKind.thumbSymbol(hostOs: device.os) }
@@ -1019,13 +1083,24 @@ private struct NearbyRow: View {
     /// 系统列表里行本身就是入口，不再多摆一颗按钮
     private var note: String? {
         if connecting { return L.t("near_connecting") }
+        if !online { return L.t("near_offline") }
         if device.busy { return L.t("near_busy") }
         if !device.accepting { return L.t("near_waiting") }
         return nil
     }
 
+    /// 从存档里移除这一台：下次不再留在「附近」（对方再被发现在线时照旧出现，那是发现层的事）
+    private func forget() {
+        let old = app.lanSeen.items.first { $0.id == device.id }
+        app.lanSeen.forget(device.id)
+        // 和「我的设备」里删除一样给一次撤销：手滑删掉还能放回来
+        app.ask(L.t("near_forgotten", device.title), primary: L.t("undo")) {
+            if let old { app.lanSeen.restore(old) }
+        }
+    }
+
     private func connect() {
-        guard device.connectable, !connecting else { return }
+        guard online, device.connectable, !connecting else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         app.connectLan(device)
     }
@@ -1063,12 +1138,25 @@ private struct NearbyRow: View {
         // `.plain`：列表里不该再摆高填充按钮——`.borderedProminent` 是页面主操作的样式，
         // 一屏十行全是蓝钮既重也不合列表惯例
         .buttonStyle(.plain)
-        .opacity(device.connectable || connecting ? 1 : 0.55)
+        .opacity(online && (device.connectable || connecting) ? 1 : 0.55)
+        // 存档里的行左滑移除：和"我的设备"里那一套一致
+        .swipeActions(edge: .trailing) {
+            if canForget {
+                Button(role: .destructive, action: forget) {
+                    Label(L.t("near_forget"), systemImage: "trash")
+                }
+            }
+        }
         .contextMenu {
             Button {
                 UIPasteboard.general.string = device.addr
                 app.show(L.t("copied"))
             } label: { Label(L.t("copy_addr"), systemImage: "doc.on.doc") }
+            if canForget {
+                Button(role: .destructive, action: forget) {
+                    Label(L.t("near_forget"), systemImage: "trash")
+                }
+            }
         }
         // 读屏：整行念成一句「名字，地址」，状态当值；`.ignore` 不让地址被念两遍
         .accessibilityElement(children: .ignore)
@@ -1399,6 +1487,14 @@ struct PairingSheet: View {
     private func submit() {
         guard code.count == 6 else { return }
         dismiss()
-        app.connect(code: request.code, pairing: code)
+        // 对方公钥变了 = 它重装过 / 换了机器：先把按地址记下的那枚扔掉，否则永远卡在“指纹对不上”
+        let forget = request.problem.kind == "hostKeyChanged"
+        if let addr = request.lanAddr {
+            // 局域网直连来的：原路交回 `connectLan`。以前这里一律走 `connect(code:)`，
+            // 而局域网会话没有控制码（`code` 是空串），中转那条路拿空串去解析必然报「控制码应为 6 位数字」
+            app.connectLan(LanDevice(addr: addr, name: request.lanName), pairing: code, forgetKey: forget)
+        } else {
+            app.connect(code: request.code, pairing: code, forgetKey: forget)
+        }
     }
 }

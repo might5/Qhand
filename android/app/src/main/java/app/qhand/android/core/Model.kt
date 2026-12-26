@@ -365,3 +365,15 @@ sealed interface UnlockState {
     /** 刚解开：状态条显示几秒就淡出 */
     data object Done : UnlockState
 }
+
+/**
+ * 端到端握手要用户决定的那一次失败（要配对码 / 对方的身份变了）。
+ * 局域网直连的那台没有控制码（`code` 是空串），配对码得凭 `lanAddr` 交回同一条路，
+ * 否则拿空控制码走中转必然报"控制码应为 6 位数字"
+ */
+data class PairingAsk(
+    val code: String,
+    val lanAddr: String?,
+    val lanName: String,
+    val problem: Problem,
+)

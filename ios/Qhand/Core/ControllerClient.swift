@@ -36,6 +36,9 @@ final class ControllerClient {
     /// 局域网这几件事（开关档位、催一次、取列表）排在同一条串行队列上：
     /// 切到「附近」时要先开发现层再取列表，顺序错了先取回来是空表
     @ObservationIgnored private let lanQueue = DispatchQueue(label: "qhand.lan", qos: .utility)
+    /// 「在不在线」这条命令单独一条串行队列：它会一直等到服务器回答（最长 5 秒），
+    /// 挤在 `lanQueue` 上会把「附近」的列表读取拖慢
+    @ObservationIgnored private let lookQueue = DispatchQueue(label: "qhand.look", qos: .utility)
 
     init(settings: @escaping () -> AppSettings, learnTrust: @escaping (String, String) -> Void) {
         self.settings = settings
@@ -63,6 +66,25 @@ final class ControllerClient {
 
     func removeHandler(_ id: UUID) {
         lock.lock(); hostOnlineHandlers[id] = nil; serverHandlers[id] = nil; lock.unlock()
+    }
+
+    /// 问服务器这几台在不在线（见 Rust 的 `look`）：不发起会话、不唤醒被控端。
+    /// 回主线程给在线的那几个控制码；`nil` = 这一轮问不到（没连上服务器 / 超时），界面据此留白。
+    ///
+    /// 会阻塞等在 Rust 那边（最长 5 秒，见 `ControllerService::look`），所以排在自己的串行队列上：
+    /// 既不占主线程，也不挡发现层那条 `lanQueue`
+    func look(_ items: [(code: String, resume: String)], done: @escaping (Set<String>?) -> Void) {
+        guard !items.isEmpty else { return done(nil) }
+        lookQueue.async {
+            let h = self.handle
+            guard h != 0 else { return DispatchQueue.main.async { done(nil) } }
+            // 回的是在线的那几个控制码（数字，和 `Code.format` 一样没有前导零）
+            let ok = Json.parse(Native.ctlCall(h, Json.string(Commands.look(items))))?.arr("ok")
+            let got: Set<String>? = ok.map { rows in
+                Set(rows.compactMap { ($0 as? NSNumber).map { String($0.intValue) } })
+            }
+            DispatchQueue.main.async { done(got) }
+        }
     }
 
     /// 让局域网里的人马上报一次，并把现在看得见的拿回来（打开首页“附近”时调一次）。

@@ -33,8 +33,13 @@ final class RemoteSession {
     }
 
     let code: String
-    /// 局域网直连的地址（首页“附近”里的一台）：有它就跳过服务器批准，握手、配对、重连和经中转时一样
-    private let lanAddr: String?
+    /// 局域网直连的地址（首页“附近”里的一台）：有它就跳过服务器批准，握手、配对、重连和经中转时一样。
+    /// 上层要看它才知道"这台会话没有控制码"：配对码对话框要凭它把码交回同一条路（见 `PairingSheet`）
+    let lanAddr: String?
+    /// 局域网里那台的名字（局域网没有服务器告诉名字，先拿发现层的名字顶上）
+    let lanName: String
+    /// 发现层给的设备指纹（`fp8`）：连成功时按它记进「附近」的存档（没有指纹就用地址兜底）
+    let lanPeerId: String?
     private(set) var phase: Phase = .connecting
     var hostName: String
     private(set) var hostOs: String
@@ -154,11 +159,13 @@ final class RemoteSession {
     @ObservationIgnored var onClipboardFiles: ((Int64, [JSON]) -> Void)?
 
     init(app: AppModel, code: String, resume: String?, hostKey: String?, pairing: String?, lanAddr: String? = nil,
-         lanName: String = "", unlock: String? = nil) {
+         lanName: String = "", lanPeerId: String? = nil, unlock: String? = nil) {
         self.app = app
         self.client = app.controller
         self.code = code
         self.lanAddr = lanAddr
+        self.lanName = lanName
+        self.lanPeerId = lanPeerId
         self.resume = resume
         self.hostKey = hostKey
         self.pairing = pairing
@@ -257,8 +264,8 @@ final class RemoteSession {
             let withAudio = audioOn && !background
             sentAudio = withAudio
             // 防窥模式也在握手里就说：断线重连时对方一直保持着，它的屏幕不会在重连的间隙露出来
-            let cmd = lanAddr.map { Commands.connectLan(addr: $0, settings: settings, pairing: pairing, audio: withAudio,
-                                                        privacy: privacy, route: route) }
+            let cmd = lanAddr.map { Commands.connectLan(addr: $0, settings: settings, hostKey: hostKey, pairing: pairing,
+                                                        audio: withAudio, privacy: privacy, route: route) }
                 ?? Commands.connect(code: code, resume: resume, settings: settings, hostKey: hostKey, pairing: pairing, audio: withAudio,
                                     privacy: privacy, route: route)
             let r = Json.parse(Native.ctlCall(h, Json.string(cmd))) ?? ["err": ["kind": "failed", "detail": "bad reply"]]
@@ -369,8 +376,15 @@ final class RemoteSession {
     }
 
     private func onHello() {
-        // 局域网里连的没有控制码，不写进“我的设备”（下次还在“附近”里点）
-        if lanAddr == nil { app?.devices.connected(code: code, name: grantName, os: grantOs, resume: resume ?? "", hostKey: hostKey) }
+        // 局域网里连的没有控制码，不写进“我的设备”（下次还在“附近”里点）；
+        // 但对方公钥得按地址记下来——下次点同一台才不用再输配对码，锁屏密码也才能落进钥匙串
+        if lanAddr == nil {
+            app?.devices.connected(code: code, name: grantName, os: grantOs, resume: resume ?? "", hostKey: hostKey)
+        } else if let addr = lanAddr {
+            if let k = hostKey, !k.isEmpty { app?.lanKeys.set(addr, k) }
+            // 口径：只收连接成功过的——握过手才记进「附近」的存档，之后发现层过期也不消失（见 `LanSeenStore`）
+            app?.lanSeen.seen(id: lanPeerId ?? addr, name: lanName, os: grantOs, addr: addr)
+        }
         connectedOnce = true
         setPhase(.live)
     }

@@ -18,6 +18,7 @@ import {
 import { fmtCode, forgetDevice, openSession, renameDevice, restoreDevice, setDevicePairing } from "../lib/actions";
 import { canConnect, deviceKey, deviceTitle, matchDevice, relativeTime } from "../lib/devices";
 import { getLang, useT } from "../lib/i18n";
+import { forgetSeen, restoreSeen, seenLan, useLanSeen, type LanSeen } from "../lib/lanSeen";
 import { problemText, sessionStateText } from "../lib/messages";
 import { bestCodec } from "../lib/codec";
 import { defaultQuality } from "../lib/conn-defaults";
@@ -328,6 +329,8 @@ function useLanDiscovery() {
         lan: { addr, name, os },
         report: "panel",
       });
+      // 口径：只收连接成功过的——握过手才记进「附近」的存档，之后发现层过期也不消失（见 lib/lanSeen）
+      if (out.kind === "connected") seenLan(id, name, os, addr);
       // 连不上 / 要配对码：原因照抄到栏底下，别只在首页浮一下就没了（配对码那条还会开一个会话标签）
       if (out.kind === "failed" || out.kind === "pairing") setFailure({ kind: "problem", problem: out.problem });
       else if (out.kind === "busy") setFailure({ kind: "busy" });
@@ -375,6 +378,10 @@ function LanPanel({
   const t = useT();
   const saved = useStore((s) => s.devices);
   const { supported, found, failure, dismissFailure, asking, connecting, connect } = discovery;
+  /** 连接成功过的（口径见 lib/lanSeen）：发现层过期也不消失，离线那档读它 */
+  const seen = useLanSeen();
+  /** 移除之后那句能撤销的提示（栏底）：误删一台不用再去连着它一次 */
+  const [removed, setRemoved] = useState<LanSeen | null>(null);
   /** 本机的局域网地址（`ip:端口`）：对方没开"被发现"时，让它照这个地址手输就能连过来 */
   const [mine, setMine] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -422,6 +429,9 @@ function LanPanel({
     setWhy(null);
     void connect(id, fallback, name, os, quality);
   };
+
+  // 连过、但这会儿没被发现到的那些（指纹或地址任一对上就算在线，不重复列一遍）
+  const offline = seen.filter((s) => !found.some((d) => d.id === s.id || d.addr === s.addr));
 
   /** 上一次点击的结局（连不上 / 要配对码 / 上一发还没完 / 标签已断到底）：写在栏底下 */
   const failureText = failure
@@ -503,7 +513,57 @@ function LanPanel({
           })}
         </div>
       )}
-      {supported && found.length === 0 && <p className="nt-empty muted small">{t("lan.empty")}</p>}
+      {supported && found.length === 0 && offline.length === 0 && (
+        <p className="nt-empty muted small">{t("lan.empty")}</p>
+      )}
+
+      {/* 连接成功过的：不随发现层过期消失，排成第二档标"不在线"；只有这一档给「移除」 */}
+      {supported && offline.length > 0 && (
+        <>
+          <p className="nt-empty muted small near-saved">{t("lan.saved")}</p>
+          <div className="near-list">
+            {offline.map((s) => (
+              <div key={s.id} className="near-row disabled" title={t("lan.offlineTip")}>
+                <span className="dot idle" />
+                <span className="near-text" title={`${s.name || s.addr} · ${s.addr}`}>
+                  <span className="near-name">{s.name || s.addr}</span>
+                  <span className="near-note">
+                    （{[osLabel(s.os), t("lan.offline")].filter(Boolean).join(" · ")}）
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  className="ghost-btn small near-connect"
+                  aria-label={`${t("lan.forget")}：${s.name || s.addr}`}
+                  onClick={() => {
+                    forgetSeen(s.id);
+                    setRemoved(s);
+                  }}
+                >
+                  {t("lan.forget")}
+                </button>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+
+      {/* 移除之后能撤销：这一档本来就是"手滑删了也能找回"的存档 */}
+      {removed && (
+        <div className="error-box soft" role="status">
+          <span>{t("lan.removed", { name: removed.name || removed.addr })}</span>
+          <button
+            type="button"
+            className="link-btn"
+            onClick={() => {
+              restoreSeen(removed);
+              setRemoved(null);
+            }}
+          >
+            {t("devices.undo")}
+          </button>
+        </div>
+      )}
 
       {why && (
         <div className="error-box soft" role="alert" onClick={() => setWhy(null)}>
@@ -539,6 +599,65 @@ function osLabel(os: string): string {
 /** 超过这么多台时显示搜索框 */
 const SEARCH_FROM = 7;
 
+/** 「我的设备」问一次在线状态的间隔：面板停在首页时按这个周期问（12 秒，用户选的是 10–15 秒） */
+const PRESENCE_EVERY_MS = 12_000;
+
+/**
+ * 「我的设备」里这几台在不在线（控制码 → 在不在）。
+ *
+ * 问的是服务器上「这台电脑此刻登记着没有」（见 api.look），不发起会话、不唤醒被控端。
+ * 只在这块面板挂在首页时才问：换到会话标签页时 `ConnectView` 整个卸载，这个订阅跟着停；
+ * 窗口在后台（最小化、被别的窗口挡住）时也停，回来时立刻补问一次。
+ *
+ * 没有重连凭证的设备问不出来（必须验过凭证服务器才肯答，否则 6 位码就成了免费的名录），
+ * 它们不在返回值里，界面上也就不摆状态点；服务器连不上或超时同样留白——宁可不显示，
+ * 也不要让人把「问不到」看成「对方关机了」。
+ */
+function usePresence(devices: SavedDevice[]): Record<string, boolean> | null {
+  /** 问了哪几台：设备列表变了才重来（devices 每次 store 更新都是新数组，不能直接当依赖） */
+  const asked = devices
+    .filter((d) => d.resume)
+    .map((d) => d.code)
+    .join(",");
+  const [online, setOnline] = useState<Record<string, boolean> | null>(null);
+
+  useEffect(() => {
+    const list = store
+      .get()
+      .devices.filter((d) => d.resume)
+      .map((d) => ({ code: d.code, resume: d.resume }));
+    if (list.length === 0) {
+      setOnline(null);
+      return;
+    }
+    let alive = true;
+    const ask = async () => {
+      try {
+        const got = await api.look(list);
+        if (!alive) return;
+        const next: Record<string, boolean> = {};
+        for (const d of list) next[d.code] = got.includes(Number(d.code));
+        setOnline(next);
+      } catch {
+        // 服务器没连上 / 超时：留着上一次的结果（首轮就是留白），下一轮再问
+      }
+    };
+    const tick = () => {
+      if (!document.hidden) void ask();
+    };
+    void ask();
+    const timer = window.setInterval(tick, PRESENCE_EVERY_MS);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, [asked]);
+
+  return online;
+}
+
 /** 我的设备（远程栏）：连接过的电脑，最近连过的在前面。点一下就连；可以重命名、移除（能撤销） */
 function MyDevicesPanel({ onOpen, busy, online }: { onOpen: (d: SavedDevice) => void; busy: boolean; online: boolean }) {
   const t = useT();
@@ -553,6 +672,8 @@ function MyDevicesPanel({ onOpen, busy, online }: { onOpen: (d: SavedDevice) => 
   const [removed, setRemoved] = useState<SavedDevice | null>(null);
   /** 点了但打不开的原因：写在卡片下面，别让用户觉得"点了没反应" */
   const [why, setWhy] = useState<string | null>(null);
+  /** 这几台在不在线（见 usePresence）：面板停在首页时每 12 秒问服务器一次 */
+  const presence = usePresence(devices);
 
   // 撤销的机会只保留一会儿
   useEffect(() => {
@@ -618,6 +739,8 @@ function MyDevicesPanel({ onOpen, busy, online }: { onOpen: (d: SavedDevice) => 
             key={deviceKey(d)}
             d={d}
             session={sessionOf(d)}
+            // 服务器说它在不在线：null = 问不到（没有凭证 / 服务器没连上 / 超时），那颗点就不摆
+            presence={presence?.[deviceKey(d)] ?? null}
             // 要经中转信令，服务器没连上就点不动
             disabled={busy || !online}
             // 正在连的那张卡自己得动起来：转圈 + 描边，别让用户以为这一下没点上
@@ -680,6 +803,7 @@ function focusNoScroll(el: HTMLInputElement | null) {
 function DeviceCard({
   d,
   session,
+  presence,
   disabled,
   connecting,
   editing,
@@ -691,6 +815,8 @@ function DeviceCard({
   d: SavedDevice;
   /** 已经打开的标签（点一下就切过去） */
   session: RemoteSession | undefined;
+  /** 服务器说这台在不在线（见 usePresence）；null = 问不到，不摆状态 */
+  presence: boolean | null;
   disabled: boolean;
   /** 这一台正在连（点下去之后、出结果之前）：卡片本身要有反应，否则点完像没点上 */
   connecting: boolean;
@@ -841,6 +967,15 @@ function DeviceCard({
         <span className={`hc-state ${session ? session.state : "connecting"}`}>
           <span className={`dot ${session ? session.state : "connecting"}`} />
           {session ? status : t("common.connecting")}
+        </span>
+      )}
+
+      {/* 没连着、也没在连的那台：服务器说它在不在线（见 usePresence）。
+          问不到时（没有凭证 / 服务器没连上 / 超时）干脆不摆：宁可不说，也不能让人把「问不到」看成「对方关机了」 */}
+      {!session && !connecting && presence !== null && (
+        <span className={`hc-state presence ${presence ? "on" : "off"}`}>
+          <span className={`dot ${presence ? "live" : "off"}`} />
+          {t(presence ? "devices.online" : "devices.away")}
         </span>
       )}
 

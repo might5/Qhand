@@ -294,6 +294,11 @@ export default {
   "lan.connecting": "正在连接…",
   "lan.why.asking": "正在问另一台设备的地址，等它一下",
   "lan.why.connecting": "正在连另一台设备：等它出结果，再点这一台",
+  "lan.saved": "连接过的设备",
+  "lan.offline": "不在线",
+  "lan.forget": "移除",
+  "lan.removed": "已移除「{name}」",
+  "lan.offlineTip": "这台连过，这会儿没在这个网段上。它上线后会自动回到上面那一档",
 
   // 我的设备（新建连接页）
   "home.panelTitle": "首页面板",
@@ -342,6 +347,9 @@ export default {
   "devices.goneHint": "这个标签已经彻底断开、重连也不会再试了：重新点一次这台设备",
   "devices.undo": "撤销",
   "devices.open": "已打开",
+  // 在不在线：问的是「这台电脑此刻在服务器上登记着没有」，不等于它醒着或者网络好
+  "devices.online": "在线",
+  "devices.away": "不在线",
   "devices.known": "我的设备：{name}",
 
   // 画质预设

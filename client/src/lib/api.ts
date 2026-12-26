@@ -782,6 +782,12 @@ export interface Backend {
   ): Promise<SessionInfo>;
   /** 在等的被控端（connect 返回过 hostOffline）重新上线了，参数是控制码（数字）。返回取消订阅的函数 */
   onHostOnline(cb: (code: number) => void): () => void;
+  /**
+   * 看一眼这些设备在不在线（"我的设备"上的状态点）：只是问服务器，不发起会话，被控端不会被打扰。
+   * 回答是在线的控制码（数字）；没有重连凭证的设备问不了（不算在回答里），
+   * 服务器连不上或超时会抛错，界面把状态点留白
+   */
+  look(devices: { code: string; resume: ResumeToken | null }[]): Promise<number[]>;
   /** 对会话的操作（画面的确认由 Worker 在收到画面时自己发） */
   command(c: Command): Promise<void>;
   /** 读取本机剪贴板文本（用于"作为按键输入"） */

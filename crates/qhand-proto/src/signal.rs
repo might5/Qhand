@@ -61,6 +61,16 @@
 //! `BINDING_TTL`）没有上线的绑定才会被清理。被控端更换控制码时先发 [`ClientMsg::Release`] 作废原来的控制码。
 //! 不保存控制码的被控端（`keep = false`）掉线后控制码只保留一小段时间。
 //!
+//! # 设备在不在线（[`ClientMsg::Look`]）
+//!
+//! "我的设备"里要显示每台被控端在不在线。`Connect` 做不到这件事：连接请求会唤醒被控端、算一次猜码、
+//! 还有一个"等它上线"的副作用。所以另有一条只读的 `Look`：控制端把要看的控制码连同重连凭证一起发过去，
+//! 服务器只在自己的登记表里查一下，回答在线的那些（[`ServerMsg::Looked`]）。
+//!
+//! 每一**项**都必须带凭证：凭证不是本服务器为那个控制码发的，就当不在线——否则 6 位控制码的空间可以被
+//! 低成本枚举出哪些码有人在线。凭证有效的项不算猜码，也不受猜码限速（和 `Connect` 带凭证时一样）。
+//! "在线"只是说被控端此刻在服务器上登记着，不代表它醒着或者网络通。
+//!
 //! # 公网地址
 //!
 //! 服务器在会话开始时告诉每一端**它自己**的公网地址（服务器看到的这条连接的来源地址，[`ServerMsg::Incoming::observed`]、
@@ -172,10 +182,37 @@ pub enum ClientMsg {
         #[cbor(n(0), with = "minicbor::bytes")]
         secret: [u8; 16],
     },
+    /// 控制端看一眼设备列表：这些控制码对应的被控端现在在不在线。不发起会话，被控端那边什么都收不到。
+    ///
+    /// 每一项都要带上重连凭证：凭证只决定服务器放不放行（见模块说明的"重连凭证"），没带凭证、凭证不是
+    /// 本服务器为这个控制码发的项一律当作不在线——否则 6 位控制码的空间可以被低成本枚举出哪些码有人在线，
+    /// 等于泄露设备活跃度。凭证对不上的项不算猜码，也不限速（拿着凭证的人本来就知道这个控制码）。
+    ///
+    /// 单次最多 [`MAX_LOOK`] 项，多出来的不看。老服务器不认识这条消息，跳过不回：控制端超时当作"不知道"。
+    #[n(5)]
+    Look {
+        #[n(0)]
+        req_id: u32,
+        #[n(1)]
+        items: Vec<Look>,
+    },
 }
 
 /// 重连凭证（见模块说明）。对客户端来说是不透明的，原样带回即可
 pub type ResumeToken = [u8; 16];
+
+/// [`ClientMsg::Look`] 的一项：看哪个控制码、拿着什么重连凭证
+#[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Look {
+    #[n(0)]
+    pub code: u32,
+    /// 之前连上这个控制码时得到的重连凭证（见模块说明的"重连凭证"）：没有它服务器不回答
+    #[cbor(n(1), with = "minicbor::bytes")]
+    pub resume: ResumeToken,
+}
+
+/// 一次最多看这么多个控制码，多出来的服务器不看（界面上"我的设备"一屏也放不下更多）
+pub const MAX_LOOK: usize = 32;
 
 #[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Reclaim {
@@ -233,6 +270,15 @@ pub enum ServerMsg {
     Rekeyed {
         #[cbor(n(0), with = "minicbor::bytes")]
         secret: [u8; 16],
+    },
+    /// 对 [`ClientMsg::Look`] 的回答：其中在线的控制码。不在线的、凭证过期或对不上的都不列出来，
+    /// 两者回答的形状一样，看不出区别（见 [`ClientMsg::Look`]）
+    #[n(6)]
+    Looked {
+        #[n(0)]
+        req_id: u32,
+        #[n(1)]
+        online: Vec<u32>,
     },
 }
 

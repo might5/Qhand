@@ -92,7 +92,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.qhand.android.QhandApp
 import app.qhand.android.R
 import app.qhand.android.controller.LanDevice
+import app.qhand.android.data.LanSeen
 import app.qhand.android.controller.RemoteSession
+import app.qhand.android.core.PairingAsk
 import app.qhand.android.core.Code
 import app.qhand.android.core.OsKind
 import app.qhand.android.core.Problem
@@ -111,6 +113,7 @@ import app.qhand.android.ui.session.SessionActivity
 import app.qhand.android.ui.theme.Brand
 import app.qhand.android.ui.theme.Home
 import app.qhand.android.ui.theme.NearbyGlyph
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -133,6 +136,8 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
     val phase = session?.phase?.collectAsState()?.value
     // 局域网里看得见的设备（"附近"）：Rust 那边变了就推，打开面板时再拉一次
     val peers by app.controller.peers.collectAsState()
+    // 「附近」里连接成功过的（口径：只收连成功过的）：发现层过期也不消失，离线的那档读它（见 LanSeenStore）
+    val seen by app.lanSeen.items.collectAsState()
     // 局域网直连的那一台（"附近"里点的）：只有它自己转圈，别的设备还能点
     val lanAddr = session?.takeIf { it.code.isEmpty() }?.lanAddr
     val lanConnecting = lanAddr != null &&
@@ -142,6 +147,28 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
     var nearOpen by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(nearOpen) { if (nearOpen) app.controller.refreshPeers() }
 
+    // 对方在不在线：首页看得见的时候每 12 秒问一轮（只用重连凭证问服务器，见 `ControllerClient.look`）。
+    // 只在首页刷新：有会话（进了远程画面）或者应用退到后台就不问
+    val presenceAsk = devices
+        .mapNotNull { d -> d.resume?.takeIf { it.isNotBlank() }?.let { d.code to it } }
+        .sortedBy { it.first }
+    var presence by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
+    val owner = LocalLifecycleOwner.current
+    LaunchedEffect(presenceAsk, session) {
+        if (session != null) return@LaunchedEffect
+        while (true) {
+            if (presenceAsk.isNotEmpty() && owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                app.controller.look(presenceAsk) { got ->
+                    if (got != null) {
+                        // 服务器回的是数字（没有前导零），和存的控制码对上就算在线
+                        presence = presenceAsk.associate { it.first to (got.contains(it.first) || got.contains(it.first.trimStart('0'))) }
+                    }
+                }
+            }
+            delay(PRESENCE_EVERY_MS)
+        }
+    }
+
     var code by rememberSaveable { mutableStateOf("") }
     // 控制码不再是首页上一块常驻内容：和桌面端一样收进顶栏「＋」的弹窗里（首页只留设备卡）
     var codeSheet by rememberSaveable { mutableStateOf(false) }
@@ -149,8 +176,10 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
     var errorCode by remember { mutableStateOf<String?>(null) }
     var serverDetails by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<SavedDevice?>(null) }
-    // 端到端握手要用户决定的失败（要配对码 / 对方的身份变了）：哪个控制码、什么问题
-    var askUser by remember { mutableStateOf<Pair<String, Problem>?>(null) }
+    // 端到端握手要用户决定的失败（要配对码 / 对方的身份变了）：连的是哪一台、什么问题。
+    // 局域网直连的那台没有控制码，得凭地址把配对码交回同一条路（`startLanSession`），
+    // 否则拿空控制码去连中转，必然报"控制码应为 6 位数字"
+    var askUser by remember { mutableStateOf<PairingAsk?>(null) }
     var deleting by remember { mutableStateOf<SavedDevice?>(null) }
     val clipHasText = rememberClipHasText()
 
@@ -160,7 +189,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
         if (phase is RemoteSession.Phase.Failed) {
             error = Messages.problem(ctx, phase.reason)
             errorCode = s.code
-            if (phase.reason.needsPairing) askUser = s.code to phase.reason
+            if (phase.reason.needsPairing) askUser = PairingAsk(s.code, s.lanAddr, s.lanName, phase.reason)
             app.endSession(s)
         }
         // 连上了：这台已经在“我的设备”里，输入框清空，控制码弹窗收起
@@ -233,8 +262,21 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                 item {
                     NearPanel(
                         peers = peers,
+                        seen = seen,
                         connectingAddr = if (lanConnecting) lanAddr else null,
-                        onConnect = { d -> app.startLanSession(d.addr, d.title) },
+                        onConnect = { d -> app.startLanSession(d.addr, d.title, peerId = d.id) },
+                        onForget = { s ->
+                            val old = s
+                            app.lanSeen.forget(s.id)
+                            scope.launch {
+                                val r = snackbar.showSnackbar(
+                                    ctx.getString(R.string.near_forgotten, old.title),
+                                    ctx.getString(R.string.undo),
+                                    withDismissAction = true,
+                                )
+                                if (r == SnackbarResult.ActionPerformed) app.lanSeen.restore(old)
+                            }
+                        },
                         onRefresh = { app.controller.refreshPeers() },
                         modifier = Modifier.padding(top = 10.dp, bottom = 12.dp),
                     )
@@ -289,6 +331,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                         paper = papers[d.code],
                         connecting = busyCode == d.code,
                         waiting = waitingCode == d.code,
+                        presence = presence[d.code],  // 参数名和上面的状态同名，右边取的是外层那一份
                         error = if (errorCode == d.code && code != d.code) error else null,
                         onClick = {
                             if (waitingCode == d.code || busyCode == d.code) return@DeviceCard
@@ -316,22 +359,30 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
     }
 
     // 对方要配对码、或者对方的身份变了（用户确认是重装了之后重新配对）：输入对方托盘菜单里的配对码再连
-    askUser?.let { (c, p) ->
+    askUser?.let { ask ->
         val hint = stringResource(R.string.pairing_hint)
         EditTextDialog(
             title = stringResource(R.string.pairing_title),
             initial = "",
             label = stringResource(R.string.pairing_label),
-            supporting = Messages.problem(ctx, p),
+            supporting = Messages.problem(ctx, ask.problem),
             placeholder = "000000",
             keyboardType = KeyboardType.Number,
             validate = { if (it.count(Char::isDigit) == 6) null else hint },
             onDismiss = { askUser = null },
-            onSave = {
+            onSave = { entered ->
                 askUser = null
                 error = null
                 errorCode = null
-                app.startSession(c, viewOnly = false, pairing = it.filter(Char::isDigit))
+                val pairing = entered.filter(Char::isDigit)
+                // 对方公钥变了 = 它重装过 / 换了机器：输码认可新身份之后把旧的扔掉
+                val forget = ask.problem.kind == "hostKeyChanged"
+                val addr = ask.lanAddr
+                if (addr != null) {
+                    app.startLanSession(addr, ask.lanName, pairing = pairing, forgetKey = forget)
+                } else {
+                    app.startSession(ask.code, viewOnly = false, pairing = pairing, forgetKey = forget)
+                }
             },
         )
     }
@@ -555,6 +606,7 @@ private fun DeviceCard(
     paper: ImageBitmap?,
     connecting: Boolean,
     waiting: Boolean,
+    presence: Boolean?,
     error: String?,
     onClick: () -> Unit,
     onCancel: () -> Unit,
@@ -602,12 +654,20 @@ private fun DeviceCard(
                 overflow = TextOverflow.Ellipsis,
                 style = TextStyle(shadow = coverShadow),
             )
+            val presenceText = when (presence) {
+                true -> stringResource(R.string.device_online)
+                false -> stringResource(R.string.device_away)
+                null -> null
+            }
             val sub = when {
                 error != null -> error
                 waiting -> stringResource(R.string.cover_offline)
                 connecting -> stringResource(R.string.connecting)
-                else -> listOf(Code.format(d.code), d.hostOs, Messages.ago(ctx, d.lastUsed))
-                    .filter { it.isNotBlank() }
+                // 对方在不在线（服务器登记的）：这句话放最前面，和 iOS 的设备卡一致
+                else -> (
+                    listOfNotNull(presenceText) +
+                        listOf(Code.format(d.code), d.hostOs, Messages.ago(ctx, d.lastUsed))
+                    ).filter { it.isNotBlank() }
                     .joinToString(" · ")
             }
             Text(
@@ -670,6 +730,9 @@ private fun DeviceCard(
         }
     }
 }
+
+// 首页"我的设备"的在线状态多久问一次（和桌面端、iOS 一样，只停在首页时才问）
+private const val PRESENCE_EVERY_MS = 12_000L
 
 /** 封面上的字：一层淡阴影，浅色壁纸上也读得清 */
 private val coverShadow = Shadow(color = Color.Black.copy(alpha = 0.45f), offset = Offset(0f, 1f), blurRadius = 4f)
@@ -859,12 +922,18 @@ private fun FoldPill(count: Int, onClick: () -> Unit) {
 @Composable
 private fun NearPanel(
     peers: List<LanDevice>,
+    /** 连接成功过的存档：这轮没被发现到的那档就靠它（口径见 LanSeenStore） */
+    seen: List<LanSeen>,
     /** 正在直连的那一台的地址：只有它转圈，别的还能点（null = 没有局域网会话在连） */
     connectingAddr: String?,
     onConnect: (LanDevice) -> Unit,
+    onForget: (LanSeen) -> Unit,
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // 连过、但这会儿没被发现到的那些（指纹或地址任一对上就算在线，不重复列第二遍）
+    val offline = seen.filter { s -> peers.none { it.id == s.id || it.addr == s.addr } }
+    val total = peers.size + offline.size
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         // 标题就是顶栏那颗"远程"胶囊了，这里不再重复一个大标题：只留一行"附近 · 台数"和刷新，
         // 让列表贴着顶上、占满整宽（和桌面端窄屏折叠后一致）
@@ -875,7 +944,7 @@ private fun NearPanel(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                stringResource(R.string.near) + if (peers.isEmpty()) "" else " · ${peers.size}",
+                stringResource(R.string.near) + if (total == 0) "" else " · $total",
                 fontSize = 12.5.sp,
                 fontWeight = FontWeight.Medium,
                 color = Home.text3,
@@ -894,7 +963,7 @@ private fun NearPanel(
                 }
             }
         }
-        if (peers.isEmpty()) {
+        if (total == 0) {
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -917,13 +986,33 @@ private fun NearPanel(
         peers.forEach { d ->
             NearRow(d, connecting = connectingAddr != null && d.addr == connectingAddr, onClick = { onConnect(d) })
         }
+        // 连接成功过的：不随发现层过期消失，排成第二档标"不在线"；只有这一档给移除
+        if (offline.isNotEmpty()) {
+            Text(
+                stringResource(R.string.near_saved),
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = Home.text3,
+                modifier = Modifier.padding(start = 24.dp, top = 4.dp),
+            )
+            offline.forEach { s ->
+                NearRow(d = s.offlineDevice(), connecting = false, onClick = {}, offline = true, onForget = { onForget(s) })
+            }
+        }
     }
 }
 
 /** "附近"里的一台：右边那颗「连接」按钮才直连（不经过服务器，没有控制码），点整行没有反应 */
 @Composable
-private fun NearRow(d: LanDevice, connecting: Boolean, onClick: () -> Unit) {
-    val enabled = d.accepting && !d.busy && !connecting
+private fun NearRow(
+    d: LanDevice,
+    connecting: Boolean,
+    onClick: () -> Unit,
+    /** 存档里那台：这轮没被发现到，标"不在线"，右边那颗按钮换成"移除" */
+    offline: Boolean = false,
+    onForget: (() -> Unit)? = null,
+) {
+    val enabled = !offline && d.accepting && !d.busy && !connecting
     val connectToLabel = stringResource(R.string.connect_to, d.title)
     Row(
         Modifier
@@ -952,6 +1041,11 @@ private fun NearRow(d: LanDevice, connecting: Boolean, onClick: () -> Unit) {
                 overflow = TextOverflow.Ellipsis,
             )
             when {
+                offline -> Text(
+                    stringResource(R.string.near_offline),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 d.busy && !connecting -> Text(stringResource(R.string.near_busy), style = MaterialTheme.typography.bodySmall, color = Brand.warn)
                 !d.accepting -> Text(
                     stringResource(R.string.near_not_accepting),
@@ -961,29 +1055,41 @@ private fun NearRow(d: LanDevice, connecting: Boolean, onClick: () -> Unit) {
             }
         }
         Spacer(Modifier.width(10.dp))
-        // 唯一入口：和首页「连接」同一个按钮样式，只把内距收窄，行高保持不变
-        Button(
-            onClick = onClick,
-            enabled = enabled,
-            shape = RoundedCornerShape(12.dp),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = Home.brand1,
-                contentColor = Home.brandText,
-                disabledContainerColor = Home.brand1.copy(alpha = 0.35f),
-                disabledContentColor = Home.brandText.copy(alpha = 0.55f),
-            ),
-            // 按钮上只有「连接」两个字，读屏要补上是哪一台（整行可点取消后不再有其它落点）
-            modifier = Modifier.semantics {
-                contentDescription = connectToLabel
-            },
-        ) {
-            if (connecting) {
-                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = Home.brandText)
-                Spacer(Modifier.width(8.dp))
-                Text(stringResource(R.string.connecting), style = MaterialTheme.typography.labelLarge)
-            } else {
-                Text(stringResource(R.string.connect), style = MaterialTheme.typography.labelLarge)
+        if (offline && onForget != null) {
+            // 存档里的那台：右边不做「连接」，只给「移除」（发现到它在线时会照旧出现在上一档）
+            IconButton(onClick = onForget, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    Icons.Outlined.DeleteOutline,
+                    stringResource(R.string.near_forget),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        } else {
+            // 唯一入口：和首页「连接」同一个按钮样式，只把内距收窄，行高保持不变
+            Button(
+                onClick = onClick,
+                enabled = enabled,
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Home.brand1,
+                    contentColor = Home.brandText,
+                    disabledContainerColor = Home.brand1.copy(alpha = 0.35f),
+                    disabledContentColor = Home.brandText.copy(alpha = 0.55f),
+                ),
+                // 按钮上只有「连接」两个字，读屏要补上是哪一台（整行可点取消后不再有其它落点）
+                modifier = Modifier.semantics {
+                    contentDescription = connectToLabel
+                },
+            ) {
+                if (connecting) {
+                    CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = Home.brandText)
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.connecting), style = MaterialTheme.typography.labelLarge)
+                } else {
+                    Text(stringResource(R.string.connect), style = MaterialTheme.typography.labelLarge)
+                }
             }
         }
     }

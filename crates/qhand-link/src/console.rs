@@ -68,6 +68,8 @@ use crate::net::Report;
 use crate::secure::Identity;
 use crate::{LinkConfig, Problem, ServerState};
 use qhand_proto::files::{FileEntry, FileError};
+use qhand_proto::signal::{Look, MAX_LOOK, ResumeToken};
+use qhand_proto::parse_code;
 use std::collections::HashMap;
 
 /// 控制台发来的单条消息上限（剪贴板文本最多 1 MiB，JSON 转义后可能变大）
@@ -208,6 +210,14 @@ fn file_message(req: u32, r: Result<&[u8], FileError>) -> Bytes {
     Bytes::from(b)
 }
 
+/// [`Call::Look`] 里的一台：控制码（`"123 456"` 这种带空格的也行）和重连凭证（连上过才有）
+#[derive(Debug, Deserialize)]
+pub struct LookAsk {
+    pub code: String,
+    #[serde(default)]
+    pub resume: Option<ResumeToken>,
+}
+
 /// 控制台 → 服务的命令
 #[derive(Debug, Deserialize)]
 #[serde(tag = "cmd", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -229,6 +239,12 @@ pub enum Call {
     },
     /// 测量控制台到这里的往返时间
     Ping,
+    /// 看一眼这些设备在不在线（"我的设备"上的状态点，见 [`ControllerService::look`]）：不发起会话，
+    /// 被控端收不到任何东西。回答是在线的控制码。没有重连凭证的跳过（服务器不认没凭证的询问）
+    Look {
+        #[serde(default)]
+        devices: Vec<LookAsk>,
+    },
     /// 控制台这边复制了文件（用户选中的那几项）：公告给被控端（见模块说明的"剪贴板里的文件"）
     OfferFiles {
         sid: u32,
@@ -735,6 +751,29 @@ impl Console {
                 return;
             }
             Call::Ping => Ok(Value::Null),
+            Call::Look { devices } => {
+                // 控制码认不出的、没凭证的都不用问了（服务器不回答没凭证的询问，见 `ClientMsg::Look`）
+                let asked: Vec<Look> = devices
+                    .into_iter()
+                    .take(MAX_LOOK)
+                    .filter_map(|d| {
+                        let code = parse_code(&d.code)?;
+                        Some(Look {
+                            code,
+                            resume: d.resume?,
+                        })
+                    })
+                    .collect();
+                let (svc, out) = (self.svc.clone(), self.out.clone());
+                self.tasks.spawn(async move {
+                    let r = svc
+                        .look(asked)
+                        .await
+                        .and_then(|online| serde_json::to_value(online).map_err(Problem::failed));
+                    out.reply(req.id, r);
+                });
+                return;
+            }
             Call::OfferFiles { sid, items } => {
                 let files = ConsoleFiles {
                     link: self.local.clone(),
@@ -1037,6 +1076,7 @@ mod tests {
             ch,
             clipboard,
             opts,
+            ..
         } = r.call
         else {
             panic!("{:?}", r.call)
@@ -1055,6 +1095,7 @@ mod tests {
                 adaptive: true,
                 codec: Codec::AV1,
                 draw_cursor: false,
+                manual_codec: false,
             }
         );
         assert!(opts.audio);
@@ -1079,6 +1120,27 @@ mod tests {
             serde_json::from_value::<ConnectOptions>(fixture["connectOptions"].clone()).unwrap()
         );
         assert!(opts.resume.is_some() && opts.host_key.is_some() && opts.pairing.is_some());
+
+        // 看一眼在不在线：有两台的凭证、一台没有
+        let r: Request = serde_json::from_value(json!({
+            "id": 9, "cmd": "look", "devices": [
+                { "code": "123 456", "resume": [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16] },
+                { "code": "654321", "resume": [16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1] },
+                { "code": "111111" }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(r.id, Some(9));
+        let Call::Look { devices } = r.call else {
+            panic!("{:?}", r.call)
+        };
+        assert_eq!(devices.len(), 3);
+        assert_eq!(devices[0].code, "123 456");
+        assert_eq!(
+            devices[0].resume,
+            Some([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16])
+        );
+        assert_eq!(devices[2].resume, None);
 
         // 不带 id：不回复
         let r: Request = serde_json::from_value(json!({
@@ -1215,6 +1277,7 @@ mod tests {
             report: None,
             clipboard: None,
             session: None,
+            publish: None,
         };
         let served = tokio::spawn(serve(pipe, setup));
         let mut next = async || match from_service.recv().await.unwrap() {
@@ -1298,6 +1361,7 @@ mod tests {
             report: None,
             clipboard: None,
             session: Some(guard),
+            publish: None,
         };
         let served = tokio::spawn(serve(pipe, setup));
         to_service

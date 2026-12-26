@@ -288,6 +288,11 @@ const en: Record<MsgKey, Msg> = {
   "lan.connecting": "Connecting…",
   "lan.why.asking": "Looking up another device's address — one moment",
   "lan.why.connecting": "Connecting to another device: tap this one once that settles",
+  "lan.saved": "Connected before",
+  "lan.offline": "Offline",
+  "lan.forget": "Remove",
+  "lan.removed": "Removed “{name}”",
+  "lan.offlineTip": "Connected before, not on this network right now. It returns to the list above once it shows up",
 
   "home.panelTitle": "Home panels",
   "home.tagline": "Remote desktop, within reach",
@@ -335,6 +340,9 @@ const en: Record<MsgKey, Msg> = {
   "devices.goneHint": "That tab has ended for good and won't retry: tap this device again",
   "devices.undo": "Undo",
   "devices.open": "Open",
+  // Whether the computer is registered on the server right now; not the same as awake or online network
+  "devices.online": "Online",
+  "devices.away": "Offline",
   "devices.known": "My devices: {name}",
 
   "preset.saver": "Data saver",

@@ -83,7 +83,7 @@ use qhand_proto::media;
 use qhand_proto::session::{
     ControllerMsg, InputEvent, MAX_CLIPBOARD_TEXT, QualitySettings, StreamView, UnlockSecret,
 };
-use qhand_proto::signal::{ClientMsg, ResumeToken, ServerMsg, SessionGrant, connect_outcome};
+use qhand_proto::signal::{ClientMsg, Look, ResumeToken, ServerMsg, SessionGrant, connect_outcome};
 use qhand_proto::{MAX_SIGNAL_MSG, Role};
 use anyhow::{Result, anyhow};
 use bytes::Bytes;
@@ -352,6 +352,19 @@ impl Command {
 
 type Pending = Arc<Mutex<HashMap<u32, oneshot::Sender<Result<SessionGrant, Problem>>>>>;
 
+/// 在等的 [`ServerMsg::Looked`]（键是 `req_id`）：看一眼设备在不在线，回答是在线的那几个控制码
+type Looks = Arc<Mutex<HashMap<u32, oneshot::Sender<Vec<u32>>>>>;
+
+/// 在等服务器回答的请求（键是 `req_id`）：请求被取消时（界面切走了、调用方不等了）从表里删掉，
+/// 免得服务器一直回给一个没人要的号
+struct RequestGuard<T>(Arc<Mutex<HashMap<u32, T>>>, u32);
+
+impl<T> Drop for RequestGuard<T> {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().remove(&self.1);
+    }
+}
+
 /// 怎样连这台被控端（除了控制码），开始时的画质和声音。界面保管这些，下次连时带上。
 ///
 /// JSON 是 camelCase，三种界面一样：`connect` 命令是它的字段加上 `code`（和各自的通道需要的，例如网页版的 `ch`）
@@ -395,6 +408,8 @@ struct Live {
     router: Arc<Router>,
     tx: mpsc::Sender<ClientMsg>,
     pending: Pending,
+    /// 在等的"看一眼在不在线"（见 [`ControllerService::look`]）
+    looks: Looks,
     /// 一次粘贴经中转最多传多少（服务器在版本握手里说的，见 `qhand_proto::files`）
     file_limit: Option<u64>,
 }
@@ -538,13 +553,7 @@ impl ControllerService {
             }
             pending.insert(req_id, otx);
         }
-        // Also remove cancelled requests, not just requests that time out.
-        struct RequestGuard(Pending, u32);
-        impl Drop for RequestGuard {
-            fn drop(&mut self) {
-                self.0.lock().unwrap().remove(&self.1);
-            }
-        }
+        // 请求被取消（界面切走了）时也从等待表里删掉，不只是超时的
         let _request = RequestGuard(live.pending.clone(), req_id);
         live.tx
             .try_send(ClientMsg::Connect {
@@ -589,6 +598,38 @@ impl ControllerService {
             frontend,
         )
         .await
+    }
+
+    /// 看一眼这些控制码对应的被控端现在在不在线（见 [`ClientMsg::Look`]）：`items` 是控制码加上之前
+    /// 连上它时得到的重连凭证。返回其中在线的那几个。
+    ///
+    /// 只是问服务器一句，不发起会话：被控端收不到任何东西，也不会被唤醒。凭证必须对得上（服务器据此
+    /// 判断"问的人本来就知道这个控制码"），所以只能问自己连上过、手上有凭证的设备；过期的凭证当作不在线。
+    /// 服务器太老（不认识这条消息）时会超时（[`Problem::ServerTimeout`]），界面按"不知道"显示。
+    pub async fn look(&self, items: Vec<Look>) -> Result<Vec<u32>, Problem> {
+        if items.is_empty() {
+            return Ok(Vec::new());
+        }
+        let live = self
+            .inner
+            .live
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or(Problem::NotConnected)?;
+        let req_id = self.inner.next_req.fetch_add(1, Ordering::Relaxed);
+        let (otx, orx) = oneshot::channel();
+        live.looks.lock().unwrap().insert(req_id, otx);
+        let _request = RequestGuard(live.looks.clone(), req_id);
+        live.tx
+            .try_send(ClientMsg::Look { req_id, items })
+            .map_err(|_| server_gone())?;
+        // 比发起会话短：这只是给界面画个状态点，不值得让界面等下去
+        match tokio::time::timeout(Duration::from_secs(5), orx).await {
+            Ok(Ok(online)) => Ok(online),
+            Ok(Err(_)) => Err(server_gone()),
+            Err(_) => Err(Problem::ServerTimeout),
+        }
     }
 
     /// 局域网上直接连 `addr` 上的被控端（见 [`crate::lan`]）：不经过服务器，也没有服务器分配的控制码。
@@ -1125,6 +1166,7 @@ async fn run(inner: Arc<Inner>, report: Report) {
         if let Some(live) = live {
             // 让所有等待中的连接请求立即失败
             live.pending.lock().unwrap().clear();
+            live.looks.lock().unwrap().clear();
         }
         reconnect.end("controller", result).await;
     }
@@ -1134,6 +1176,7 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
     let sig = net::connect_signal(&inner.cfg, Role::Controller, None).await?;
     let (tx, mut rx) = mpsc::channel::<ClientMsg>(64);
     let pending: Pending = Arc::default();
+    let looks: Looks = Arc::default();
     // 被控端的通道、数据报按会话 ID 交给会话（见模块说明的"通道和数据报"）
     let (router, _router): (_, OwnedTask<()>) = Router::start(&sig.conn);
     *inner.live.lock().unwrap() = Some(Live {
@@ -1143,6 +1186,7 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
         router,
         tx,
         pending: pending.clone(),
+        looks: looks.clone(),
         file_limit: sig.file_limit,
     });
     report(ServerState::Connected);
@@ -1173,6 +1217,11 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
                 ServerMsg::HostOnline { code } => {
                     info!(code, "a host we were waiting for is back");
                     (inner.host_online)(code);
+                }
+                ServerMsg::Looked { req_id, online } => {
+                    if let Some(tx) = looks.lock().unwrap().remove(&req_id) {
+                        let _ = tx.send(online);
+                    }
                 }
                 other => warn!("ignoring server message: {other:?}"),
             }

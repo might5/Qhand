@@ -6142,6 +6142,10 @@ html.os-linux .win-btn {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* 「附近」第二档（连接成功过的）那行小标题：和上面那档之间留一点间隔，别看成同一段 */
+.near-saved {
+  margin: 6px 0 0;
+}
 .near-connect {
   flex: 0 0 auto;
   /* 44px 的行里塞一颗按钮：沿用 .primary-btn.small 的配色/圆角，只把内距收窄一点，行高不变 */
@@ -6316,6 +6320,14 @@ html.os-linux .win-btn {
   font-size: clamp(9.5px, calc(var(--card-w) * 0.025), 16px);
   line-height: 1;
   pointer-events: none;
+}
+/* 「我的设备」里没连接的那台：服务器说它在不在线（见 ConnectView 的 usePresence）。
+ * 和连着的状态胶囊同一处、同一形，底压淡一档——「正连着」比「在线但没连」更该抢眼 */
+.hc-state.presence {
+  background: rgb(0 0 0 / 26%);
+}
+.hc-state.presence .dot.off {
+  background: var(--bad);
 }
 /* 右下角三点菜单：正圆深底，总是可点（远程操作不依赖 hover） */
 .hc-actions {

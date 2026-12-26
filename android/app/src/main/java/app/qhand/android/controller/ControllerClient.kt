@@ -148,6 +148,26 @@ class ControllerClient(private val settings: SettingsStore) {
         }
     }
 
+    /**
+     * 看一眼这些设备在不在线（首页"我的设备"上的状态点）：只带重连凭证问服务器，不发起会话，
+     * 被控端收不到任何东西。[items] 是控制码和凭证（没有凭证的别放进来）。
+     * 回来的是在线的控制码；没问成（连不上服务器、超时）给 `null`，界面就留着上一次的结果。
+     */
+    fun look(items: List<Pair<String, String>>, done: (Set<String>?) -> Unit) {
+        val h = handle
+        if (h == 0L || items.isEmpty()) {
+            done(null)
+            return
+        }
+        thread(name = "qhand-look", isDaemon = true) {
+            val got = runCatching {
+                JSONObject(Native.ctlCall(h, Commands.look(items).toString())).optJSONArray("ok")
+            }.getOrNull()
+            val online = got?.let { a -> (0 until a.length()).map { a.optInt(it).toString() }.toSet() }
+            main.post { done(online) }
+        }
+    }
+
     /** 当前的句柄，没有连接（例如设置不对）时为 0。会话的命令见 [Commands] */
     fun handle(): Long = handle
 

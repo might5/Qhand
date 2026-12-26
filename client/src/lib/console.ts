@@ -16,6 +16,7 @@ import type {
   FileEntry,
   FileError,
   Problem,
+  ResumeToken,
   ServerState,
   SessionEvent,
   SessionInfo,
@@ -413,6 +414,16 @@ export class ConsoleLink {
         this.post({ t: "drop", id });
       },
     };
+  }
+
+  /**
+   * 看一眼这些设备在不在线（"我的设备"上的状态点）：不发起会话，被控端不会被打扰。
+   * 回答是在线的控制码；服务器连不上、超时都会抛错，界面据此把状态点留白
+   */
+  async look(devices: { code: string; resume: ResumeToken | null }[]): Promise<number[]> {
+    const items = devices.filter((d) => d.resume).map((d) => ({ code: d.code, resume: d.resume }));
+    if (items.length === 0) return [];
+    return this.call<number[]>("look", { devices: items });
   }
 
   async connect(

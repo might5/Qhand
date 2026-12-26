@@ -17,6 +17,8 @@ import app.qhand.android.core.Multicast
 import app.qhand.android.core.Native
 import app.qhand.android.data.DevicePapers
 import app.qhand.android.data.DeviceStore
+import app.qhand.android.data.LanKeyStore
+import app.qhand.android.data.LanSeenStore
 import app.qhand.android.data.GameStore
 import app.qhand.android.data.HostCodeStore
 import app.qhand.android.data.PairingStore
@@ -31,6 +33,11 @@ class QhandApp : Application() {
     lateinit var settings: SettingsStore
         private set
     lateinit var devices: DeviceStore
+        private set
+    /** 局域网直连按地址记下的对方公钥：下次点"附近"里同一台就不用再输配对码 */
+    lateinit var lanKeys: LanKeyStore
+    /** 「附近」里连接成功过的设备：发现层过期后卡片也不消失，改成标"不在线"（口径：只收连成功过的） */
+    lateinit var lanSeen: LanSeenStore
         private set
     lateinit var hostCodes: HostCodeStore
         private set
@@ -60,6 +67,8 @@ class QhandApp : Application() {
         Multicast.acquire(this)
         settings = SettingsStore(this)
         devices = DeviceStore(this)
+        lanKeys = LanKeyStore(this)
+        lanSeen = LanSeenStore(this)
         // 首页设备卡的真壁纸（上次连上时被控端发来的缩略图）：把盘上那份读回来，
         // 进程被系统回收之后再打开 App，卡片不用重新连一次也有壁纸（见 DevicePapers.init）
         DevicePapers.init(this)
@@ -79,11 +88,17 @@ class QhandApp : Application() {
      * 连接一台设备（之前的会话会先关掉）。`pairing`：用户输入的配对码（对方要求配对，或者对方的身份变了、
      * 要重新配对：配对码认的就是对方，连上之后记下对方现在的公钥）
      */
-    fun startSession(code: String, viewOnly: Boolean, pairing: String? = null): RemoteSession {
+    fun startSession(
+        code: String,
+        viewOnly: Boolean,
+        pairing: String? = null,
+        forgetKey: Boolean = false,
+    ): RemoteSession {
         android.util.Log.i("qhand", "connecting to $code${if (viewOnly) " (view only)" else ""}")
         _session.value?.close()
         val saved = devices.get(code)
-        val s = RemoteSession(this, code, saved?.resume, viewOnly, saved?.hostKey, pairing)
+        // `forgetKey`：对方的身份变了（重装过 / 换了机器），用户输码认可新身份后扔掉旧公钥，不然永远对不上
+        val s = RemoteSession(this, code, saved?.resume, viewOnly, if (forgetKey) null else saved?.hostKey, pairing)
         _session.value = s
         s.start()
         return s
@@ -93,10 +108,23 @@ class QhandApp : Application() {
      * 直连局域网里的一台（首页"附近"，见 [app.qhand.android.controller.LanDevice]）：不经过服务器、没有控制码。
      * 它不进"我的设备"，也不会在对方离线时等它上线——列表本来就在说它还在不在
      */
-    fun startLanSession(addr: String, name: String, viewOnly: Boolean = false): RemoteSession {
+    fun startLanSession(
+        addr: String,
+        name: String,
+        viewOnly: Boolean = false,
+        pairing: String? = null,
+        forgetKey: Boolean = false,
+        /** 发现层给的设备指纹：连上成功时按它记进「附近」的存档（没有就用地址兜底） */
+        peerId: String? = null,
+    ): RemoteSession {
         android.util.Log.i("qhand", "connecting to $addr (nearby)")
         _session.value?.close()
-        val s = RemoteSession(this, code = "", resume = null, viewOnly = viewOnly, lanAddr = addr, lanName = name)
+        // 按地址记着的对方公钥：有了它同一台就不用再输配对码；`forgetKey`（对方重装过）就扔掉重来
+        val key = if (forgetKey) null else lanKeys.get(addr)
+        val s = RemoteSession(
+            this, code = "", resume = null, viewOnly = viewOnly, hostKey = key, pairing = pairing,
+            lanAddr = addr, lanName = name, lanPeerId = peerId,
+        )
         _session.value = s
         s.start()
         return s

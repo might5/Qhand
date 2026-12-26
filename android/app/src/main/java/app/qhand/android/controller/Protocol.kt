@@ -151,6 +151,19 @@ object Commands {
     /** 换局域网发现的档位：`off` / `receive-only` / `full` */
     fun lanMode(mode: String): JSONObject = JSONObject().put("cmd", "lanMode").put("mode", mode)
 
+    /**
+     * 看一眼这些设备在不在线（首页"我的设备"上的状态）：只拿重连凭证问服务器，不发起会话，
+     * 被控端收不到任何东西。回复 `{"ok":[控制码...]}`（在线的那几个，数字）。
+     * 没有凭证的设备别问（服务器不回答没凭证的询问）
+     */
+    fun look(items: List<Pair<String, String>>): JSONObject {
+        val a = JSONArray()
+        for ((code, resume) in items) {
+            a.put(JSONObject().put("code", code).put("resume", Resume.toJson(resume)))
+        }
+        return JSONObject().put("cmd", "look").put("devices", a)
+    }
+
     /** 连接选项（`ConnectOptions`） */
     fun options(
         resume: String?,

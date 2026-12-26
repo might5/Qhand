@@ -56,11 +56,18 @@
     <string name="near_accepting">可直连</string>
     <string name="connect_to">连接到 %1$s</string>
     <string name="near_busy">对方正在被别的控制端使用</string>
+    <string name="near_saved">连接过的设备</string>
+    <string name="near_offline">不在线</string>
+    <string name="near_forget">移除</string>
+    <string name="near_forgotten">已移除“%1$s”</string>
     <string name="near_not_accepting">对方没开着“允许被控”</string>
     <!-- 底部纯装饰胶囊上的标语（不承担任何导航作用） -->
     <string name="home_tagline">远程桌面，触手可及</string>
     <string name="my_devices_empty">连接成功的设备会保存在这里，下次点一下就能连</string>
     <string name="cover_offline">离线</string>
+    <!-- 首页设备卡上对方在不在线（“我的设备”的状态） -->
+    <string name="device_online">在线</string>
+    <string name="device_away">不在线</string>
     <string name="device_waiting">对方不在线 · 上线后自动连接</string>
     <string name="device_waiting_tv">对方不在线 · 上线后自动连接（再按一次取消）</string>
     <string name="device_rename">重命名</string>

@@ -91,6 +91,8 @@ class RemoteSession(
     val lanAddr: String? = null,
     /** 附近那台的名字：还没有"我的设备"记录时拿它当标题 */
     val lanName: String = "",
+    /** 发现层给的设备指纹（`fp8`）：连成功时按它记进「附近」的存档（没有指纹就用地址兜底） */
+    val lanPeerId: String? = null,
 ) {
     sealed interface Phase {
         data object Connecting : Phase
@@ -360,7 +362,7 @@ class RemoteSession(
                 val cmd = if (lanAddr != null) {
                     // 局域网直连：没有服务器、没有控制码（对方在同一个网里，端到端握照做）
                     Commands.connectLan(
-                        lanAddr, null, settings, null, pairing, withAudio, privacyWanted, app.settings.value.route,
+                        lanAddr, null, settings, hostKey, pairing, withAudio, privacyWanted, app.settings.value.route,
                     )
                 } else {
                     Commands.connect(
@@ -489,8 +491,17 @@ class RemoteSession(
 
     /** 会话开始（对方同意了，或者不需要同意） */
     private fun onHello() {
-        // 局域网直连没有控制码，不进"我的设备"（下次还是在"附近"里点它）
-        if (lanAddr == null) app.devices.connected(code, grantName, grantOs, resume ?: "", hostKey)
+        // 局域网直连没有控制码，不进"我的设备"（下次还是在"附近"里点它）；
+        // 但对方公钥得按地址记下来——下次点同一台才不用再输配对码，锁屏密码也才能落进钥匙串
+        if (lanAddr == null) {
+            app.devices.connected(code, grantName, grantOs, resume ?: "", hostKey)
+        } else {
+            val addr = lanAddr
+            val key = hostKey
+            if (addr != null && !key.isNullOrBlank()) app.lanKeys.set(addr, key)
+            // 口径：只收连接成功过的——握过手才记进「附近」的存档，之后发现层过期也不消失（见 `LanSeenStore`）
+            if (addr != null) app.lanSeen.seen(lanPeerId ?: addr, lanName, grantOs, addr)
+        }
         connectedOnce = true
         // 会话真建起来了，按现在的窗口尺寸**无条件**重报一次（和桌面端 hello 分支一样）：
         // 被控端是连上之后才按这个尺寸建补屏用的虚拟显示器，而首连那次上报（见 sendSettings 的
