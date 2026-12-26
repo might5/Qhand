@@ -1203,8 +1203,10 @@ private struct DeviceTile: View {
             }
 
 
+            // 副标题固定用次级文字色：在线状态已经由右侧 `PresenceTag`（绿点 + 绿字）表达，
+            // 名称下面那行（控制码 · 系统 · 上次连接）不再跟着染绿，只有状态标签本身是绿的
             TileCaption(title: device.title, subtitle: subtitle,
-                        subtitleTint: presenceMark == .online ? Home.good : Home.text2,
+                        subtitleTint: Home.text2,
                         presence: presenceMark)
         }
     }
