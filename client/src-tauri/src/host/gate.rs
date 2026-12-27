@@ -51,7 +51,17 @@ impl DesktopGate {
     pub fn load(hub: StatusHub) -> Arc<Self> {
         let saved = config::host_security();
         let identity = match saved.key {
-            Some(k) => Identity::from_private(k),
+            Some(k) => {
+                let id = Identity::from_private(k);
+                // 老配置只有私钥、没有明文的公钥：这份密钥就在手上，补一份写回去，
+                // 好让同一台机器上解不开私钥的那个进程（Windows 服务模式下的界面）也认得出本机身份
+                if saved.public.is_none() {
+                    if let Err(e) = config::save_host_public(id.public()) {
+                        warn!("can't save this computer's public identity ({e:#})");
+                    }
+                }
+                id
+            }
             None => {
                 let id = Identity::generate();
                 if let Err(e) = config::save_host_key(id.private()) {

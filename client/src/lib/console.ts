@@ -106,6 +106,8 @@ const RECONNECT_MAX_MS = 5000;
 const PING_MS = 2000;
 const CALL_TIMEOUT_MS = 30_000;
 const MAX_PENDING = 128;
+/** 「看一眼在不在线」最多等连接开起来多久（打开控制台的那一刻 WS 还在握手） */
+const LOOK_WAIT_MS = 5000;
 
 export class ConsoleLink {
   private readonly url: () => Promise<string>;
@@ -180,6 +182,27 @@ export class ConsoleLink {
   private whenOpen(): Promise<void> {
     if (this.connected) return Promise.resolve();
     return new Promise((resolve) => this.openWaiters.push(resolve));
+  }
+
+  /**
+   * 等这条连接开起来：打开控制台的那一刻 WS 还在握手，这时候发命令必然落空。
+   * 等不到（服务器连不上）就当没问过，让界面继续留白
+   */
+  private async waitOpen(ms: number): Promise<void> {
+    if (this.connected) return;
+    await new Promise<void>((resolve, reject) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      // 等不到就把自己从等待表里摘掉：别让反复的轮询在表里攒下一堆没人认领的等待
+      const waiter = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      timer = setTimeout(() => {
+        this.openWaiters = this.openWaiters.filter((w) => w !== waiter);
+        reject(LOST);
+      }, ms);
+      this.openWaiters.push(waiter);
+    });
   }
 
   private post(m: ToWorker, transfer: Transferable[] = []) {
@@ -419,10 +442,14 @@ export class ConsoleLink {
   /**
    * 看一眼这些设备在不在线（"我的设备"上的状态点）：不发起会话，被控端不会被打扰。
    * 回答是在线的控制码；服务器连不上、超时都会抛错，界面据此把状态点留白
+   *
+   * 打开控制台的那一刻连接还在握手：先等它开起来再问，别让首轮白问、
+   * 状态点空着等下一轮轮询（十几秒）才亮起来
    */
   async look(devices: { code: string; resume: ResumeToken | null }[]): Promise<number[]> {
     const items = devices.filter((d) => d.resume).map((d) => ({ code: d.code, resume: d.resume }));
     if (items.length === 0) return [];
+    await this.waitOpen(LOOK_WAIT_MS);
     return this.call<number[]>("look", { devices: items });
   }
 

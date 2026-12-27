@@ -837,7 +837,8 @@ private struct UnlockPasswordSheet: View {
 /// 格子外壳：封面本身是 **16:9 宽扁矩形**（参考版式的设备卡比例）。
 /// 用 `Color.clear` 先按 16:9 定出格子，封面铺在这块尺寸里再裁掉溢出，
 /// 这样 `scaledToFill` 的原始比例不会反过来撑大格子。
-/// 设备名 / 状态一律画在**卡片下方**（见 `TileCaption`），卡片里只留封面。
+/// 卡片里只留封面，上面压一颗在线状态胶囊（见 `PresenceBadge`）；设备名 / 副标题画在**卡片下方**
+/// （见 `TileCaption`），「⋯」菜单占名称行最右端。
 ///
 /// 形状与配色全部交回系统，不再有 18pt 圆角 / 1px 描边 / 白光渐变卡面这三样手写数字：
 /// - 形状：iOS 26 用 `ConcentricRectangle`（圆角半径由容器的同心关系推导，跟外层卡片、屏幕边距
@@ -896,7 +897,8 @@ private struct TileShell<Content: View>: View {
 /// * 真壁纸档（默认）：对方报上来的**真实远程壁纸**优先，还没连过（拿不到壁纸）时退成系统底色 + 一颗平台符号；
 /// * 画面档：iOS 侧没有帧缓存，同样落到真壁纸，再没有就落到符号；
 /// * 渐变档：按对端系统配色画渐变（桌面端 `.hc-cover-grad` 的同一套颜色与方向）。
-/// 任何一档都不压标题/状态，名字与状态统一在下面的 `TileCaption`，卡片形状由外层 `TileShell` 决定。
+/// 任何一档都不压名字，名字与副标题统一在下面的 `TileCaption`；封面上只有外层叠的那颗状态胶囊
+/// （`PresenceBadge`），卡片形状由外层 `TileShell` 决定。
 private struct TileCover: View {
     /// 平台对应的 SF Symbols 机型符号（唯一来源：`OsKind.thumbSymbol(hostOs:)`）
     let symbol: String
@@ -1009,19 +1011,22 @@ private enum DevicePresence {
     var solid: Bool { self == .online || self == .offline }
 }
 
-/// 设备名右端的在线标记：一颗小圆点 + 一档文字（在线 / 不在线 / 未知）。
+/// 封面左上角的在线标记：一颗小圆点 + 一档文字（在线 / 不在线 / 未知），压在封面上的半透明胶囊。
 ///
-/// 口径：会话在跑 = 确定在线；没在跑就看服务器这一轮的答复。问不出来时给的是「未知」灰字，
+/// 位置与桌面端设备卡一致：`client/src/components/ConnectView.tsx` 的 `.hc-state` 也贴在封面左上角，
+/// 两端同一个信息落同一个位置，来回切端不用重新找。
+///
+/// 口径：会话在跑 = 确定在线；没在跑就看服务器这一轮的答复。问不出来时给的是「未知」，
 /// 不再整块留白——留白看着像坏了，也分不清「不在线」和「没问到」。
-/// 位置在名称行最右端：状态一眼能扫到，不必读完整行。
-private struct PresenceTag: View {
+private struct PresenceBadge: View {
     let presence: DevicePresence
 
-    private var tint: Color {
+    /// 圆点颜色：在线是绿点；不在线给实心浅白；未知给空心圈，形状上就与「确定」区分开
+    private var mark: Color {
         switch presence {
         case .online: Home.good
-        case .offline: Home.text2
-        case .unknown: Home.text3
+        case .offline: Color.white.opacity(0.75)
+        case .unknown: Color.white.opacity(0.75)
         }
     }
 
@@ -1029,42 +1034,55 @@ private struct PresenceTag: View {
         HStack(spacing: 4) {
             // 实心 = 服务器答过；空心 = 这一轮没问到
             Circle()
-                .fill(presence.solid ? tint : .clear)
-                .overlay(Circle().strokeBorder(tint, lineWidth: 1))
+                .fill(presence.solid ? mark : .clear)
+                .overlay(Circle().strokeBorder(mark, lineWidth: 1))
                 .frame(width: 6, height: 6)
             Text(L.t(presence.labelKey))
                 .scaledFont(size: 10.5, weight: .medium)
-                .foregroundStyle(tint)
+                .foregroundStyle(Color.white)
                 .lineLimit(1)
         }
-        // 名称再长也不许把标记挤变形
+        // 形状定死，不随名字长短变化
         .fixedSize()
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        // 和桌面端那颗胶囊同一个底色：封面是亮壁纸还是暗画面，白字都压得住
+        .background(Color.black.opacity(0.26), in: Capsule())
         // 卡片整体的 accessibilityLabel 已经含状态，这里不重复念
         .accessibilityHidden(true)
     }
 }
 
-/// 卡片下方的两行信息：第一行设备名（较大、加粗）＋最右端的在线标记，第二行状态 / 控制码 / 地址 / 最后连接时间。
+/// 卡片下方的两行信息：第一行设备名（较大、加粗）＋最右端的插槽，第二行状态 / 控制码 / 地址 / 最后连接时间。
 /// 行宽跟卡片同宽并向左对齐，长名字截断，不换行把整排卡片撑歪。
-private struct TileCaption: View {
+///
+/// 名称行最右端留了一个尾随插槽：设备卡在那儿放「⋯」菜单（在线状态已挪到封面左上角，见 `PresenceBadge`），
+/// 不做菜单的格子（例如局域网会话）传 `EmptyView()` 即可。
+private struct TileCaption<Trailing: View>: View {
     let title: String
     let subtitle: String
     let subtitleTint: Color
-    /// 设备名最右端的在线标记：`nil` 时整块不画（只有不做状态判断的格子才传 nil，例如局域网会话）
-    var presence: DevicePresence? = nil
+    /// 名称行最右端那一格：设备卡放「⋯」菜单，别的格子不传就是空的
+    private let trailing: Trailing
+
+    init(title: String, subtitle: String, subtitleTint: Color,
+         @ViewBuilder trailing: () -> Trailing) {
+        self.title = title
+        self.subtitle = subtitle
+        self.subtitleTint = subtitleTint
+        self.trailing = trailing()
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            // 名称行：名字占满剩余宽度、放不下就截尾，在线标记钉在最右端（用户圈的位置）
+            // 名称行：名字占满剩余宽度、放不下就截尾，尾随插槽钉在最右端
             HStack(alignment: .center, spacing: 6) {
                 Text(title)
                     .scaledFont(size: 14, weight: .semibold)
                     .foregroundStyle(Home.text)
                     .lineLimit(1)
                 Spacer(minLength: 0)
-                if let presence {
-                    PresenceTag(presence: presence)
-                }
+                trailing
             }
             Text(subtitle)
                 .scaledFont(size: 11.5)
@@ -1160,10 +1178,10 @@ private struct DeviceTile: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            // 封面和右上角那颗「⋯」是 ZStack 里的两个兄弟：封面整块合成一个无障碍元素
-            // （`.accessibilityElement(children: .ignore)` + 下面那串标签），菜单要单独被读屏点到，
-            // 就不能放在封面的 overlay 里——那样会被一起吞进合成元素
-            ZStack(alignment: .topTrailing) {
+            // 封面和左上角那颗状态胶囊是 ZStack 里的两个兄弟：封面整块合成一个无障碍元素
+            // （`.accessibilityElement(children: .ignore)` + 下面那串标签），状态只是画上去的，
+            // 不吃点击、也不进合成元素
+            ZStack(alignment: .topLeading) {
                 TileShell {
                     TileCover(symbol: symbol, paper: paper, spinning: connecting,
                               kind: device.cover, os: device.os)
@@ -1176,38 +1194,41 @@ private struct DeviceTile: View {
                 .accessibilityElement(children: .ignore)
                 // 分隔符按语言来：中文全角逗号、英文半角逗号加空格
                 // （原来硬编码「，」，英文界面下读屏会念成中文标点 — HIG — Accessibility：标签需本地化）
-                // 在线状态已经从副行挪到名称右端，读屏标签里补回去，念出来还是「名字、在线、控制码…」
+                // 在线状态画在封面左上角，读屏标签里照样念在名字后面：
+                // 「名字、在线、控制码…」，顺序与视觉上的「先看到状态再看名字」不冲突
                 .accessibilityLabel(L.list(
                     [device.title, L.t(presenceMark.labelKey)] + [subtitle]
                 ))
                 .accessibilityAddTraits(.isButton)
 
-                // 菜单从长按（`.contextMenu`）挪到封面右上角的「⋯」：长按这一下现在归拖动排序
-                // （见 `ConnectView.grid(cols:)`）——两者都是长按起步，放在同一块区域上必然互抢手势。
-                // 菜单本身仍是系统 `Menu`（项与分组见 `menuItems`），分隔线、置灰、动效都由系统给
+                // 在线状态贴在封面左上角，与桌面端 `.hc-state` 同一个位置
+                PresenceBadge(presence: presenceMark)
+                    .padding(8)
+                    .allowsHitTesting(false)
+            }
+
+
+            // 名称行最右端原来是状态标记，现在归「⋯」菜单（项与分组见 `menuItems`）。
+            // 菜单本身仍是系统 `Menu`，分隔线、置灰、动效都由系统给；长按这一下留给拖动排序
+            // （见 `ConnectView.grid(cols:)`），菜单改由这颗按钮点开，两者不再抢同一个手势
+            //
+            // 副标题固定用次级文字色：在线状态已经由封面左上角的 `PresenceBadge` 表达，
+            // 名称下面那行（控制码 · 系统 · 上次连接）不再跟着染绿
+            TileCaption(title: device.title, subtitle: subtitle,
+                        subtitleTint: Home.text2) {
                 Menu {
                     menuItems
                 } label: {
                     Image(systemName: "ellipsis")
-                        .scaledFont(size: 13, weight: .bold)
-                        .foregroundStyle(.white)
-                        // 画的圆是 28，外边再套一圈到 44：看起来不臃肿，手指也够得着（HIG — 最小可点区 44×44）
-                        .frame(width: 28, height: 28)
-                        .background(.ultraThinMaterial, in: Circle())
-                        .overlay { Circle().strokeBorder(.white.opacity(0.28), lineWidth: 0.5) }
-                        .frame(width: 44, height: 44)
-                        .contentShape(Circle())
+                        .scaledFont(size: 14, weight: .semibold)
+                        .foregroundStyle(Home.text2)
+                        // 画的是 30×20，命中区用负 inset 往外扩到 44 高：既不撑高名称行，
+                        // 手指也够得着（HIG — 最小可点区 44×44）
+                        .frame(width: 30, height: 20)
+                        .contentShape(Rectangle().inset(by: -12))
                 }
-                .padding(2)
                 .accessibilityLabel(L.t("more"))
             }
-
-
-            // 副标题固定用次级文字色：在线状态已经由右侧 `PresenceTag`（绿点 + 绿字）表达，
-            // 名称下面那行（控制码 · 系统 · 上次连接）不再跟着染绿，只有状态标签本身是绿的
-            TileCaption(title: device.title, subtitle: subtitle,
-                        subtitleTint: Home.text2,
-                        presence: presenceMark)
         }
     }
 }
@@ -1335,7 +1356,9 @@ private struct LanSessionTile: View {
 
             TileCaption(title: session.hostName,
                         subtitle: live ? L.t("session_live_card") : L.t("connecting"),
-                        subtitleTint: live ? Home.good : Home.text2)
+                        subtitleTint: live ? Home.good : Home.text2) {
+                EmptyView()
+            }
         }
     }
 }

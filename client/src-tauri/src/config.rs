@@ -1644,14 +1644,20 @@ pub use qhand_link::host::{Paired, PairingState};
 pub struct HostSecurity {
     /// 身份密钥（私钥）；没有、解不开时为 `None`
     pub key: Option<[u8; 32]>,
+    /// 身份公钥（明文，`[host] pubkey`）：不是秘密，发现层广播出去的本来就是它。
+    ///
+    /// 为什么要单独存一份明文：Windows 机器级安装时被控端跑在 SYSTEM 的系统服务里，`key` 是用 SYSTEM 的
+    /// DPAPI 封的，用户账户下的界面进程解不开（见 [`secret`]）。解不开就等于没有身份，界面算不出本机
+    /// 被控端的指纹，就会把自家被控端的广播当成"局域网里另一台设备"（`lan::shared` 读这一份来对齐）
+    pub public: Option<[u8; 32]>,
     /// 配对码（没有、解不开时是空的：换一个新的，配对过的控制端照样记得）、有没有暂停、配对过的控制端
     pub pairing: PairingState,
 }
 /// 写在 `[host]` 前面的说明
 fn host_comment() -> String {
     tr!(
-        "# 本机作为被控端的端到端加密身份（key）和配对码（pairing），由 Qhand 维护，都是加密保存的。\n# 删掉 key 会生成新的身份：连过本机的控制端会提示本机的身份变了\n",
-        "# This computer's end-to-end encryption identity as a host (key) and its pairing code (pairing). Maintained by Qhand, stored encrypted.\n# Deleting key creates a new identity: controllers that connected before will warn that this computer's identity changed\n"
+        "# 本机作为被控端的端到端加密身份（key，加密保存）、它的公钥（pubkey，明文：同一台电脑上别的账户靠它认出本机）和配对码（pairing）。由 Qhand 维护。\n# 删掉 key 会生成新的身份：连过本机的控制端会提示本机的身份变了\n",
+        "# This computer's end-to-end encryption identity as a host (key, encrypted), its public key (pubkey, plain: other accounts on this machine use it to recognise this computer) and its pairing code (pairing). Maintained by Qhand.\n# Deleting key creates a new identity: controllers that connected before will warn that this computer's identity changed\n"
     )
 }
 
@@ -1685,6 +1691,11 @@ fn host_security_in(doc: &DocumentMut) -> HostSecurity {
             }
         };
         s.key = open("key", secret::Kind::HostKey).and_then(|b| <[u8; 32]>::try_from(b).ok());
+        // 明文的公钥：解不开 key 的那个账户（Windows 上就是界面进程）也能认得本机被控端的指纹
+        s.public = t
+            .get("pubkey")
+            .and_then(Item::as_str)
+            .and_then(qhand_link::secure::unhex32);
         s.pairing.code = open("pairing", secret::Kind::Pairing)
             .and_then(|b| String::from_utf8(b).ok())
             .and_then(|p| qhand_proto::parse_pairing(&p))
@@ -1722,11 +1733,23 @@ fn host_security_in(doc: &DocumentMut) -> HostSecurity {
     s
 }
 
-/// 保存本机作为被控端的身份密钥
+/// 保存本机作为被控端的身份密钥（连同明文的公钥：别的账户解不开私钥，但得认得出这把身份）
 pub fn save_host_key(key: &[u8; 32]) -> Result<()> {
     let sealed = secret::seal_bytes(key, secret::Kind::HostKey)?;
+    let public = qhand_link::secure::hex(qhand_link::secure::Identity::from_private(*key).public());
     edit(|doc| {
-        host_table(doc)?["key"] = toml_edit::value(sealed);
+        let t = host_table(doc)?;
+        t["key"] = toml_edit::value(sealed);
+        t["pubkey"] = toml_edit::value(public);
+        Ok(())
+    })
+}
+
+/// 补一份明文的公钥（老配置没有 `[host] pubkey` 时由被控端补上，见 `host::gate`）：私钥不动
+pub fn save_host_public(public: &[u8; 32]) -> Result<()> {
+    let public = qhand_link::secure::hex(public);
+    edit(|doc| {
+        host_table(doc)?["pubkey"] = toml_edit::value(public);
         Ok(())
     })
 }

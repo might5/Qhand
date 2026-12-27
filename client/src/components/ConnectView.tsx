@@ -384,6 +384,12 @@ function LanPanel({
   const [removed, setRemoved] = useState<LanSeen | null>(null);
   /** 本机的局域网地址（`ip:端口`）：对方没开"被发现"时，让它照这个地址手输就能连过来 */
   const [mine, setMine] = useState<string | null>(null);
+  /**
+   * 本机的指纹：存档里若留着本机自己（以前自连成功过一次），那不是"附近的另一台设备"。
+   * 发现层现在按网卡地址就把本机自己的广播滤掉了（见 Rust 的 `discover::Inner::is_local`），
+   * 这里管的是那一档"连过就一直在"的记忆，别让它把本机又摆回列表里
+   */
+  const [me, setMe] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   /** 点了但连不了的原因：写在行下面，别让用户觉得"点了没反应" */
   const [why, setWhy] = useState<string | null>(null);
@@ -399,6 +405,18 @@ function LanPanel({
       alive = false;
     };
   }, [found.length, discovery.asking]);
+
+  // 本机的指纹（同上，只在进这一页时问一次：它跟着身份密钥走，不会变）
+  useEffect(() => {
+    let alive = true;
+    api.lan
+      ?.me()
+      .then((v) => alive && setMe(v))
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const copyMine = () => {
     if (!mine) return;
@@ -430,8 +448,14 @@ function LanPanel({
     void connect(id, fallback, name, os, quality);
   };
 
-  // 连过、但这会儿没被发现到的那些（指纹或地址任一对上就算在线，不重复列一遍）
-  const offline = seen.filter((s) => !found.some((d) => d.id === s.id || d.addr === s.addr));
+  // 连过、但这会儿没被发现到的那些（指纹或地址任一对上就算在线，不重复列一遍）。
+  // 本机自己那条（指纹或地址对上本机）不算"附近"：一台电脑不该在附近里发现自己
+  const offline = seen.filter(
+    (s) =>
+      s.id !== me &&
+      s.addr !== mine &&
+      !found.some((d) => d.id === s.id || d.addr === s.addr),
+  );
 
   /** 上一次点击的结局（连不上 / 要配对码 / 上一发还没完 / 标签已断到底）：写在栏底下 */
   const failureText = failure
@@ -606,6 +630,8 @@ const PRESENCE_EVERY_MS = 12_000;
  * 「我的设备」里这几台在不在线（控制码 → 在不在）。
  *
  * 问的是服务器上「这台电脑此刻登记着没有」（见 api.look），不发起会话、不唤醒被控端。
+ * 面板一挂上就问一次（api.look 内部会等连接开起来，见 ConsoleLink.waitOpen），
+ * 服务器连上的那一刻再补问一次：打开控制台就能看到状态点，不用等下一轮轮询。
  * 只在这块面板挂在首页时才问：换到会话标签页时 `ConnectView` 整个卸载，这个订阅跟着停；
  * 窗口在后台（最小化、被别的窗口挡住）时也停，回来时立刻补问一次。
  *
@@ -620,6 +646,8 @@ function usePresence(devices: SavedDevice[]): Record<string, boolean> | null {
     .map((d) => d.code)
     .join(",");
   const [online, setOnline] = useState<Record<string, boolean> | null>(null);
+  /** 服务器连着没有：打开控制台的那一刻 WS 还在握手，首轮多半问不到；连上的那一刻立刻补问，不等下一轮轮询 */
+  const linked = useStore((s) => s.server.state === "connected");
 
   useEffect(() => {
     const list = store
@@ -653,7 +681,7 @@ function usePresence(devices: SavedDevice[]): Record<string, boolean> | null {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", tick);
     };
-  }, [asked]);
+  }, [asked, linked]);
 
   return online;
 }

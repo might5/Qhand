@@ -26,13 +26,18 @@ use crate::config;
 static SHARED: LazyLock<Arc<Discover>> = LazyLock::new(|| {
     let (name, os) = crate::sysinfo::host_identity();
     // 本机的身份：被控端的那一把（控制端认的就是它，见 `host::gate`）；还没有就临时用一把，
-    // 别人看到的指纹会变，不影响连（连的时候照样要配对）
-    let public = config::host_security()
-        .key
-        .map(|k| *qhand_link::secure::Identity::from_private(k).public())
-        .unwrap_or_else(|| {
-            *qhand_link::secure::Identity::generate().public()
-        });
+    // 别人看到的指纹会变，不影响连（连的时候照样要配对）。
+    //
+    // 先读 `[host] pubkey` 这份明文：Windows 机器级安装时被控端在 SYSTEM 的系统服务里，私钥是 SYSTEM 的
+    // DPAPI 封的，界面进程解不开——只认私钥的话界面会退化成临时身份，列表里"把自己排掉"就失效了
+    let host = config::host_security();
+    let public = host
+        .public
+        .or_else(|| {
+            host.key
+                .map(|k| *qhand_link::secure::Identity::from_private(k).public())
+        })
+        .unwrap_or_else(|| *qhand_link::secure::Identity::generate().public());
     let discover = Discover::start(qhand_link::discover::Options {
         public,
         name,

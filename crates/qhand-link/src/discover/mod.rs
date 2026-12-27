@@ -54,6 +54,9 @@ const ANNOUNCE_EVERY: Duration = Duration::from_secs(3);
 /// 睡久一点让手机别每 3 秒被叫醒一次（改档位、催刷新都会立刻叫醒它）
 const IDLE_EVERY: Duration = Duration::from_secs(3600);
 
+/// 本机网卡地址缓存多久重新读一次：插拔网卡、换网之后要跟上（不常变，30 秒足够）
+const LOCAL_EVERY: Duration = Duration::from_secs(30);
+
 /// 启动发现要的东西
 pub struct Options {
     /// 本机的身份公钥：指纹由它算（不是秘密，见 [`fingerprint`]）
@@ -93,6 +96,23 @@ struct Inner {
     ask: Notify,
     /// 当前档位（给主循环用；外部改的是 [`Options::mode`]）
     mode: Mutex<LanDiscovery>,
+    /// 本机网卡地址（认"这条广播其实是本机自己发的"用，见 [`Inner::is_local`]）
+    local: Mutex<LocalIps>,
+}
+
+/// 本机网卡地址，连同读到它的时刻
+struct LocalIps {
+    at: std::time::Instant,
+    ips: Vec<IpAddr>,
+}
+
+impl LocalIps {
+    fn read() -> Self {
+        Self {
+            at: std::time::Instant::now(),
+            ips: machine_ips(),
+        }
+    }
 }
 
 impl Discover {
@@ -115,6 +135,7 @@ impl Discover {
             changes,
             ask: Notify::new(),
             mode: Mutex::new(mode),
+            local: Mutex::new(LocalIps::read()),
         });
         let running = Arc::clone(&inner);
         let mode = opts.mode;
@@ -221,6 +242,19 @@ impl Discover {
 }
 
 impl Inner {
+    /// 这个地址是不是本机自己的网卡地址：是的话，这条"邻居"其实是本机自己在报自己
+    ///
+    /// 只靠指纹认（[`Discover::me`]）不够稳：同一台机器上可能有两个 Qhand 进程，各自的身份密钥
+    /// 归各自账户保护（Windows 上机器级安装就是这样：被控端在 SYSTEM 的系统服务里，界面在用户账户里，
+    /// DPAPI 互相解不开），指纹对不上，本机就跑到"局域网里另一台设备"里去了。地址是唯一能跨进程认出来的。
+    fn is_local(&self, ip: IpAddr) -> bool {
+        let mut local = self.local.lock().expect("local addrs poisoned");
+        if local.at.elapsed() > LOCAL_EVERY {
+            *local = LocalIps::read();
+        }
+        local.ips.contains(&ip)
+    }
+
     fn snapshot(&self) -> Vec<LanPeer> {
         let table = self.table.lock().expect("peer table poisoned");
         let mut out: Vec<LanPeer> = table
@@ -416,6 +450,11 @@ async fn next_udp(
 fn handle(inner: &Inner, found: Found) {
     match found {
         Found::Up(peer, addr) => {
+            // 本机自己的广播（同一台机器上的另一个进程）：地址是本机网卡，不进表
+            if inner.is_local(addr.ip()) {
+                debug!(?addr, "lan discovery: ignoring a peer on this machine");
+                return;
+            }
             let merged = {
                 let mut table = inner.table.lock().expect("peer table poisoned");
                 filter::merge(&mut table, *peer, addr, true, false)
@@ -453,6 +492,11 @@ fn handle_udp(inner: &Inner, packet: &[u8], from: std::net::SocketAddr) {
         LanMsg::Announce(mut peer) => {
             if peer.fp8 == inner.me {
                 return; // 自己的广播从别的接口绕回来了
+            }
+            // 同一台机器上的另一个进程（Windows 系统服务里的被控端）：指纹可能对不上，但地址是同一个
+            if inner.is_local(from.ip()) {
+                debug!(from = %from, "lan discovery: ignoring a broadcast from this machine");
+                return;
             }
             // 端口用报文里报的（它自己知道自己的 QUIC 端口），地址用包的来源地址
             peer.name = clamp_name(&peer.name);
@@ -505,6 +549,32 @@ fn local_addrs() -> Vec<IpAddr> {
             if !out.contains(&ip) {
                 out.push(ip);
             }
+        }
+    }
+    out
+}
+
+/// 本机所有网卡的地址（V4 + V6，跳过回环和链路本地）：用来认"这条广播是本机自己发的"（见 [`Inner::is_local`]）。
+/// 和 [`local_addrs`] 不同，这里不挑，全都要——少一个就会把本机的一条广播当成邻居
+fn machine_ips() -> Vec<IpAddr> {
+    let Ok(ifaces) = if_addrs::get_if_addrs() else {
+        return Vec::new();
+    };
+    let mut out: Vec<IpAddr> = Vec::new();
+    for iface in ifaces {
+        let ip = match iface.addr {
+            if_addrs::IfAddr::V4(v4) if !v4.ip.is_loopback() && !v4.ip.is_link_local() => {
+                IpAddr::V4(v4.ip)
+            }
+            if_addrs::IfAddr::V6(v6)
+                if !v6.ip.is_loopback() && !(v6.ip.segments()[0] & 0xffc0 == 0xfe80) =>
+            {
+                IpAddr::V6(v6.ip)
+            }
+            _ => continue,
+        };
+        if !out.contains(&ip) {
+            out.push(ip);
         }
     }
     out
