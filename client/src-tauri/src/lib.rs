@@ -40,6 +40,8 @@ mod glass;
 pub mod host;
 /// 局域网：发现、手工地址、被控端的局域网入口（见 `qhand_proto::discovery`）
 pub mod lan;
+// 常驻的控制端链路：开窗之前先连上服务器，关窗之后留一会儿（见 `qhand_link::console::Attached`）
+mod live;
 #[cfg(target_os = "macos")]
 mod login_item;
 #[cfg(target_os = "macos")]
@@ -109,6 +111,8 @@ pub struct AppState {
     /// 当前控制台的控制端服务（见 `qhand_link::console::Setup::publish`）：
     /// 解锁密码走 Tauri 命令直接交给它，不经过控制台的 JSON
     controller: Arc<Mutex<Option<Arc<ControllerService>>>>,
+    /// 常驻的控制端链路（见 [`live`]）：不随控制台窗口启停，开窗之前就已经连上服务器了
+    live: Arc<live::Live>,
     /// 自动更新（启动时开始；这个构建没有更新源时没有，见 [`update`]）
     updater: std::sync::OnceLock<update::Updater>,
     /// 主窗口的外观（见 [`theme`]）
@@ -1507,6 +1511,9 @@ fn set_language(app: AppHandle, lang: Lang) {
 /// 控制台和控制端服务之间的 WebSocket 地址：会话、画面、声音都走它，不走 Tauri 的 IPC（见 [`console`]）
 #[tauri::command]
 async fn console_url(app: AppHandle, state: tauri::State<'_, AppState>) -> Result<String, Problem> {
+    // 先把常驻链路跑起来（见 [`live`]）：控制台的 WebSocket 连上来时到服务器的连接已经在路上，
+    // 连接状态、在线状态都是现成的，界面不用显示"正在连接"再从零等一遍
+    state.live.start(&app);
     state
         .console
         .get_or_try_init(|| console::listen(app.clone()))
@@ -2044,7 +2051,9 @@ pub fn run() {
     #[cfg(target_os = "macos")]
     awdl::init(&hub);
     let app = tauri::Builder::default()
-        .manage(AppState {
+        .manage({
+            let controller: Arc<Mutex<Option<Arc<ControllerService>>>> = Arc::default();
+            AppState {
             hub: hub.clone(),
             services: Mutex::default(),
             host_code: HostCode::default(),
@@ -2054,9 +2063,11 @@ pub fn run() {
             webview_dirs: Mutex::default(),
             service_mode,
             console: Default::default(),
-            controller: Arc::default(),
+            controller: controller.clone(),
+            live: live::Live::new(hub.clone(), controller),
             updater: Default::default(),
             theme: Mutex::new(config::settings().theme),
+            }
         })
         // 控制台的麦克风（把本机的麦克风发给对方，见 client/src/lib/mic.ts）：用户在连接里打开了才会用到，
         // 直接允许，不再弹 WebView 自己的询问（控制台的数据目录是临时的，不然每次打开控制台都要问一遍）

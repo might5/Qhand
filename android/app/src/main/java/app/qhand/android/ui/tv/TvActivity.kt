@@ -1,5 +1,6 @@
 package app.qhand.android.ui.tv
 
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.view.KeyEvent as AndroidKeyEvent
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -101,6 +103,7 @@ import app.qhand.android.core.Native
 import app.qhand.android.core.OsKind
 import app.qhand.android.core.PairingAsk
 import app.qhand.android.core.Preset
+import app.qhand.android.core.Problem
 import app.qhand.android.data.DevicePapers
 import app.qhand.android.data.SavedDevice
 import app.qhand.android.data.Settings
@@ -108,6 +111,7 @@ import app.qhand.android.ui.BackToDismiss
 import app.qhand.android.ui.ChoiceDialog
 import app.qhand.android.ui.DismissLayer
 import app.qhand.android.ui.DismissStack
+import app.qhand.android.ui.LanAddr
 import app.qhand.android.ui.Logo
 import app.qhand.android.ui.Messages
 import app.qhand.android.ui.OsAvatar
@@ -162,6 +166,11 @@ private fun TvHome(onSettings: () -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     // 控制码弹窗：首页不再常驻输入框（和桌面端 AddDialog、手机端顶栏「＋」同一个入口）
     var codeSheet by remember { mutableStateOf(false) }
+    // 弹窗的两种输入：控制码（默认）或手动输入的局域网地址（见 [AddMode]）。发现层收不到对方时，
+    // 地址是唯一还能连过去的通路——对方要是「只接收」，它连广播都不发（见 qhand-link 的 receive-only 档）
+    var addMode by remember { mutableStateOf(AddMode.CODE) }
+    // 手动输入的局域网地址：只写 IP 也行，端口由 `LanAddr.parse` 补上默认的 60000
+    var addr by remember { mutableStateOf("") }
     // 弹窗里数字键盘的第一颗键：弹窗打开时焦点放上去，遥控器才按得动
     val firstKey = remember { FocusRequester() }
     // 顶栏「＋」：弹窗关着的时候焦点在它身上
@@ -234,10 +243,12 @@ private fun TvHome(onSettings: () -> Unit) {
                 // 连上了：弹窗收掉，不然从画面退回来还停在输码那层
                 codeSheet = false
                 code = ""
+                addr = ""
                 ctx.startActivity(Intent(ctx, SessionActivity::class.java))
             }
             is RemoteSession.Phase.Failed -> {
-                error = Messages.problem(ctx, phase.reason)
+                // 局域网直连（没有控制码的那种）：「地址填错」和「地址没错但连不上」要分开说
+                error = if (s.code.isEmpty()) lanProblem(ctx, phase.reason) else Messages.problem(ctx, phase.reason)
                 if (phase.reason.needsPairing) {
                     pairingFor = PairingAsk(s.code, s.lanAddr, s.lanName, phase.reason)
                     code = ""
@@ -285,6 +296,28 @@ private fun TvHome(onSettings: () -> Unit) {
         if (code.length == 6) connect(code)
     }
 
+    /**
+     * 手动输入的局域网地址：不走控制码那套（地址里有 `.` 和 `:`，也不是 6 位），
+     * 输完按「连接」才连——地址长，抢在输到一半时自动连只会连到半截地址
+     */
+    fun connectAddr() {
+        if (busy) return
+        val parsed = LanAddr.parse(addr) ?: run {
+            // 格式问题不走 Rust：当场说清该填成什么样（Rust 那边只会回英文 bad address）
+            error = ctx.getString(R.string.lan_addr_invalid)
+            return
+        }
+        error = null
+        // 局域网直连没有控制码、也不进"我的设备"：名字先用输入的地址，连上之后对方会报它自己叫什么
+        app.startLanSession(parsed, addr.trim(), peerId = null)
+    }
+
+    fun typeAddr(d: Char) {
+        if (busy || addr.length >= LanAddr.MAX_LENGTH) return
+        error = null
+        addr += d
+    }
+
     // 连接中 / 等它上线：占一层，返回键停掉这次连接
     DismissLayer(enabled = session != null && (busy || waitingCode != null), level = DismissStack.Level.SCREEN) {
         app.endSession()
@@ -323,17 +356,30 @@ private fun TvHome(onSettings: () -> Unit) {
             .onPreviewKeyEvent { e ->
                 if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 val k = e.key.nativeKeyCode
+                // 弹窗停在地址模式：数字键输进地址，`.` 和 `:` 也认（外接键盘、带符号的遥控器）
+                val addrTyping = addMode == AddMode.ADDR && pairingFor == null
                 when {
-                    // 数字键只在控制码弹窗打开时才有意义（首页没有输入框了）
+                    // 数字键只在弹窗打开时才有意义（首页没有输入框了）
                     !codeSheet -> false
                     k in AndroidKeyEvent.KEYCODE_0..AndroidKeyEvent.KEYCODE_9 -> {
-                        type('0' + (k - AndroidKeyEvent.KEYCODE_0)); true
+                        val d = '0' + (k - AndroidKeyEvent.KEYCODE_0)
+                        if (addrTyping) typeAddr(d) else type(d)
+                        true
                     }
                     k in AndroidKeyEvent.KEYCODE_NUMPAD_0..AndroidKeyEvent.KEYCODE_NUMPAD_9 -> {
-                        type('0' + (k - AndroidKeyEvent.KEYCODE_NUMPAD_0)); true
+                        val d = '0' + (k - AndroidKeyEvent.KEYCODE_NUMPAD_0)
+                        if (addrTyping) typeAddr(d) else type(d)
+                        true
                     }
                     k == AndroidKeyEvent.KEYCODE_DEL -> {
-                        code = code.dropLast(1); true
+                        if (addrTyping) addr = addr.dropLast(1) else code = code.dropLast(1)
+                        true
+                    }
+                    addrTyping && k == AndroidKeyEvent.KEYCODE_PERIOD -> {
+                        typeAddr('.'); true
+                    }
+                    addrTyping && k == AndroidKeyEvent.KEYCODE_SEMICOLON -> {
+                        typeAddr(':'); true
                     }
                     else -> false
                 }
@@ -359,7 +405,11 @@ private fun TvHome(onSettings: () -> Unit) {
                 ServerPill(server)
                 Spacer(Modifier.weight(1f))
                 // 顶栏「＋」：控制码收进弹窗（桌面端顶栏那颗「＋」、手机端同一位置）
-                TvKey(icon = Icons.Outlined.Add, modifier = Modifier.focusRequester(addFocus)) { codeSheet = true }
+                TvKey(icon = Icons.Outlined.Add, modifier = Modifier.focusRequester(addFocus)) {
+                    // 每次打开都从控制码模式起步（上次填的地址留着，方便改一个数字重试）
+                    addMode = AddMode.CODE
+                    codeSheet = true
+                }
             }
             Spacer(Modifier.height(18.dp))
             Text(
@@ -440,6 +490,12 @@ private fun TvHome(onSettings: () -> Unit) {
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Spacer(Modifier.height(10.dp))
+                // 发现层收不到对方的时候（不同子网、对方设成「只接收」不广播）只剩这一条路
+                TvKey(label = stringResource(R.string.tv_use_addr), wide = true) {
+                    addMode = AddMode.ADDR
+                    codeSheet = true
+                }
+                Spacer(Modifier.height(10.dp))
             }
             LazyColumn(
                 Modifier.weight(1f, fill = false),
@@ -483,12 +539,20 @@ private fun TvHome(onSettings: () -> Unit) {
             busy = busy,
             error = error,
             pairing = pairingFor != null,
+            addrMode = addMode == AddMode.ADDR && pairingFor == null,
+            addr = addr,
             firstKey = firstKey,
             onType = { type(it) },
-            onDropLast = { code = code.dropLast(1); error = null },
-            onConnect = { connect(code) },
+            onTypeAddr = { typeAddr(it) },
+            onMode = { addMode = it; error = null },
+            onDropLast = {
+                // 退格键回哪儿：弹窗停在哪个模式就退哪个，不然地址模式下按退格会静默什么都不做
+                if (addMode == AddMode.ADDR && pairingFor == null) addr = addr.dropLast(1) else code = code.dropLast(1)
+                error = null
+            },
+            onConnect = { if (addMode == AddMode.ADDR && pairingFor == null) connectAddr() else connect(code) },
             // 关弹窗就是放弃这次连接：配对模式一并退掉，不然下次打开还会拿输的码去配上次那台
-            onDismiss = { codeSheet = false; code = ""; error = null; pairingFor = null },
+            onDismiss = { codeSheet = false; code = ""; addr = ""; error = null; pairingFor = null; addMode = AddMode.CODE },
         )
     }
 
@@ -643,8 +707,17 @@ private fun TvDeviceCard(
 }
 
 /**
- * 控制码弹窗：顶栏「＋」唤起。首页不再常驻输入框——和桌面端把添加设备收进 `AddDialog`、
+ * 添加设备的两种输入：[CODE] 控制码（6 位，走服务器中转），[ADDR] 手动输入的局域网地址（直连）。
+ * 对方不在同一个发现层里时（子网不同、对方是「只接收」不广播），只有 [ADDR] 还能连过去。
+ */
+private enum class AddMode { CODE, ADDR }
+
+/**
+ * 控制码 / 局域网地址弹窗：顶栏「＋」唤起。首页不再常驻输入框——和桌面端把添加设备收进 `AddDialog`、
  * 手机端收进顶栏「＋」的 sheet 是同一个动作。遥控器的数字键照样能直接输。
+ *
+ * 地址模式只用自绘键盘：电视上不保证有输入法，系统输入框在没 IME 的机器上等于没法用。
+ * 键盘比控制码多一行 `.0:`——地址要靠这两个符号。
  */
 @Composable
 private fun TvCodeSheet(
@@ -652,8 +725,12 @@ private fun TvCodeSheet(
     busy: Boolean,
     error: String?,
     pairing: Boolean,
+    addrMode: Boolean,
+    addr: String,
     firstKey: FocusRequester,
     onType: (Char) -> Unit,
+    onTypeAddr: (Char) -> Unit,
+    onMode: (AddMode) -> Unit,
     onDropLast: () -> Unit,
     onConnect: () -> Unit,
     onDismiss: () -> Unit,
@@ -669,46 +746,91 @@ private fun TvCodeSheet(
                         val k = e.key.nativeKeyCode
                         when {
                             k in AndroidKeyEvent.KEYCODE_0..AndroidKeyEvent.KEYCODE_9 -> {
-                                onType('0' + (k - AndroidKeyEvent.KEYCODE_0)); true
+                                val d = '0' + (k - AndroidKeyEvent.KEYCODE_0)
+                                if (addrMode) onTypeAddr(d) else onType(d)
+                                true
                             }
                             k in AndroidKeyEvent.KEYCODE_NUMPAD_0..AndroidKeyEvent.KEYCODE_NUMPAD_9 -> {
-                                onType('0' + (k - AndroidKeyEvent.KEYCODE_NUMPAD_0)); true
+                                val d = '0' + (k - AndroidKeyEvent.KEYCODE_NUMPAD_0)
+                                if (addrMode) onTypeAddr(d) else onType(d)
+                                true
                             }
                             k == AndroidKeyEvent.KEYCODE_DEL -> {
                                 onDropLast(); true
+                            }
+                            // 地址里的两个符号：外接键盘的 `.`（小键盘的 `.` 是 NUMPAD_DECIMAL）和 `:`
+                            addrMode && (k == AndroidKeyEvent.KEYCODE_PERIOD || k == AndroidKeyEvent.KEYCODE_NUMPAD_DOT) -> {
+                                onTypeAddr('.'); true
+                            }
+                            addrMode && k == AndroidKeyEvent.KEYCODE_SEMICOLON -> {
+                                onTypeAddr(':'); true
                             }
                             else -> false
                         }
                     }
             ) {
                 Text(
-                    stringResource(if (pairing) R.string.pairing_title else R.string.tv_enter_code),
+                    stringResource(
+                        when {
+                            pairing -> R.string.pairing_title
+                            addrMode -> R.string.tv_enter_addr
+                            else -> R.string.tv_enter_code
+                        },
+                    ),
                     style = MaterialTheme.typography.titleLarge,
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    stringResource(if (pairing) R.string.pairing_hint else R.string.tv_enter_code_hint),
+                    stringResource(
+                        when {
+                            pairing -> R.string.pairing_hint
+                            addrMode -> R.string.tv_enter_addr_hint
+                            else -> R.string.tv_enter_code_hint
+                        },
+                    ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                 )
                 Spacer(Modifier.height(14.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    for (i in 0 until 6) {
-                        if (i == 3) Spacer(Modifier.width(8.dp))
+                    if (addrMode) {
+                        // 地址是一整串，不是一格一位：宽度跟着内容长（长了字号缩一档，别顶出弹窗）
                         val cell = RoundedCornerShape(12.dp)
                         Box(
                             Modifier
-                                .size(width = 50.dp, height = 56.dp)
-                                // 格子只放一位数字，不需要圆角裁剪：裁了只会把 2dp 高亮描边削掉一半
+                                .width((addr.length.coerceIn(12, 26) * 14 + 44).dp)
+                                .height(56.dp)
                                 .background(MaterialTheme.colorScheme.surfaceContainerHighest, cell)
-                                .border(
-                                    2.dp,
-                                    if (error != null) MaterialTheme.colorScheme.error else if (i == code.length) MaterialTheme.colorScheme.primary else Color.Transparent,
-                                    cell,
-                                ),
-                            contentAlignment = Alignment.Center,
+                                .border(2.dp, if (error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary, cell)
+                                .padding(horizontal = 14.dp),
+                            contentAlignment = Alignment.CenterStart,
                         ) {
-                            Text(code.getOrNull(i)?.toString() ?: "", fontFamily = Mono, fontSize = 30.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                addr,
+                                fontFamily = Mono,
+                                fontSize = if (addr.length > 20) 18.sp else 22.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                            )
+                        }
+                    } else {
+                        for (i in 0 until 6) {
+                            if (i == 3) Spacer(Modifier.width(8.dp))
+                            val cell = RoundedCornerShape(12.dp)
+                            Box(
+                                Modifier
+                                    .size(width = 50.dp, height = 56.dp)
+                                    // 格子只放一位数字，不需要圆角裁剪：裁了只会把 2dp 高亮描边削掉一半
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHighest, cell)
+                                    .border(
+                                        2.dp,
+                                        if (error != null) MaterialTheme.colorScheme.error else if (i == code.length) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                        cell,
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(code.getOrNull(i)?.toString() ?: "", fontFamily = Mono, fontSize = 30.sp, fontWeight = FontWeight.SemiBold)
+                            }
                         }
                     }
                     if (busy) {
@@ -719,29 +841,57 @@ private fun TvCodeSheet(
                 Text(
                     error ?: "",
                     color = if (error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    modifier = Modifier.padding(top = 6.dp).height(22.dp),
+                    // 地址模式的提示是整句中文（格式错 / 连不上），一行装不下
+                    maxLines = 2,
+                    modifier = Modifier.padding(top = 6.dp).heightIn(min = 22.dp),
                 )
                 Spacer(Modifier.height(6.dp))
-                // 数字键盘
-                val rows = listOf("123", "456", "789")
+                // 数字键盘（地址模式多一行 `.0:`）
+                val rows = if (addrMode) listOf("123", "456", "789", ".0:") else listOf("123", "456", "789")
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     rows.forEachIndexed { r, row ->
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             row.forEachIndexed { c, d ->
-                                TvKey(d.toString(), if (r == 0 && c == 0) Modifier.focusRequester(firstKey) else Modifier) { onType(d) }
+                                TvKey(d.toString(), if (r == 0 && c == 0) Modifier.focusRequester(firstKey) else Modifier) {
+                                    if (addrMode) onTypeAddr(d) else onType(d)
+                                }
                             }
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         TvKey(icon = Icons.AutoMirrored.Outlined.Backspace) { onDropLast() }
-                        TvKey("0") { onType('0') }
-                        TvKey(stringResource(R.string.connect), accent = true, enabled = code.length == 6 && !busy, wide = true) { onConnect() }
+                        if (addrMode) {
+                            // 地址不等六位，也就不自动连：输完自己按「连接」（半截地址连过去只会白等一轮）
+                            TvKey(stringResource(R.string.connect), accent = true, enabled = addr.isNotEmpty() && !busy, wide = true) { onConnect() }
+                        } else {
+                            TvKey("0") { onType('0') }
+                            TvKey(stringResource(R.string.connect), accent = true, enabled = code.length == 6 && !busy, wide = true) { onConnect() }
+                        }
                     }
+                }
+                // 两种模式互相切换：配对（对方要配对码）时只有控制码，不给切
+                if (!pairing) {
+                    Spacer(Modifier.height(10.dp))
+                    TvKey(
+                        label = stringResource(if (addrMode) R.string.tv_use_code else R.string.tv_use_addr),
+                        wide = true,
+                    ) { onMode(if (addrMode) AddMode.CODE else AddMode.ADDR) }
                 }
             }
         }
     }
+}
+
+/**
+ * 局域网直连失败时说什么。Rust 那边把「地址解析不了」也报成 `failed` + 英文 `bad address: …`，
+ * 在电视上直接抖一句英文没人看得懂，所以拆开：`detail` 里是 bad address = 地址填错，
+ * 其余（超时、连不上、对方不在）都是"地址没错但没连上"。
+ */
+private fun lanProblem(ctx: Context, p: Problem): String = when {
+    p.detail?.contains("bad address") == true -> ctx.getString(R.string.lan_addr_invalid)
+    // 对方不认这台（要配对 / 身份变了）：这条走原来的提示，`PairingAsk` 会接着把配对码流程拉起来
+    p.needsPairing -> Messages.problem(ctx, p)
+    else -> ctx.getString(R.string.lan_addr_unreachable)
 }
 
 /** 设备卡封面底：真壁纸还没拿到时，用这台电脑那套系统的渐变（对应桌面端 Cover 的 gradient 档） */

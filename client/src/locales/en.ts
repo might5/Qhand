@@ -343,6 +343,7 @@ const en: Record<MsgKey, Msg> = {
   // Whether the computer is registered on the server right now; not the same as awake or online network
   "devices.online": "Online",
   "devices.away": "Offline",
+  "devices.checking": "Checking",
   "devices.known": "My devices: {name}",
 
   "preset.saver": "Data saver",

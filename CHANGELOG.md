@@ -3,6 +3,25 @@
 格式：每个版本一节，标题写成 `## vX.Y.Z` 或 `## vX.Y.Z-rc.N`。
 发布时 `.github/workflows/release.yml` 会把与 tag 同名的那一节插到 Release 说明的最前面，所以标题必须和 tag 完全一致。
 
+## v1.0.1-rc.7 — 2026-12-27
+
+桌面端控制台那条链路不再跟着窗口一起生灭：开窗之前就先连上，关窗之后还留十分钟，于是「我的设备」上的在线状态点在打开控制台的那一刻就是对的，不用再干等十几秒；电视端在收不到对方广播时可以手动输入局域网地址直连，悬浮菜单上的点击也不会再穿透到下面的画面。
+
+### 变更
+
+- **控制端链路常驻化**（`client/src-tauri/src/live.rs`，新增 199 行）：以前这条链路是控制台窗口的私有物——`console.rs:66` 要等第一次取 `console_url` 才 bind 监听，窗口一关 `crates/qhand-link/src/controller/mod.rs` 的 `impl Drop` 直接 `task.abort()`，下次开窗得从头连服务器、再问一遍在线状态（实测窗口 + WebKit 固定开销约 0.6 秒，冷 DNS 下首屏 `connected` 落在 2 秒之后）。现在链路跟着 App 进程走：`Live` 持有 `Arc<ControllerService>`，`open_console` 并行预热，窗口连上来时只是观察者；关窗后链路再留 `KEEP = 10 分钟`，这段时间里重开是现成的，一直没人用就回收，免得托盘里只剩个图标还一直连着中转服务器。
+- **在线状态从轮询改成订阅**：`qhand-link/src/controller/mod.rs` 新增 `watch_presence` / `unwatch_presence` / `set_presence`（+134/-24），盯着的那几台由服务器推上线、下线；`crates/qhand-link/src/console.rs` 的 `Call::WatchPresence` / `Call::UnwatchPresence` 与 `Out::Presence` 对应（+208/-46），`client/src-tauri/src/console.rs` 把推送接到前端（+17/-6）。桌面端删掉 `PRESENCE_EVERY_MS = 12_000` 的轮询，`ConnectView.tsx` 的 `usePresence` 改为订阅，回答是服务最近知道的那一份——窗口刚打开、链路早就连着的时候，状态点在第一次渲染就是准的。
+- **状态点三态**：`Record<string, boolean | null>`——`null` 表示还没确认，界面上不摆点；服务器连不上同样留白。「问不到」不再被渲染成「对方关机了」。`api.ts` 增加 `watchPresence` / `unwatchPresence` / `onPresence`，`styles.css` 与 `zh.ts` / `en.ts` 补对应样式与文案。
+- **电视端手动输入局域网地址**：`LanAddr.kt` 新增（68 行，`parse`、`DEFAULT_PORT = 60000`、`MAX_LENGTH = 48`），`TvActivity.kt` 的控制码弹窗加 `AddMode { CODE, ADDR }` 双模式（+216/-33）：`tv_use_addr` / `tv_use_code` 切换、`typeAddr` 与 `type` 按模式分流、`.` 与 `:` 直接按、`connectAddr` 走直连；发现层一个设备都收不到时，「附近」页补上手动入口，失败按 `lanProblem()` 说清是地址不合法还是连不上；`strings.xml` 与 `values-zh/strings.xml` 各加 6 条文案。
+- **电视端悬浮菜单点击不再穿透**：`RemoteView.kt`（+48/-5）与 `TvSession.kt`（+9/-3）修正菜单层的点击归属，点菜单不再落到下面的画面上。
+- **中转服务器无需更新**：`server/src/broker/registry.rs`、`crates/qhand-mobile`、`ios/native` 本轮均未改动，移动端（iOS / Android 的控制端链路在进程启动时就建好）本来不受这个问题影响。
+
+### 说明
+
+- versionCode 1000107（1.0.1-rc.7）比 rc.6 的 1000106 大，可直接覆盖升级。
+- 常驻链路靠 `Live::key` 比对身份：`config.toml` 里的控制台密钥若没写成磁盘，每次开窗会重建身份退回冷启动；`switch_services` 的重读路径在保存失败时可能重复写入密钥（上限 32 把），属遗留风险，本次未改。
+- 本次未做真机端到端复测，先按构建产物验证首屏状态点与实际连接耗时。
+
 ## v1.0.1-rc.6 — 2026-12-27
 
 局域网「附近」不再把本机自己列成"另一台设备"（Windows 机器级安装时最明显：被控端跑在 SYSTEM 服务里，界面进程解不开它的私钥，于是认不出自家广播），打开控制台首屏的在线状态点也不再空等十几秒；iOS「我的设备」卡片的状态点与 ⋯ 菜单换到和桌面端一致的位置。

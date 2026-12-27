@@ -350,6 +350,7 @@ export default {
   // 在不在线：问的是「这台电脑此刻在服务器上登记着没有」，不等于它醒着或者网络好
   "devices.online": "在线",
   "devices.away": "不在线",
+  "devices.checking": "正在确认",
   "devices.known": "我的设备：{name}",
 
   // 画质预设

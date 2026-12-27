@@ -212,6 +212,10 @@ pub enum Frontend {
 /// 服务器通知：控制码为 `code` 的被控端重新上线了，在等它的会话（[`Problem::HostOffline`]）现在重连
 pub type HostOnline = Arc<dyn Fn(u32) + Send + Sync>;
 
+/// 在线状态的答案交给谁（界面）：每次有变化交一份现在在线的控制码（见 [`ControllerService::set_presence`]
+/// 与 [`ControllerService::watch_presence`]）
+pub type Presence = Arc<dyn Fn(&[u32]) + Send + Sync>;
+
 /// 界面对一个会话的操作。JSON：`{"cmd": "input", "sid": 1, "events": [{"type": "releaseAll"}]}`，三种界面一样
 /// （桌面版和网页版经 WebSocket，见 [`crate::console`]；Android 经 JNI）。
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -450,6 +454,13 @@ struct Inner {
     next_req: AtomicU32,
     next_sid: AtomicU32,
     host_online: HostOnline,
+    /// 界面要盯着的设备（"我的设备"上的状态点，见 [`ControllerService::watch_presence`]）：
+    /// 服务器记住它们，上线、下线都推一条过来（[`ServerMsg::HostOnline`]）；重连之后按它再问一遍
+    watching: Mutex<Vec<Look>>,
+    /// 最近一次问到的答案（`None`：还没问到过，界面按"正在确认"显示）
+    presence_last: Mutex<Option<Vec<u32>>>,
+    /// 答案往哪送（界面），见 [`ControllerService::set_presence`]
+    presence: Mutex<Presence>,
 }
 
 pub struct ControllerService {
@@ -472,6 +483,28 @@ pub struct SessionInfo {
     pub safety: String,
 }
 
+impl Inner {
+    /// 服务器说这台被控端上线了：在等它的会话该重连了（[`HostOnline`]），
+    /// "我的设备"上那颗状态点也从不在线变成在线（见 [`ControllerService::watch_presence`]）
+    fn host_online(&self, code: u32) {
+        (self.host_online)(code);
+        let online = {
+            let mut last = self.presence_last.lock().unwrap();
+            let Some(online) = last.as_mut() else {
+                // 还没问过（刚订阅、刚连上）：马上就会问一遍，那一次的结果里已经有它了
+                return;
+            };
+            if online.contains(&code) {
+                return;
+            }
+            online.push(code);
+            online.clone()
+        };
+        let presence = self.presence.lock().unwrap().clone();
+        presence(&online);
+    }
+}
+
 impl ControllerService {
     /// 在 `rt` 上启动服务：连接服务器并在掉线后自动重连，连接状态的变化通过 `report` 通知，
     /// 在等的被控端上线了通过 `host_online` 通知。`identity` 是本机的身份（平台保存，见模块说明的"端到端加密"）。
@@ -492,6 +525,9 @@ impl ControllerService {
             next_req: AtomicU32::new(0),
             next_sid: AtomicU32::new(0),
             host_online,
+            watching: Mutex::default(),
+            presence_last: Mutex::default(),
+            presence: Mutex::new(Arc::new(|_: &[u32]| {})),
         });
         let task = rt.spawn(run(inner.clone(), report));
         Self { inner, task }
@@ -607,29 +643,31 @@ impl ControllerService {
     /// 判断"问的人本来就知道这个控制码"），所以只能问自己连上过、手上有凭证的设备；过期的凭证当作不在线。
     /// 服务器太老（不认识这条消息）时会超时（[`Problem::ServerTimeout`]），界面按"不知道"显示。
     pub async fn look(&self, items: Vec<Look>) -> Result<Vec<u32>, Problem> {
-        if items.is_empty() {
-            return Ok(Vec::new());
-        }
-        let live = self
-            .inner
-            .live
-            .lock()
-            .unwrap()
-            .clone()
-            .ok_or(Problem::NotConnected)?;
-        let req_id = self.inner.next_req.fetch_add(1, Ordering::Relaxed);
-        let (otx, orx) = oneshot::channel();
-        live.looks.lock().unwrap().insert(req_id, otx);
-        let _request = RequestGuard(live.looks.clone(), req_id);
-        live.tx
-            .try_send(ClientMsg::Look { req_id, items })
-            .map_err(|_| server_gone())?;
-        // 比发起会话短：这只是给界面画个状态点，不值得让界面等下去
-        match tokio::time::timeout(Duration::from_secs(5), orx).await {
-            Ok(Ok(online)) => Ok(online),
-            Ok(Err(_)) => Err(server_gone()),
-            Err(_) => Err(Problem::ServerTimeout),
-        }
+        ask(&self.inner, items).await
+    }
+
+    /// 在线状态的答案交给谁（见 [`Presence`]）：每次有变化（服务器推来的、重新问到的）都交一份。
+    /// 界面接上、断开时各换一次（断开时换成什么都不做的，免得往已经关掉的连接上写）
+    pub fn set_presence(&self, presence: Presence) {
+        *self.inner.presence.lock().unwrap() = presence;
+    }
+
+    /// 盯着这几台（"我的设备"上的状态点）：交给服务器，它记住，之后它们上线、下线都由它推过来
+    /// （[`ServerMsg::HostOnline`]，见 [`Self::set_presence`]），界面不用再一遍遍地自己问。
+    ///
+    /// 回答是最近知道的那一份（`None`：还没问到过，界面按"正在确认"显示），同时马上重新问一遍——
+    /// 上一次订阅之后错过的变化得补上。控制台重新连上来（窗口重开）时也走这一条，
+    /// 所以状态点在开窗的那一刻就是对的，不用等第一轮询问回来。
+    pub fn watch_presence(&self, items: Vec<Look>) -> Option<Vec<u32>> {
+        *self.inner.watching.lock().unwrap() = items;
+        refresh_presence(&self.inner);
+        self.inner.presence_last.lock().unwrap().clone()
+    }
+
+    /// 不再盯着任何设备（控制台关掉了、界面关了"我的设备"）：服务器那头不用再推，答案也不再交出去
+    pub fn unwatch_presence(&self) {
+        self.inner.watching.lock().unwrap().clear();
+        *self.inner.presence_last.lock().unwrap() = None;
     }
 
     /// 局域网上直接连 `addr` 上的被控端（见 [`crate::lan`]）：不经过服务器，也没有服务器分配的控制码。
@@ -1145,6 +1183,52 @@ fn server_gone() -> Problem {
     }
 }
 
+/// 问服务器这几台在不在线（见 [`ControllerService::look`]）
+async fn ask(inner: &Arc<Inner>, items: Vec<Look>) -> Result<Vec<u32>, Problem> {
+    if items.is_empty() {
+        return Ok(Vec::new());
+    }
+    let live = inner.live.lock().unwrap().clone().ok_or(Problem::NotConnected)?;
+    let req_id = inner.next_req.fetch_add(1, Ordering::Relaxed);
+    let (otx, orx) = oneshot::channel();
+    live.looks.lock().unwrap().insert(req_id, otx);
+    let _request = RequestGuard(live.looks.clone(), req_id);
+    live.tx
+        .try_send(ClientMsg::Look { req_id, items })
+        .map_err(|_| server_gone())?;
+    // 比发起会话短：这只是给界面画个状态点，不值得让界面等下去
+    match tokio::time::timeout(Duration::from_secs(5), orx).await {
+        Ok(Ok(online)) => Ok(online),
+        Ok(Err(_)) => Err(server_gone()),
+        Err(_) => Err(Problem::ServerTimeout),
+    }
+}
+
+/// 把盯着的那几台重新问一遍，答案交给界面（见 [`ControllerService::watch_presence`]）：
+/// 订阅的时候、每次连上服务器之后都要问——链路不在的那段时间里谁上线谁下线，服务器不会补发
+fn refresh_presence(inner: &Arc<Inner>) {
+    let items = inner.watching.lock().unwrap().clone();
+    if items.is_empty() {
+        return;
+    }
+    let inner = inner.clone();
+    // 先拿出运行时句柄：`spawn` 的参数里再用 `inner` 就成了"借着又搬走"
+    let rt = inner.rt.clone();
+    rt.spawn(async move {
+        let online = match ask(&inner, items).await {
+            Ok(online) => online,
+            // 链路还没连上：连上那一刻还会再问一遍（见 `connect_once`），这里不用重试
+            Err(e) => {
+                debug!("asking whether the devices are online failed: {e:?}");
+                return;
+            }
+        };
+        *inner.presence_last.lock().unwrap() = Some(online.clone());
+        let presence = inner.presence.lock().unwrap().clone();
+        presence(&online);
+    });
+}
+
 impl Drop for ControllerService {
     fn drop(&mut self) {
         for (_, s) in self.inner.sessions.lock().unwrap().drain() {
@@ -1191,6 +1275,8 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
     });
     report(ServerState::Connected);
     info!("controller connected to the server");
+    // 又连上了：界面盯着的那几台重新问一遍（掉线那段时间里的上下线服务器不会补发）
+    refresh_presence(inner);
 
     let mut send = sig.send;
     let mut recv = sig.recv;
@@ -1216,7 +1302,7 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
                 }
                 ServerMsg::HostOnline { code } => {
                     info!(code, "a host we were waiting for is back");
-                    (inner.host_online)(code);
+                    inner.host_online(code);
                 }
                 ServerMsg::Looked { req_id, online } => {
                     if let Some(tx) = looks.lock().unwrap().remove(&req_id) {

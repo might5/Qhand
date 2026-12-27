@@ -623,31 +623,32 @@ function osLabel(os: string): string {
 /** 超过这么多台时显示搜索框 */
 const SEARCH_FROM = 7;
 
-/** 「我的设备」问一次在线状态的间隔：面板停在首页时按这个周期问（12 秒，用户选的是 10–15 秒） */
-const PRESENCE_EVERY_MS = 12_000;
-
 /**
  * 「我的设备」里这几台在不在线（控制码 → 在不在）。
  *
- * 问的是服务器上「这台电脑此刻登记着没有」（见 api.look），不发起会话、不唤醒被控端。
- * 面板一挂上就问一次（api.look 内部会等连接开起来，见 ConsoleLink.waitOpen），
- * 服务器连上的那一刻再补问一次：打开控制台就能看到状态点，不用等下一轮轮询。
- * 只在这块面板挂在首页时才问：换到会话标签页时 `ConnectView` 整个卸载，这个订阅跟着停；
- * 窗口在后台（最小化、被别的窗口挡住）时也停，回来时立刻补问一次。
+ * 问的是服务器上「这台电脑此刻登记着没有」（见 api.watchPresence），不发起会话、不唤醒被控端。
+ * 订阅之后不再自己轮询：它们上线、下线都由服务器推过来（api.onPresence）——这正是原来那颗点
+ * 迟迟不亮的原因（要等下一轮轮询，而第一轮多半赶上 WS 还在握手）。
  *
+ * 面板一挂上就订阅（api.watchPresence 内部会等连接开起来，见 ConsoleLink.waitOpen），
+ * 回答是服务最近知道的那一份，所以窗口刚打开、链路早就连着的时候，状态点在第一次渲染就是对的。
+ * 链路掉线重连、或者 WebView 被挂起期间漏了推送，都由服务在重新连上后补问一遍并发过来；
+ * 窗口从后台回来时再订阅一次（幂等），免得漏掉那段时间的推送。
+ *
+ * 只在这块面板挂在首页时订阅：换到会话标签页时 `ConnectView` 整个卸载，订阅跟着取消。
+ *
+ * 每台有重连凭证的设备都有一个值，三种：`true` 在线、`false` 不在线、`null` 还没问到（刚订阅、
+ * 服务器还在重连）——界面上分别是「在线」「不在线」「正在确认」，不会一开窗就空着那颗点。
  * 没有重连凭证的设备问不出来（必须验过凭证服务器才肯答，否则 6 位码就成了免费的名录），
- * 它们不在返回值里，界面上也就不摆状态点；服务器连不上或超时同样留白——宁可不显示，
- * 也不要让人把「问不到」看成「对方关机了」。
+ * 它们的码不在返回值里，界面上也就不摆状态点：宁可不说，也不要让人把「问不到」看成「对方关机了」。
  */
-function usePresence(devices: SavedDevice[]): Record<string, boolean> | null {
+function usePresence(devices: SavedDevice[]): Record<string, boolean | null> | null {
   /** 问了哪几台：设备列表变了才重来（devices 每次 store 更新都是新数组，不能直接当依赖） */
   const asked = devices
     .filter((d) => d.resume)
-    .map((d) => d.code)
+    .map((d) => deviceKey(d))
     .join(",");
-  const [online, setOnline] = useState<Record<string, boolean> | null>(null);
-  /** 服务器连着没有：打开控制台的那一刻 WS 还在握手，首轮多半问不到；连上的那一刻立刻补问，不等下一轮轮询 */
-  const linked = useStore((s) => s.server.state === "connected");
+  const [online, setOnline] = useState<Record<string, boolean | null> | null>(null);
 
   useEffect(() => {
     const list = store
@@ -659,29 +660,42 @@ function usePresence(devices: SavedDevice[]): Record<string, boolean> | null {
       return;
     }
     let alive = true;
-    const ask = async () => {
-      try {
-        const got = await api.look(list);
-        if (!alive) return;
-        const next: Record<string, boolean> = {};
-        for (const d of list) next[d.code] = got.includes(Number(d.code));
-        setOnline(next);
-      } catch {
-        // 服务器没连上 / 超时：留着上一次的结果（首轮就是留白），下一轮再问
+    /** 这些码现在的样子：都先摆成"还没问到"，问到过的立刻改成答案 */
+    const mark = (codes: number[] | null) => {
+      const next: Record<string, boolean | null> = {};
+      for (const d of list) {
+        const key = deviceKey(d);
+        next[key] = codes ? codes.includes(Number(d.code)) : (next[key] ?? null);
       }
+      setOnline(next);
     };
-    const tick = () => {
-      if (!document.hidden) void ask();
+    // 先摆上"正在确认"：链路还在重连时首轮问不到，这一下也能让卡片不空着
+    mark(null);
+    const off = api.onPresence((codes) => {
+      if (alive) mark(codes);
+    });
+    const watch = () => {
+      api
+        .watchPresence(list)
+        .then((last) => {
+          // null = 服务器还没问到过（它连上之后会自己推一份过来），这里保持"正在确认"
+          if (alive && last) mark(last);
+        })
+        .catch(() => {});
     };
-    void ask();
-    const timer = window.setInterval(tick, PRESENCE_EVERY_MS);
-    document.addEventListener("visibilitychange", tick);
+    watch();
+    const onVisible = () => {
+      if (!document.hidden) watch();
+    };
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       alive = false;
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", tick);
+      document.removeEventListener("visibilitychange", onVisible);
+      off();
+      // 面板不在首页了：服务器那头不用再推
+      void api.unwatchPresence().catch(() => {});
     };
-  }, [asked, linked]);
+  }, [asked]);
 
   return online;
 }
@@ -767,8 +781,8 @@ function MyDevicesPanel({ onOpen, busy, online }: { onOpen: (d: SavedDevice) => 
             key={deviceKey(d)}
             d={d}
             session={sessionOf(d)}
-            // 服务器说它在不在线：null = 问不到（没有凭证 / 服务器没连上 / 超时），那颗点就不摆
-            presence={presence?.[deviceKey(d)] ?? null}
+            // 服务器说它在不在线：null = 还没问到（摆"正在确认"），undefined = 这台没有凭证、问不了（不摆）
+            presence={presence ? presence[deviceKey(d)] : undefined}
             // 要经中转信令，服务器没连上就点不动
             disabled={busy || !online}
             // 正在连的那张卡自己得动起来：转圈 + 描边，别让用户以为这一下没点上
@@ -844,7 +858,8 @@ function DeviceCard({
   /** 已经打开的标签（点一下就切过去） */
   session: RemoteSession | undefined;
   /** 服务器说这台在不在线（见 usePresence）；null = 问不到，不摆状态 */
-  presence: boolean | null;
+  /** 在不在线：true 在线 / false 不在线 / null 还没问到（正在确认）/ undefined 问不了（没有凭证，不摆） */
+  presence: boolean | null | undefined;
   disabled: boolean;
   /** 这一台正在连（点下去之后、出结果之前）：卡片本身要有反应，否则点完像没点上 */
   connecting: boolean;
@@ -999,11 +1014,13 @@ function DeviceCard({
       )}
 
       {/* 没连着、也没在连的那台：服务器说它在不在线（见 usePresence）。
-          问不到时（没有凭证 / 服务器没连上 / 超时）干脆不摆：宁可不说，也不能让人把「问不到」看成「对方关机了」 */}
-      {!session && !connecting && presence !== null && (
-        <span className={`hc-state presence ${presence ? "on" : "off"}`}>
-          <span className={`dot ${presence ? "live" : "off"}`} />
-          {t(presence ? "devices.online" : "devices.away")}
+          三态：在线 / 不在线 / 还没问到（刚开窗、服务器还在重连）——最后这种摆"正在确认"，
+          别让那颗点空着，也别让人把"还没问到"看成"对方关机了"。
+          压根问不了的（没有重连凭证）传进来就是 undefined，不摆 */}
+      {!session && !connecting && presence !== undefined && (
+        <span className={`hc-state presence ${presence === null ? "waiting" : presence ? "on" : "off"}`}>
+          <span className={`dot ${presence === null ? "waiting" : presence ? "live" : "off"}`} />
+          {t(presence === null ? "devices.checking" : presence ? "devices.online" : "devices.away")}
         </span>
       )}
 

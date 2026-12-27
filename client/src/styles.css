@@ -6327,12 +6327,17 @@ html.os-linux .win-btn {
   pointer-events: none;
 }
 /* 「我的设备」里没连接的那台：服务器说它在不在线（见 ConnectView 的 usePresence）。
- * 和连着的状态胶囊同一处、同一形，底压淡一档——「正连着」比「在线但没连」更该抢眼 */
+ * 和连着的状态胶囊同一处、同一形，底压淡一档——「正连着」比「在线但没连」更该抢眼。
+ * 三种：在线（绿点）/ 不在线（红点）/ 还没问到（琥珀点脉动，见 .dot.waiting） */
 .hc-state.presence {
   background: rgb(0 0 0 / 26%);
 }
 .hc-state.presence .dot.off {
   background: var(--bad);
+}
+.hc-state.presence.waiting {
+  /* 还没问到：整颗胶囊也淡一档，别和"在线/不在线"这两个结论抢注意力 */
+  color: rgb(255 255 255 / 82%);
 }
 /* 右下角三点菜单：正圆深底，总是可点（远程操作不依赖 hover） */
 .hc-actions {

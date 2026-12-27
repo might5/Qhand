@@ -76,6 +76,8 @@ async fn run(socket: WebSocket, app: Arc<App>, peer: SocketAddr) {
         session: None,
         // 网页版没有本机进程可托付：解锁密码只能走控制台的 JSON（见 `ControllerMsg::Unlock`）
         publish: None,
+        // 网页版每条连接自己起一个控制端服务，没有常驻链路（见 `Setup::attached`）
+        attached: None,
     };
     match console::serve(socket, setup).await {
         Ok(()) => info!(%peer, "console closed"),

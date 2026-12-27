@@ -494,7 +494,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         // 本机浮层展开期间（电视的菜单）不能抓：抓住之后鼠标事件全进 [onCapturedPointerEvent]，
         // Compose 那层收不到点击，菜单里既没有光标也点不动
-        val want = gestures.relative && mouseSeen && hasWindowFocus() && editor == null && !showSystemPointer
+        val want = gestures.relative && mouseSeen && hasWindowFocus() && editor == null && !pointerForLocalUi
         if (want && !hasPointerCapture()) {
             requestPointerCapture()
             // 请求要过一帧才生效（也可能被系统拒掉），等一会儿再看抓没抓住
@@ -539,19 +539,45 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
      */
     var pointerUiArea: RectF? = null
 
-    /** 整屏都显示系统指针（电视展开菜单期间：菜单盖住画面，这段时间不操作画面） */
-    var showSystemPointer = false
+    /**
+     * 整屏的指针都归本机界面（电视展开菜单期间：菜单盖住画面，这段时间不操作画面）
+     *
+     * 两件事一起做，缺一不可：
+     * 1. 系统指针看得见 —— 不然菜单里没有光标，鼠标只能盲点；
+     * 2. 指针事件一条都不发给对方 —— 菜单是 Compose 画的，它的点击靠窗口的触摸分发（`ACTION_DOWN` / `UP`），
+     *    那一路确实会被 Compose 命中并从 [RemoteView] 手里拿走；但鼠标左键按下还会额外发一个
+     *    `ACTION_BUTTON_PRESS` / `ACTION_BUTTON_RELEASE`，这类事件走的是 `dispatchGenericMotionEvent`，
+     *    ViewGroup 只按几何位置分发给子视图，**不经过 Compose 的命中测试**，而 [RemoteView] 是全屏的，
+     *    于是照收不误：同一次点击既点了菜单，又经 [onInput] 发给了对方（点菜单选项就等于顺手点了电脑一下）。
+     *    悬停（[onGenericMotionEvent] 里的 `ACTION_HOVER_MOVE`）同理，菜单开着时光标一路推给对方。
+     */
+    var pointerForLocalUi = false
         set(value) {
             if (field == value) return
             field = value
+            // 按住左键 / 手指的时候开关了菜单：先把本机这边记着的都松开，别让对方一直按着
+            if (value) releasePointerToLocal()
             // 展开立刻放开抓着的鼠标、收起再按需抓回去（见 [updateCapture]），光标要马上出现 / 消失
             updateCapture()
         }
 
+    /** 指针改归本机界面时收拾现场：正在按的键、正在拖的手势、还没滚完的滚轮，全部就地了结 */
+    private fun releasePointerToLocal() {
+        gestures.cancel()
+        freeIds.clear()
+        game.releaseAll()
+        smooth.cancel()
+        val events = ArrayList<Any>()
+        for ((bit, name) in MOUSE_BUTTONS) if (mouseButtons and bit != 0) events += Input.button(name, false)
+        mouseButtons = 0
+        if (events.isNotEmpty()) host.onInput(events, true)
+        updateRelative()
+    }
+
     private val windowOffset = IntArray(2)
 
     override fun onResolvePointerIcon(event: MotionEvent, pointerIndex: Int): PointerIcon? {
-        if (interactive && showCursor && editor == null && !showSystemPointer) {
+        if (interactive && showCursor && editor == null && !pointerForLocalUi) {
             val x = event.getX(pointerIndex)
             val y = event.getY(pointerIndex)
             if (content.contains(x, y) && !overUi(x, y)) return hiddenIcon
@@ -567,7 +593,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
     }
 
     override fun onCapturedPointerEvent(e: MotionEvent): Boolean {
-        if (!interactive) return false
+        if (!interactive || pointerForLocalUi) return false
         if (e.actionMasked == MotionEvent.ACTION_SCROLL) {
             scroll(e)
             return true
@@ -654,6 +680,9 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (!interactive) return false
+        // 本机浮层展开期间（电视的菜单）指针全归本机界面：一个事件都不处理、也不消费，
+        // 让窗口这一层的 Compose 命中测试照常点到菜单上（见 [pointerForLocalUi]）
+        if (pointerForLocalUi) return false
         editor?.let {
             edit(it, e)
             return true
@@ -801,6 +830,9 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         if (!interactive || !e.isFromSource(InputDevice.SOURCE_CLASS_POINTER)) return super.onGenericMotionEvent(e)
         // 编辑方案时不操作对方
         if (editor != null) return true
+        // 本机浮层展开期间：悬停 / 滚轮 / 鼠标按键都不再推给对方（见 [pointerForLocalUi]）。
+        // 这里不返回 true —— 不消费，事件继续往窗口这一层走，Compose 该收的悬停照样收得到
+        if (pointerForLocalUi) return super.onGenericMotionEvent(e)
         when (e.actionMasked) {
             MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
                 moveMouse(e)
@@ -869,6 +901,10 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
     /** 外接鼠标：位置一一对应（相对移动时发移动量），按键原样发过去 */
     private fun mouse(e: MotionEvent): Boolean {
+        // 落在本机浮层（电视的悬浮球）上的那一下归本机：不消费，留在窗口这一层由 Compose 处理。
+        // 只挡「按下」—— 按下在球外、松手时滑进球里的那一下仍要照常发出去，否则对方会一直按着这个键
+        val down = e.actionMasked == MotionEvent.ACTION_DOWN || e.actionMasked == MotionEvent.ACTION_BUTTON_PRESS
+        if (down && overUi(e.x, e.y)) return false
         moveMouse(e)
         mouseButtons(e)
         return true
@@ -880,6 +916,8 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
      */
     fun mouseButton(right: Boolean, down: Boolean): Boolean {
         if (!interactive) return false
+        // 菜单盖着画面时右键归本机（返回 false：交给本机这一层把菜单收起来），别顺手点对方一下
+        if (pointerForLocalUi) return false
         host.onInput(listOf(Input.button(if (right) Input.RIGHT else Input.LEFT, down)), true)
         return true
     }

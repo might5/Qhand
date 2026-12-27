@@ -5,8 +5,8 @@
 //!
 //! * 只监听 127.0.0.1，控制台第一次要地址（`console_url` 命令）时才开始监听；
 //! * 地址里带着随机的令牌，只有控制台页面拿得到；还只接受控制台页面的 Origin：本机的其它程序、浏览器里的网页都连不上来；
-//! * 每条连接就是一个控制台，有自己的控制端服务和到中转服务器的连接（状态也报给托盘）；切回被控端或关掉控制台时一起断开。
-//!   本机的被控端不受影响，一直运行；
+//! * 每条连接就是一个控制台，看的是 App 进程里那条常驻的控制端链路（见 [`crate::live`]）：连接状态、在线状态都是现成的，
+//!   窗口关掉链路也不断（切回被控端、关掉控制台只是拆掉这条 WebSocket）。本机的被控端不受影响，一直运行；
 //! * 控制台里换了服务器设置（见 [`config::set_server`]）时断开：控制台马上重新连上来，用新的设置连服务器，
 //!   它的会话自己重试。
 
@@ -25,8 +25,8 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::{self, Message};
 use tracing::{info, warn};
 
-use crate::status::{self, Mode};
-use crate::{AppState, clipboard, config};
+use crate::status::Mode;
+use crate::{AppState, clipboard, config, live};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -119,14 +119,19 @@ async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
     };
     let mut mode = state.hub.subscribe();
     let mut links = config::watch_link();
+    // 这条连接开着的时候算"链路有人在用"：断开之后它再留一会儿（见 `live::KEEP`）
+    let _in_use = live::InUse::new(&state.live);
     let setup = Setup {
         link: links.borrow_and_update().clone(),
         identity,
         info: serde_json::to_value(crate::app_info()).unwrap_or_default(),
-        report: Some(status::controller_reporter(&state.hub)),
+        // 常驻链路自己把状态报给托盘（见 `live`），这里不再报一遍
+        report: None,
         clipboard: Some(|| Box::new(clipboard::ClipSync::new())),
         session: session_guard(),
-        publish: Some(state.controller.clone()),
+        // 解锁密码要走 Tauri 命令直接找那个服务（见 `AppState::controller`）：常驻链路已经放好了
+        publish: None,
+        attached: Some(state.live.clone()),
     };
     let socket = ws
         .with(|m| future::ready(Ok::<_, tungstenite::Error>(to_tungstenite(m))))

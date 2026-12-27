@@ -74,6 +74,8 @@ type Incoming =
   | { type: "server"; state: ServerState }
   | { type: "event"; ch: number; event: SessionEvent }
   | { type: "hostOnline"; code: number }
+  /** 盯着的那几台现在哪几台在线（见 `Call::WatchPresence`）：上线、下线或者重新问过之后发一份 */
+  | { type: "presence"; online: number[] }
   /** 被控端要这里复制的文件（见 files.ts）：列出目录 */
   | { type: "fileList"; req: number; path: string[] }
   /** 读一块（二进制地答 `3 | req | 错误 | 数据`） */
@@ -124,6 +126,7 @@ export class ConsoleLink {
   private status: ServerState = { state: "connecting" };
   private statusListeners = new Set<(s: ServerState) => void>();
   private onlineListeners = new Set<(code: number) => void>();
+  private presenceListeners = new Set<(online: number[]) => void>();
   /** 到控制端服务的往返时间（毫秒，平滑后） */
   private rtt: number | null = null;
   /** 这里复制的文件（最新的在后面，见 files.ts） */
@@ -326,6 +329,9 @@ export class ConsoleLink {
       case "hostOnline":
         for (const l of this.onlineListeners) l(msg.code);
         return;
+      case "presence":
+        for (const l of this.presenceListeners) l(msg.online);
+        return;
       case "fileList":
         void this.answerList(msg.req, msg.path);
         return;
@@ -413,6 +419,11 @@ export class ConsoleLink {
     return () => void this.onlineListeners.delete(cb);
   }
 
+  onPresence(cb: (online: number[]) => void): () => void {
+    this.presenceListeners.add(cb);
+    return () => void this.presenceListeners.delete(cb);
+  }
+
   view(canvas: HTMLCanvasElement, out: ViewOutput): MediaView {
     const id = this.nextView++;
     const offscreen = canvas.transferControlToOffscreen();
@@ -451,6 +462,29 @@ export class ConsoleLink {
     if (items.length === 0) return [];
     await this.waitOpen(LOOK_WAIT_MS);
     return this.call<number[]>("look", { devices: items });
+  }
+
+  /**
+   * 盯着这几台（"我的设备"上的状态点）：交给服务器，之后它们上线、下线都由它推过来（`onPresence`），
+   * 界面不用再一遍遍地自己问。回答是最近知道的那一份（`null`：还没问到过，界面按"正在确认"显示）。
+   *
+   * 和 `look` 一样先等连接开起来：窗口刚打开的那一刻 WS 还在握手，不等的话这条订阅会落空，
+   * 状态点就要等到下次重新订阅才有答案
+   */
+  async watchPresence(devices: { code: string; resume: ResumeToken | null }[]): Promise<number[] | null> {
+    const items = devices.filter((d) => d.resume).map((d) => ({ code: d.code, resume: d.resume }));
+    if (items.length === 0) {
+      await this.unwatchPresence();
+      return null;
+    }
+    await this.waitOpen(LOOK_WAIT_MS);
+    return this.call<number[] | null>("watchPresence", { devices: items });
+  }
+
+  /** 不再盯着任何设备（界面关了"我的设备"）：没连上就什么都不用说，重连后服务那份订阅也跟着窗口的订阅重来 */
+  async unwatchPresence(): Promise<void> {
+    if (!this.connected) return;
+    await this.call("unwatchPresence");
   }
 
   async connect(

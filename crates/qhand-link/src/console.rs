@@ -44,6 +44,7 @@
 //!
 //! 控制台收到画面后发确认（累积确认，连着到的几帧只确认最后一帧），被控端的在途帧控制因此把这一段也算进去。
 
+use std::future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -55,7 +56,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::error::TrySendError;
-use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, broadcast, mpsc, watch};
 use tokio::task::JoinSet;
 use tracing::debug;
 
@@ -128,6 +129,22 @@ pub struct Setup {
     /// 桌面版：控制台的 Tauri 命令要直接找这个会话的控制端服务，解锁密码才不用走 JSON
     /// （见 [`ControllerService::unlock`] 与客户端的 `unlock` 命令）。开始服务时放进这个位置，控制台断开时清掉
     pub publish: Option<Arc<Mutex<Option<Arc<ControllerService>>>>>,
+    /// 桌面版：这条链路常驻在 App 进程里（见 [`Attached`]），控制台只是个观察者。给了就接管那个服务，
+    /// 不再自己起一个——窗口关掉链路也不断，下次开窗时连接状态和在线状态都已经有了
+    pub attached: Option<Arc<dyn Attached>>,
+}
+
+/// 常驻在宿主里的控制端链路（桌面版：`client/src-tauri` 的 `live`）：控制台连上来时接管它，只看不发。
+///
+/// 以前这条链路是控制台的私有物：窗口一关就停（[`Setup::publish`] 里那个服务随之 drop），
+/// 下次开窗要从头连服务器、再问一遍在线状态，界面上的状态点只能干等。现在它跟着 App 进程走。
+pub trait Attached: Send + Sync {
+    /// 现在这条链路（正停着——还没开过控制台、或者闲置太久被回收了——的时候是 `None`）
+    fn service(&self) -> Option<Arc<ControllerService>>;
+    /// 连接状态：现在的值，之后每次变化都会收到
+    fn watch_status(&self) -> watch::Receiver<ServerState>;
+    /// 在等的被控端上线了（见 [`HostOnline`]）：之后每次都会收到
+    fn watch_host_online(&self) -> broadcast::Receiver<u32>;
 }
 
 /// 见 [`Setup::session`]：会话结束时放开（drop）
@@ -154,6 +171,21 @@ impl Drop for Published {
             *slot.lock().unwrap() = None;
         }
     }
+}
+
+/// 界面问"这几台在不在线"时要问的那几台（[`Call::Look`]、[`Call::WatchPresence`]）：控制码认不出的、
+/// 没有重连凭证的都跳过（服务器不回答没凭证的询问，见 `ClientMsg::Look`），最多 [`MAX_LOOK`] 台
+fn look_items(devices: Vec<LookAsk>) -> Vec<Look> {
+    devices
+        .into_iter()
+        .take(MAX_LOOK)
+        .filter_map(|d| {
+            Some(Look {
+                code: parse_code(&d.code)?,
+                resume: d.resume?,
+            })
+        })
+        .collect()
 }
 
 /// 控制台发来的二进制画面确认 `1u8 | sid u32 LE | seq u32 LE | 第几路 u8` → `(sid, 第几路, seq)`。
@@ -245,6 +277,15 @@ pub enum Call {
         #[serde(default)]
         devices: Vec<LookAsk>,
     },
+    /// 盯着这几台（"我的设备"上的状态点，见 [`ControllerService::watch_presence`]）：交给服务器，之后
+    /// 它们上线、下线都由它推过来（`Out::Presence`），界面不用再一遍遍地自己问。回答是最近知道的那一份
+    /// （`null`：还没问到过，界面按"正在确认"显示），同时马上重新问一遍
+    WatchPresence {
+        #[serde(default)]
+        devices: Vec<LookAsk>,
+    },
+    /// 不再盯着任何设备（界面关了"我的设备"）
+    UnwatchPresence,
     /// 控制台这边复制了文件（用户选中的那几项）：公告给被控端（见模块说明的"剪贴板里的文件"）
     OfferFiles {
         sid: u32,
@@ -327,6 +368,11 @@ pub enum Out<'a> {
     HostOnline {
         code: u32,
     },
+    /// 盯着的那几台现在哪几台在线（见 [`ControllerService::watch_presence`]）：服务器推来一台新上线的、
+    /// 或者重新问了一遍之后发一份。界面按它更新"我的设备"上的状态点
+    Presence {
+        online: Vec<u32>,
+    },
     /// 被控端要控制台这边复制的文件：列出目录（答 `fileListed`）
     FileList {
         req: u32,
@@ -375,40 +421,70 @@ where
         }
     };
 
-    let _ = out.json(&Out::Server {
-        state: &ServerState::Connecting,
-    });
-    let report: Report = {
-        let out = out.clone();
-        let host = setup.report;
-        let last = Mutex::new(ServerState::Connecting);
-        Arc::new(move |s: ServerState| {
-            if let Some(r) = &host {
-                r(s.clone());
-            }
-            let mut last = last.lock().unwrap();
-            if *last != s {
-                let _ = out.json(&Out::Server { state: &s });
-                *last = s;
-            }
-        })
+    // 链路：常驻的那个（桌面版，见 [`Setup::attached`]）或者现在给这条连接起一个
+    let attached = setup.attached.clone();
+    let svc = match &attached {
+        // 常驻链路：连接状态是现成的，直接报现在的值（可能已经连上了），界面不用从"正在连接"开始等
+        Some(a) => {
+            let svc = a
+                .service()
+                .ok_or_else(|| anyhow!("the controller service isn't running"))?;
+            let now = a.watch_status().borrow().clone();
+            let _ = out.json(&Out::Server { state: &now });
+            svc
+        }
+        None => {
+            let _ = out.json(&Out::Server {
+                state: &ServerState::Connecting,
+            });
+            let report: Report = {
+                let out = out.clone();
+                let host = setup.report;
+                let last = Mutex::new(ServerState::Connecting);
+                Arc::new(move |s: ServerState| {
+                    if let Some(r) = &host {
+                        r(s.clone());
+                    }
+                    let mut last = last.lock().unwrap();
+                    if *last != s {
+                        let _ = out.json(&Out::Server { state: &s });
+                        *last = s;
+                    }
+                })
+            };
+            let host_online: HostOnline = {
+                let out = out.clone();
+                Arc::new(move |code| {
+                    let _ = out.json(&Out::HostOnline { code });
+                })
+            };
+            Arc::new(ControllerService::start(
+                setup.link.clone(),
+                Handle::current(),
+                report,
+                host_online,
+                setup.identity.clone(),
+            ))
+        }
     };
-    let host_online: HostOnline = {
-        let out = out.clone();
-        Arc::new(move |code| {
-            let _ = out.json(&Out::HostOnline { code });
-        })
-    };
-    let svc = Arc::new(ControllerService::start(
-        setup.link,
-        Handle::current(),
-        report,
-        host_online,
-        setup.identity,
-    ));
     // 桌面版的 Tauri 命令借此直接找到这个服务（见 [`Setup::publish`]）；
-    // 这个 guard 在 `serve` 返回时（包括出错提前返回）把位置清空
-    let _unpublish = Published::new(setup.publish.clone(), &svc);
+    // 这个 guard 在 `serve` 返回时（包括出错提前返回）把位置清空。常驻链路自己管这个位置，不用这里管
+    let _unpublish = match &attached {
+        Some(_) => None,
+        None => Some(Published::new(setup.publish.clone(), &svc)),
+    };
+    // 在线状态的答案（见 [`ControllerService::watch_presence`]）：服务器推来的、重连之后重新问到的，
+    // 都直接推给控制台——界面不用再一遍遍地自己问
+    svc.set_presence({
+        let out = out.clone();
+        Arc::new(move |online: &[u32]| {
+            let _ = out.json(&Out::Presence {
+                online: online.to_vec(),
+            });
+        })
+    });
+    // 转发用的信封（和 `Console` 里那份是同一个），`reader` 要独占 `console`，所以先克隆出来
+    let feed = out.clone();
     let mut console = Console {
         svc,
         local: Arc::new(LocalLink {
@@ -453,12 +529,49 @@ where
         }
     };
 
-    tokio::select! {
+    // 常驻链路（见 [`Setup::attached`]）：之后的状态变化推给控制台。现在的值上面已经报过，
+    // 这里只管之后的——重连、掉线、在等的被控端上线
+    let forwarding = async {
+        let Some(a) = &attached else {
+            return future::pending().await;
+        };
+        let mut status = a.watch_status();
+        let mut online = a.watch_host_online();
+        loop {
+            tokio::select! {
+                r = status.changed() => {
+                    if r.is_err() {
+                        return;
+                    }
+                    let state = status.borrow_and_update().clone();
+                    let _ = feed.json(&Out::Server { state: &state });
+                }
+                r = online.recv() => match r {
+                    Ok(code) => {
+                        let _ = feed.json(&Out::HostOnline { code });
+                    }
+                    // 攒着的推送丢了也不要紧：界面会重新订阅一次在线状态（见 `Call::WatchPresence`）
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => return,
+                },
+            }
+        }
+    };
+
+    let r = tokio::select! {
         r = reader => r,
         () = writer => Ok(()),
         _ = overflow.notified() => Err(anyhow!("the console isn't receiving anymore")),
-    }
+        // 常驻链路没了（App 正在退出）：这条连接也就没什么可看的了
+        () = forwarding => Ok(()),
+    };
+    // 控制台走了：服务器那头不用再盯着这几台，答案也不再往这条已经断开的连接上写。
+    // 常驻链路还活着（别的窗口、下次开窗接着用），停掉的只是这条连接的那一份
+    console.svc.unwatch_presence();
+    console.svc.set_presence(Arc::new(|_: &[u32]| {}));
+    r
     // console 在这里释放：中止进行中的 connect，断开所有会话和到中转服务器的连接
+    // （常驻链路不算在这里，它跟着 App 进程走）
 }
 
 struct Queued {
@@ -751,19 +864,20 @@ impl Console {
                 return;
             }
             Call::Ping => Ok(Value::Null),
+            // 盯着这几台（见 [`ControllerService::watch_presence`]）：之后它们上线、下线由服务器推过来
+            // （`Out::Presence`），界面不用再一遍遍地自己问；回答是最近知道的那一份（`null`：正在确认）
+            Call::WatchPresence { devices } => {
+                let asked = look_items(devices);
+                let last = self.svc.watch_presence(asked);
+                Ok(serde_json::to_value(last).unwrap_or(Value::Null))
+            }
+            // 不再盯着任何设备（"我的设备"关掉了、控制台关掉了）
+            Call::UnwatchPresence => {
+                self.svc.unwatch_presence();
+                Ok(Value::Null)
+            }
             Call::Look { devices } => {
-                // 控制码认不出的、没凭证的都不用问了（服务器不回答没凭证的询问，见 `ClientMsg::Look`）
-                let asked: Vec<Look> = devices
-                    .into_iter()
-                    .take(MAX_LOOK)
-                    .filter_map(|d| {
-                        let code = parse_code(&d.code)?;
-                        Some(Look {
-                            code,
-                            resume: d.resume?,
-                        })
-                    })
-                    .collect();
+                let asked = look_items(devices);
                 let (svc, out) = (self.svc.clone(), self.out.clone());
                 self.tasks.spawn(async move {
                     let r = svc
@@ -1278,6 +1392,7 @@ mod tests {
             clipboard: None,
             session: None,
             publish: None,
+            attached: None,
         };
         let served = tokio::spawn(serve(pipe, setup));
         let mut next = async || match from_service.recv().await.unwrap() {
@@ -1362,6 +1477,7 @@ mod tests {
             clipboard: None,
             session: Some(guard),
             publish: None,
+            attached: None,
         };
         let served = tokio::spawn(serve(pipe, setup));
         to_service

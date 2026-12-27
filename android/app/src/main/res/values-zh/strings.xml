@@ -591,6 +591,12 @@
     <!-- 电视 -->
     <string name="tv_enter_code">输入控制码</string>
     <string name="tv_enter_code_hint">用遥控器的数字键或下面的键盘输入 6 位控制码</string>
+    <string name="tv_enter_addr">输入局域网地址</string>
+    <string name="tv_enter_addr_hint">输入对方的 IP。不写端口就用 60000，端口要和对方设置里显示的一致。</string>
+    <string name="tv_use_addr">手动输入地址</string>
+    <string name="tv_use_code">用控制码连接</string>
+    <string name="lan_addr_invalid">地址填得不对，写成 192.168.1.5 或 192.168.1.5:60000 这样</string>
+    <string name="lan_addr_unreachable">地址没错，但没连上。确认那台设备上 Qhand 开着，并且和本机在同一个局域网。</string>
     <string name="tv_recent">最近连接</string>
     <string name="tv_recent_empty">连接过的设备会显示在这里</string>
     <string name="tv_session_hint">按 确认键 打开菜单 · 返回键 断开 · 接上鼠标、键盘可直接操作</string>

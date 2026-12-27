@@ -214,9 +214,12 @@ fun TvSession(
         }
     }
     LaunchedEffect(menu, confirmExit) { if (!menu && !confirmExit) runCatching { root.requestFocus() } }
-    // 菜单展开时画面被面板压住、这段时间不操作画面：整屏把系统指针放出来。
-    // 不放出来的话菜单里根本没有光标，鼠标只能盲点（见 RemoteView.pointerUiArea）
-    LaunchedEffect(menu) { view.showSystemPointer = menu }
+    // 菜单展开时画面被面板压住、这段时间不操作画面：整屏把指针交给本机界面。
+    // 一是要把系统指针放出来（不然菜单里根本没有光标，鼠标只能盲点，见 RemoteView.pointerUiArea）；
+    // 二是画面那条输入通道整个关掉 —— 菜单的点击靠窗口的触摸分发，那一路 Compose 会先命中；
+    // 但鼠标左键按下还会额外发 ACTION_BUTTON_PRESS（走 generic motion，按几何位置直接分发给全屏的画面视图，
+    // 不经过 Compose 的命中测试），不关的话点一下菜单选项就顺手点了对方一下（见 RemoteView.pointerForLocalUi）
+    LaunchedEffect(menu) { view.pointerForLocalUi = menu }
 
     fun switchDisplay(step: Int) {
         if (displays.size < 2) return

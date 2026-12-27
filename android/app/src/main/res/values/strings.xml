@@ -599,6 +599,12 @@
     <!-- TV -->
     <string name="tv_enter_code">Enter the control code</string>
     <string name="tv_enter_code_hint">Use the remote\'s number keys or the keypad below</string>
+    <string name="tv_enter_addr">Enter a LAN address</string>
+    <string name="tv_enter_addr_hint">Type the other side\'s IP. Without a port it uses 60000; the port must match what that device shows in Settings.</string>
+    <string name="tv_use_addr">Enter address</string>
+    <string name="tv_use_code">Use control code</string>
+    <string name="lan_addr_invalid">That address doesn\'t look right. Use 192.168.1.5 or 192.168.1.5:60000</string>
+    <string name="lan_addr_unreachable">Address looks fine but the connection failed. Check that Qhand is running on that device and both are on the same LAN.</string>
     <string name="tv_recent">Recent</string>
     <string name="tv_recent_empty">Devices you connect to show up here</string>
     <string name="tv_session_hint">Press OK for the menu · Back to disconnect · Mouse and keyboard control the remote</string>

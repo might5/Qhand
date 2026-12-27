@@ -788,6 +788,16 @@ export interface Backend {
    * 服务器连不上或超时会抛错，界面把状态点留白
    */
   look(devices: { code: string; resume: ResumeToken | null }[]): Promise<number[]>;
+  /**
+   * 盯着这几台（"我的设备"上的状态点）：交给服务器，之后它们上线、下线都由它推过来（见 onPresence），
+   * 界面不用再一遍遍地自己问。回答是最近知道的那一份（`null`：还没问到过，界面按"正在确认"显示）。
+   * 没有重连凭证的设备盯不了（服务器不回答没凭证的询问）
+   */
+  watchPresence(devices: { code: string; resume: ResumeToken | null }[]): Promise<number[] | null>;
+  /** 不再盯着任何设备（界面关了"我的设备"） */
+  unwatchPresence(): Promise<void>;
+  /** 盯着的那几台现在哪几台在线，参数是在线的控制码（数字）。返回取消订阅的函数 */
+  onPresence(cb: (online: number[]) => void): () => void;
   /** 对会话的操作（画面的确认由 Worker 在收到画面时自己发） */
   command(c: Command): Promise<void>;
   /** 读取本机剪贴板文本（用于"作为按键输入"） */
