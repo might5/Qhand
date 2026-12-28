@@ -3,6 +3,22 @@
 格式：每个版本一节，标题写成 `## vX.Y.Z` 或 `## vX.Y.Z-rc.N`。
 发布时 `.github/workflows/release.yml` 会把与 tag 同名的那一节插到 Release 说明的最前面，所以标题必须和 tag 完全一致。
 
+## v1.0.1 — 2026-12-28
+
+1.0.1 的第一个正式版，集成 rc.1 → rc.9 的全部修正。相对 rc.9 只动 Windows 安装包自身：安装程序与卸载程序的图标此前一直是 Tauri 的内置青绿图，装好后也不会自己刷新图标缓存，用户得手工删缓存才看得到新图标。
+
+### 变更
+
+- **安装程序与卸载程序图标**（`client/src-tauri/tauri.conf.json` 的 `bundle.windows.nsis`）：新增 `installerIcon` 与 `uninstallerIcon`，均指向 `icons/icon.ico`。此前两项未配置，`bundle.icon` 里的 `icon.ico` 只管主程序 `qhand.exe` 的资源，`setup.exe` 与 `uninstall.exe` 吃的是 Tauri 内置的默认图标——把 rc.9 的安装包解开逐档取 `RT_GROUP_ICON` 实测，主程序 7 档尺寸色相中位 31.1°（新橙环），安装程序与卸载程序只有 16/32/48 三档、色相中位落在 180–196°（青绿）。
+- **安装后自动刷新图标缓存**（`client/src-tauri/windows/hooks.nsh`）：`NSIS_HOOK_POSTINSTALL` 末尾新增 `QhandRefreshIconCache`，复制完文件、装好服务之后发 `SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_PATHW, $INSTDIR)` 通知安装目录，再发 `SHChangeNotify(SHCNE_ASSOCCHANGED)` 让 Explorer 清空并重建整个图标缓存，最后用 `ie4uinit.exe -ClearIconCache` 与 `-show` 兜底。Windows 的图标缓存按尺寸分档存在 `%LOCALAPPDATA%\Microsoft\Windows\Explorer\iconcache_*.db`，覆盖安装时 `qhand.exe` 换了图标资源但 Explorer 收不到通知就继续用旧的，才会出现「大图标是新图、小图标还是老图」；这些 .db 在 Explorer 运行时是锁着的，安装器里删不掉，所以不停 Explorer、也不删文件，靠广播让它自己重建。
+
+### 说明
+
+- Android `versionCode` 按正式版后缀 99 算出 **1000199**（1×1000000 + 0×10000 + 1×100 + 99），比 rc.9 的 1000109 大，可直接覆盖升级。
+- 该 tag 不含 `-rc`，`release.yml` 按正式版处理：`prerelease=false`，Release 标记为 latest。
+- 此前已刷过缓存的机器不需要再操作；从 rc.9 及更早版本覆盖安装的机器，装完图标即为新图。
+- `Assets.car` 仍由 CI 的 `.github/scripts/make-mac-icon.sh` 编译（本机只有 CommandLineTools，`xcrun --find actool` 不可用）。
+
 ## v1.0.1-rc.9 — 2026-12-28
 
 按苹果官方图标规范修正 iOS 与 macOS 图标的三类外观，并补齐 macOS 分层图标的色调（Tinted）标注。上一版三张主图的默认图带 alpha 通道、深色图自带不透明底、色调图主体半透明，均不符合 Xcode 图标准则。
