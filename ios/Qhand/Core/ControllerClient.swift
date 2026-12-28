@@ -87,6 +87,20 @@ final class ControllerClient {
         }
     }
 
+    /// 量一次到中转服务器的往返（毫秒）：借一台有重连凭证的设备去问 `look`，把这一问一答的耗时当成 RTT。
+    /// 服务器没答（没连上 / 超时 / 没有可问的设备）就回 nil——宁可不显示，也不编一个数字出来
+    func measureLatency(_ items: [(code: String, resume: String)], done: @escaping (Double?) -> Void) {
+        guard !items.isEmpty else { return DispatchQueue.main.async { done(nil) } }
+        lookQueue.async {
+            let h = self.handle
+            guard h != 0 else { return DispatchQueue.main.async { done(nil) } }
+            let t0 = DispatchTime.now().uptimeNanoseconds
+            let ok = Json.parse(Native.ctlCall(h, Json.string(Commands.look(items))))?.arr("ok")
+            let ms = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000
+            DispatchQueue.main.async { done(ok == nil ? nil : ms) }
+        }
+    }
+
     /// 让局域网里的人马上报一次，并把现在看得见的拿回来（打开首页“附近”时调一次）。
     /// 没在跟服务器打交道时也照常工作，发现层是独立的
     func refreshPeers() {

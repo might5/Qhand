@@ -20,7 +20,15 @@ final class AppModel {
     @ObservationIgnored private(set) var controller: ControllerClient!
 
     /// 当前的远程会话（同一时间一个，和 Android 一样）
-    var session: RemoteSession?
+    var session: RemoteSession? {
+        didSet {
+            guard session !== oldValue else { return }
+            // 换了会话（重连成功、旧会话已结束换新的）也要同步一次画面：
+            // 只靠 `showingSession` 的 didSet 会漏掉「true → true」这种值没变的情形，
+            // 那时新会话的画面永远推不出来 —— 表现就是「设备在首页、点了不进控制页」
+            DispatchQueue.main.async { [self] in SessionPresenter.sync(self) }
+        }
+    }
     /// 远程画面全屏显示着
     var showingSession = false {
         didSet {
@@ -155,7 +163,7 @@ final class AppModel {
     func connect(code: String, pairing: String? = nil, forgetKey: Bool = false, unlock: String? = nil) {
         if let s = session {
             if s.code == code, pairing == nil, s.phase.isActive {
-                if s.phase == .live { showingSession = true }
+                if s.phase == .live { showCurrentSession() }
                 return
             }
             s.close()
@@ -281,6 +289,18 @@ final class AppModel {
             connectingLan = nil
         default: break
         }
+    }
+
+    /// 把当前会话的画面推到屏幕上（点首页设备卡走这里）。
+    ///
+    /// 不能直接写 `showingSession = true`：它本来就是 true 时赋值不触发 `didSet`，
+    /// 而画面完全可能不在屏上（典型：会话页被一张正在关闭的 sheet 顺手收走了，
+    /// 或者上一次 `sync` 恰好撞上窗口不可用），那时点设备卡就成了「点了没反应」。
+    /// 这里强制再同步一次，`SessionPresenter.sync` 自己幂等，重复调用无副作用
+    func showCurrentSession() {
+        showingSession = true
+        session?.setHidden(false)
+        DispatchQueue.main.async { [self] in SessionPresenter.sync(self) }
     }
 
     /// 关掉当前会话（断开、取消等待）

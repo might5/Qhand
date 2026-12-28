@@ -18,6 +18,8 @@ struct ConnectView: View {
     @State private var searchQuery = ""
     /// 首页只挂一张 sheet：添加设备 / 重命名共用同一个 item，避免两个 `.sheet` 抢同一个呈现位
     @State private var sheet: HomeSheet?
+    /// 添加设备表单提交后暂存的连接意图：等这张 sheet 关干净了再发起（理由见 `runPendingAdd`）
+    @State private var pendingAdd: AddDeviceSheet.Request?
     @State private var deleting: SavedDevice?
 
     var body: some View {
@@ -40,10 +42,16 @@ struct ConnectView: View {
         } message: { d in
             Text(L.t("device_delete_text", d.title))
         }
-        .sheet(item: $sheet) { item in
+        .sheet(item: $sheet, onDismiss: runPendingAdd) { item in
             switch item {
             case let .add(mode):
-                AddDeviceSheet(app: app, mode: mode)
+                AddDeviceSheet(app: app, mode: mode) { req in
+                    // 只记下意图并收掉这张表：连接交给 `onDismiss`，别在 sheet 还盖着的时候握手
+                    pendingAdd = req
+                    sheet = nil
+                    // 兜底：`onDismiss` 万一没来（系统路径调整），这一拍也要把连接发出去
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { runPendingAdd() }
+                }
             case let .rename(device):
                 RenameDeviceSheet(device: device) { name in
                     app.devices.rename(device.code, to: name)
@@ -59,6 +67,20 @@ struct ConnectView: View {
             app.connectError = nil
             app.show(e)
         }
+    }
+
+    // ── 连接时机 ──
+
+    /// 发起一单「添加设备」的连接：**等 sheet 关干净再连**。
+    ///
+    /// 这不是仪式感：握手经常几十毫秒就完成，而 sheet 的关闭动画要几百毫秒。若在表单里就调 `connect`，
+    /// 握手成功时窗口最上层仍是那张正在消失的 sheet，会话页被 present 到它身上，sheet 一关就一起收走——
+    /// 用户看到的是「设备已经出现在首页，但就是进不去控制页」，过一会儿会话自己断了还弹「连接失败」。
+    /// 所以表单只交意图，这里在 `onDismiss`（以及一拍兜底）里才真正发起；`SessionPresenter.sync` 里另有一层重试兜底。
+    private func runPendingAdd() {
+        guard let req = pendingAdd else { return }
+        pendingAdd = nil
+        req.run(app)
     }
 
     // ── 标签栏 ──
@@ -244,11 +266,19 @@ private struct HomePage: View {
                 }
                 .accessibilityLabel(L.t("tab_settings"))
             }
-            // 右侧：连接状态 + 添加设备。全部交回系统原生排布——不自绘胶囊、关掉共享玻璃底的那套
-            // 修饰符（`.sharedBackgroundVisibility(.hidden)`）与下沉用的内边距（`.padding(.top, 10)`）一并撤掉，
-            // 项与内容都落在系统默认基线上，不下移；iOS 26 的 shared glass 底由系统自己给。
+            // 右侧两颗独立按钮：左「已连接」（点开是连接详情），右「加号」（添加设备）。
+            // 以前两者塞进同一个 `Menu` 的 label 里，点哪儿都是弹「加哪一种」——状态那半边看不了也用不上。
+            // 只并排还不够：iOS 26 会把同一个位置上的相邻项合进一块 shared glass，看起来仍是一颗长胶囊，
+            // 所以中间夹一枚 `ToolbarSpacer(.fixed)` 把它们分成两组，各拿各的玻璃底。
+            // 老系统没有 shared glass（每项本来就是独立按钮），不需要这一枚。
             ToolbarItem(placement: .topBarTrailing) {
-                ServerPill(app: app, onAdd: onAdd)
+                ServerStatusButton(app: app)
+            }
+            if #available(iOS 26.0, *) {
+                ToolbarSpacer(.fixed, placement: .topBarTrailing)
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                AddDeviceButton(onAdd: onAdd)
             }
         }
         // 「附近」的刷新只由 TabView 的 selection 触发（见 ConnectView 的 `.onChange(of: tab)`）：
@@ -410,28 +440,32 @@ private struct HomePage: View {
 
     private var nearList: some View {
         List {
-            if !peers.isEmpty {
+            // 一台设备一张卡片：`.insetGrouped` 的圆角卡片是「每个 Section 一张」，
+            // 所以这里不再把所有设备塞进同一个 Section（那样多台会共用一张卡、被分隔线串成一串），
+            // 改成每台设备各自一个 Section。分组头只挂在每一段的第一张卡上，避免每张卡都顶一行小标题
+            ForEach(Array(peers.enumerated()), id: \.element.id) { i, d in
                 Section {
-                    ForEach(peers) { d in
-                        NearbyRow(app: app, device: d)
-                    }
+                    NearbyRow(app: app, device: d)
                 } header: {
-                    // 分组头交回系统：`.insetGrouped` 自己给小号灰字，不自定字体
-                    Text(L.t("discovered_devices"))
+                    if i == 0 { Text(L.t("discovered_devices")) }
                 }
             }
-            // 连接成功过的：不随发现层过期消失，排成第二段，标"不在线"；只在这里给移除
-            if !offlineSeen.isEmpty {
+            // 连接成功过的：不随发现层过期消失，排成第二段，标"不在线"；只在这里给移除。
+            // 同样一台一张卡
+            ForEach(Array(offlineSeen.enumerated()), id: \.element.id) { i, s in
                 Section {
-                    ForEach(offlineSeen) { s in
-                        NearbyRow(app: app, device: s.offlineDevice, online: false, canForget: true)
-                    }
+                    NearbyRow(app: app, device: s.offlineDevice, online: false, canForget: true)
                 } header: {
-                    Text(L.t("near_saved"))
+                    // 组间距已经压小（见下面 `.listSectionSpacing`），这里补一道上边距，
+                    // 让「发现的」和「已保存的」两段之间还看得出分界
+                    if i == 0 { Text(L.t("near_saved")).padding(.top, 14) }
                 }
             }
         }
         .listStyle(.insetGrouped)
+        // 一台设备一个 Section 之后，卡片之间的空隙就完全由「组间距」决定，而 `.insetGrouped`
+        // 默认给了约 35pt —— 连着几台就稀成一片。这里压到 8，卡片挨得紧一些
+        .listSectionSpacing(8)
         .overlay {
             // 空态交给系统的 `ContentUnavailableView`：和搜索档的空结果同一套观感，不自绘
             if peers.isEmpty && offlineSeen.isEmpty { nearEmpty }
@@ -466,7 +500,7 @@ private struct HomePage: View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 18), count: cols), spacing: 22) {
             // 只画「我的设备」：附近那档走 `nearList` 的系统列表，不再进这套网格
             if let s = lanSession {
-                LanSessionTile(session: s) { app.showingSession = true }
+                LanSessionTile(session: s) { app.showCurrentSession() }
             }
             // 分组头「我的设备」：交给 LazyVGrid 的 Section header 渲染，系统会把它排成横跨所有列的一整行，
             // 不占卡片格位，因此 16:9 卡片尺寸、18/22 间距、捏合换列与 contextMenu 均不受影响。
@@ -574,7 +608,7 @@ private func tapDevice(_ app: AppModel, _ d: SavedDevice) {
         return
     }
     switch s.phase {
-    case .live: app.showingSession = true
+    case .live: app.showCurrentSession()
     case .connecting, .reconnecting, .waitingHost: break   // 正在进行：格子自己在转圈，不重复发
     case .failed, .ended, .closed: app.connect(code: d.code)   // 上一轮已经结束：点它就是重连
     }
@@ -1220,7 +1254,7 @@ private struct DeviceTile: View {
                     menuItems
                 } label: {
                     Image(systemName: "ellipsis")
-                        .scaledFont(size: 14, weight: .semibold)
+                        .scaledFont(size: 16, weight: .bold)
                         .foregroundStyle(Home.text2)
                         // 画的是 30×20，命中区用负 inset 往外扩到 44 高：既不撑高名称行，
                         // 手指也够得着（HIG — 最小可点区 44×44）
@@ -1380,6 +1414,11 @@ struct AddDeviceSheet: View {
 
     let app: AppModel
     let mode: Mode
+    /// 提交：只把「连哪台、带什么口令」这一份意图交出去，**不在表单里直接发起连接**。
+    /// 表单自己在 dismiss 的同时就握手的话，握手常常几十毫秒就回来，而这张 sheet 的关闭动画还没走完：
+    /// 会话页会被挂到这张正在消失的 sheet 上、跟着一起被收走 —— 设备进了首页却不进控制页，
+    /// 过一会儿会话断了才弹「连接失败」。所以交给外面，等 sheet 关干净再连（见 `ConnectView.runPendingAdd`）
+    let onRequest: (Request) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
@@ -1519,20 +1558,14 @@ struct AddDeviceSheet: View {
                 return
             }
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            let p = pairCode
-            let pw = unlockSecret
-            dismiss()
-            app.connect(code: code, pairing: p, unlock: pw)
+            onRequest(.remote(code: code, pairing: pairCode, unlock: unlockSecret))
         } else {
             guard let addr = Self.parseLan(text) else {
                 error = L.t("lan_addr_invalid")
                 return
             }
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            let pw = unlockSecret
-            let d = LanDevice(id: addr, name: "", os: "", addr: addr, accepting: true, busy: false)
-            dismiss()
-            app.connectLan(d, unlock: pw)
+            onRequest(.lan(addr: addr, unlock: unlockSecret))
         }
     }
 
@@ -1549,38 +1582,48 @@ struct AddDeviceSheet: View {
     }
 }
 
-// ───────────────────────────── 顶栏状态项 / 配对码 ─────────────────────────────
+extension AddDeviceSheet {
+    /// 一次「添加设备」的意图：表单只负责收集，真正发起连接的时机由外面在 sheet 关干净之后决定
+    enum Request {
+        case remote(code: String, pairing: String?, unlock: String?)
+        case lan(addr: String, unlock: String?)
 
-/// 连接状态 + 添加设备：导航栏右侧的一颗工具栏项
-/// （状态点 + 文案 + 加号塞进 `Menu` 的 label，胶囊底、命中区与按下高亮全由系统负责）
-///
-/// 外观走系统原生：不关 shared glass 底（iOS 26 的系统胶囊由系统自己画）、不自绘 `.orbGlass`、
-/// 不加内边距 —— 内容就落在工具栏项的默认基线上，和系统其余按钮同高、不下移。
-/// 加号的动作与添加设备弹窗一致：远程控制码 / 手动填局域网地址，两条都交给 `onAdd`。
-struct ServerPill: View {
-    let app: AppModel
-    /// 选完「加哪一种」之后交给首页：远程控制码 / 局域网地址
-    let onAdd: (AddDeviceSheet.Mode) -> Void
-
-    /// 三种连接状态各自的点色 / 文案。
-    /// **不放转圈**：`ProgressView` 是无限动画，一直让 Core Animation 按刷新率出帧，
-    /// 首页静止也降不下来；而「转」这个动作本身不传达任何信息，点色加文案已经说清了。
-    /// 「连接中」挂太久也由 `ControllerClient.connectingTimeout` 兜底落成离线
-    private var state: (color: Color, text: String) {
-        switch app.controller.server {
-        case .connected: return (Home.good, L.t("server_online"))
-        case .connecting: return (Home.warn, L.t("server_connecting"))
-        case .disconnected: return (Home.bad, L.t("server_offline"))
+        func run(_ app: AppModel) {
+            switch self {
+            case let .remote(code, pairing, unlock):
+                app.connect(code: code, pairing: pairing, unlock: unlock)
+            case let .lan(addr, unlock):
+                // 地址在表单里已经规范化过（`parseLan` 补了默认端口），这里只把它包成一台设备
+                let d = LanDevice(id: addr, name: "", os: "", addr: addr, accepting: true, busy: false)
+                app.connectLan(d, unlock: unlock)
+            }
         }
     }
+}
+
+// ───────────────────────────── 顶栏：连接状态 / 添加设备 ─────────────────────────────
+
+/// 「已连接」按钮（导航栏右侧靠左那颗）：只讲状态，点开是连接详情。
+///
+/// 外观走系统原生：不自绘胶囊、不关 shared glass 底（iOS 26 的系统胶囊由系统自己画）、不加内边距，
+/// 内容落在工具栏项的默认基线上，和旁边的加号同高。
+/// **不放转圈**：`ProgressView` 是无限动画，一直让 Core Animation 按刷新率出帧，
+/// 首页静止也降不下来；而「转」这个动作本身不传达任何信息，点色加文案已经说清了。
+/// 「连接中」挂太久由 `ControllerClient.connectingTimeout` 兜底落成离线
+///
+/// **弹的是小窗不是 sheet**：详情只有几行数字，撑满一屏既打断上下文，还要多按一次「完成」才退出；
+/// 这里用 `.popover` 贴着按钮弹出，量级和旁边「＋」的下拉一致，点窗外就收。
+/// iPhone 紧凑宽度下系统默认会把 popover 退化成 sheet，所以显式声明 `presentationCompactAdaptation(.popover)`
+/// 要求它保持小窗形态（iOS 16.4+，本项目最低 17.0）。
+struct ServerStatusButton: View {
+    let app: AppModel
+    @State private var showDetail = false
+
+    private var state: (color: Color, text: String) { ServerStateStyle.of(app.controller.server) }
 
     var body: some View {
         let s = state
-        // 系统 Menu：选项下拉、弹出动画、命中区、读屏与深浅外观都由系统负责，不自绘弹层
-        Menu {
-            Button(L.t("add_remote")) { onAdd(.remote) }
-            Button(L.t("add_lan")) { onAdd(.lan) }
-        } label: {
+        Button { showDetail.toggle() } label: {
             HStack(spacing: 5) {
                 Circle().fill(s.color)
                     .frame(width: 8, height: 8)
@@ -1588,12 +1631,166 @@ struct ServerPill: View {
                     .accessibilityHidden(true)
                 Text(s.text)
                     .lineLimit(1)
-                Image(systemName: "plus")
             }
         }
-        // 这颗按钮现在代表「添加设备」；状态文案退到 value 上，读屏仍能念出在线 / 连接中 / 离线
-        .accessibilityLabel(L.t("add_device"))
+        .accessibilityLabel(L.t("conn_detail_title"))
         .accessibilityValue(s.text)
+        .accessibilityHint(L.t("conn_detail_hint"))
+        .popover(isPresented: $showDetail, arrowEdge: .top) {
+            ServerInfoPopover(app: app)
+                .presentationCompactAdaptation(.popover)
+        }
+    }
+}
+
+/// 「加号」按钮（导航栏右侧靠右那颗）：动作和以前一样，只是不再借状态文案当门面。
+/// 系统 `Menu` 给下拉、命中区、读屏与深浅外观，不自绘弹层
+struct AddDeviceButton: View {
+    /// 选完「加哪一种」之后交给首页：远程控制码 / 局域网地址
+    let onAdd: (AddDeviceSheet.Mode) -> Void
+
+    var body: some View {
+        Menu {
+            Button(L.t("add_remote")) { onAdd(.remote) }
+            Button(L.t("add_lan")) { onAdd(.lan) }
+        } label: {
+            Image(systemName: "plus")
+        }
+        .accessibilityLabel(L.t("add_device"))
+    }
+}
+
+/// 服务器状态 → 点色 / 文案。顶栏那颗按钮和详情面板用同一套，颜色与说法不会两处各写一遍
+enum ServerStateStyle {
+    static func of(_ state: ServerState) -> (color: Color, text: String) {
+        switch state {
+        case .connected: return (Home.good, L.t("server_online"))
+        case .connecting: return (Home.warn, L.t("server_connecting"))
+        case .disconnected: return (Home.bad, L.t("server_offline"))
+        }
+    }
+}
+
+/// 连接详情：只留「服务器地址」和「延迟」两行（外加一行状态），其余一律不摆。
+///
+/// 形态是**贴着顶栏按钮弹出的小窗**（`.popover`），不是整屏 sheet：详情就两行数字，
+/// 用户按「点开 → 扫两眼 → 点窗外收起」的节奏走，撑满一屏既打断上下文，还得多按一次「完成」。
+/// 所以这里不套 `NavigationStack` / `Form` 那套整页模板，改成紧凑的「标题 + 状态 + 两行键值」，
+/// 行距与字号按弹层尺寸收一档；底色交给系统的 popover 材质，不另铺一层。
+///
+/// **不放「重新测量」按钮，也不显示证书指纹**：延迟在小窗打开时自动量一次，量不到就显示「—」；
+/// 指纹属于诊断信息，要看它去设置页（那边有完整的一行），不该占着小窗的地方。
+///
+/// 延迟口径：有会话就报对方回的实时往返（`Stats.rttMs`），没有会话就量一次本机到中转服务器的往返
+/// （`measureLatency`：借一台有重连凭证的设备问一句 `look`）。量不到就显示「—」，不编数字。
+struct ServerInfoPopover: View {
+    let app: AppModel
+
+    /// 量出来的往返（毫秒）；nil = 没量到
+    @State private var latency: Double?
+    @State private var measuring = false
+
+    /// 小窗宽度：放得下「名称 + 数值」两列，又不至于宽成一张卡片页
+    private static let width: CGFloat = 292
+
+    private var state: (color: Color, text: String) { ServerStateStyle.of(app.controller.server) }
+
+    private var serverText: String {
+        let s = app.settings.server.trimmingCharacters(in: .whitespaces)
+        return s.isEmpty ? L.t("server_not_set") : s
+    }
+
+    /// 离线原因（有就显示在状态下面）
+    private var problemText: String? {
+        if case .disconnected(let p) = app.controller.server { return Messages.problem(p) }
+        return nil
+    }
+
+    /// 面板展示的延迟：会话的实时往返优先，其次才用这次量到的值
+    private var latencyText: String {
+        if let rtt = app.session?.stats?.rttMs { return L.t("latency_ms", Int(rtt.rounded())) }
+        if measuring { return L.t("conn_detail_measuring") }
+        if let ms = latency { return L.t("latency_ms", Int(ms.rounded())) }
+        return "—"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            header
+
+            if let p = problemText {
+                Text(p)
+                    .scaledFont(size: 11)
+                    .foregroundStyle(Home.text2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Rectangle()
+                .fill(Home.cardLine)
+                .frame(height: 1)
+                .padding(.vertical, 1)
+
+            VStack(alignment: .leading, spacing: 7) {
+                row(L.t("server_address"), serverText, monospaced: true)
+                row(L.t("conn_detail_latency"), latencyText, monospaced: true)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(width: Self.width)
+        .task { measure() }
+    }
+
+    /// 小窗头部：一行小标题 + 状态点与状态文案
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(L.t("conn_detail_title"))
+                .scaledFont(size: 11, weight: .semibold)
+                // 品牌橙的小字档：标题是这扇小窗的「强调」，正文仍是中性灰白
+                .foregroundStyle(Theme.accentText)
+            HStack(spacing: 6) {
+                Circle().fill(state.color)
+                    .frame(width: 8, height: 8)
+                    .accessibilityHidden(true)
+                Text(state.text)
+                    .scaledFont(size: 13, weight: .semibold)
+                    .foregroundStyle(Home.text)
+                Spacer(minLength: 0)
+            }
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    /// 一行键值：左边名称（三级色）、右边数值（一级色，数字等宽，过长从中间截断）
+    private func row(_ label: String, _ value: String, monospaced: Bool = false) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(label)
+                .scaledFont(size: 11.5)
+                .foregroundStyle(Home.text3)
+            Spacer(minLength: 8)
+            Text(value)
+                .scaledFont(size: 12, weight: .medium, monospacedDigit: monospaced)
+                .foregroundStyle(Home.text)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    /// 量一次往返：只拿有重连凭证的设备去问（服务器要验过凭证才肯答）。
+    /// 小窗打开时自动量这一下（`.task`），量到就填进「延迟」那一行；量不到显示「—」，不编数字
+    private func measure() {
+        guard !measuring else { return }
+        guard app.session?.stats?.rttMs == nil else { return }
+        let items = app.devices.list
+            .filter { !$0.resume.isEmpty }
+            .map { (code: $0.code, resume: $0.resume) }
+        guard !items.isEmpty, app.controller.server.isConnected else { return }
+        measuring = true
+        app.controller.measureLatency(items) { ms in
+            latency = ms
+            measuring = false
+        }
     }
 }
 
@@ -1602,8 +1799,18 @@ struct PairingSheet: View {
     let app: AppModel
     let request: AppModel.PairingRequest
     @State private var code = ""
+    /// 提交后暂存的这次连接（配对码 + 要不要扔掉旧公钥），等这张表消失再真正发起
+    @State private var pending: Pending?
     @FocusState private var focused: Bool
     @Environment(\.dismiss) private var dismiss
+
+    struct Pending {
+        let lanAddr: String?
+        let lanName: String
+        /// 用户刚输入的配对码（不是控制码：控制码在 `request.code` 里）
+        let pairing: String
+        let forget: Bool
+    }
 
     private var problem: String { Messages.problem(request.problem) }
 
@@ -1655,20 +1862,33 @@ struct PairingSheet: View {
                 }
             }
             .onAppear { focused = true }
+            // 这张表走了才开始连（`submit` 只记意图）
+            .onDisappear { fire() }
         }
     }
 
     private func submit() {
         guard code.count == 6 else { return }
+        // 和「添加设备」同一个道理：先把要连什么记下来，等这张表消失再发起。
+        // 边关边连的话，握手若在关闭动画里就成功，会话页会挂在正在消失的 sheet 上被一起收走
+        pending = Pending(lanAddr: request.lanAddr,
+                          lanName: request.lanName,
+                          pairing: code,
+                          // 对方公钥变了 = 它重装过 / 换了机器：先把按地址记下的那枚扔掉，
+                          // 否则永远卡在「指纹对不上」
+                          forget: request.problem.kind == "hostKeyChanged")
         dismiss()
-        // 对方公钥变了 = 它重装过 / 换了机器：先把按地址记下的那枚扔掉，否则永远卡在“指纹对不上”
-        let forget = request.problem.kind == "hostKeyChanged"
-        if let addr = request.lanAddr {
-            // 局域网直连来的：原路交回 `connectLan`。以前这里一律走 `connect(code:)`，
-            // 而局域网会话没有控制码（`code` 是空串），中转那条路拿空串去解析必然报「控制码应为 6 位数字」
-            app.connectLan(LanDevice(addr: addr, name: request.lanName), pairing: code, forgetKey: forget)
+    }
+
+    /// 表单关了再发：局域网来的原路交回 `connectLan`（局域网会话没有控制码，`code` 是空串，
+    /// 走中转那条路拿空串去解析必然报「控制码应为 6 位数字」）
+    private func fire() {
+        guard let p = pending else { return }
+        pending = nil
+        if let addr = p.lanAddr {
+            app.connectLan(LanDevice(addr: addr, name: p.lanName), pairing: p.pairing, forgetKey: p.forget)
         } else {
-            app.connect(code: request.code, pairing: code, forgetKey: forget)
+            app.connect(code: request.code, pairing: p.pairing, forgetKey: p.forget)
         }
     }
 }

@@ -2154,18 +2154,62 @@ final class FloatingMenuButton: UIView {
 
 /// 把远程画面（UIKit）全屏推出来、收回去（AppModel.showingSession 改了就调用）
 enum SessionPresenter {
+    /// 重试用的一次性任务与已试次数
+    private static var retry: DispatchWorkItem?
+    private static var attempts = 0
+    /// 最多重试这么多拍（每拍 0.15 秒，合计约 1.5 秒）：足够等一张 sheet 的关闭动画走完
+    private static let maxAttempts = 10
+
+    /// 同步一次呈现状态。
+    ///
+    /// **为什么要重试**：握手成功（`onHello` → `.live`）那一刻，发起连接的那张 sheet
+    /// （添加设备 / 配对码）可能还在关闭动画里。此时窗口最上层是那张正在消失的 sheet，
+    /// 把会话页 present 到它身上，sheet 一关就把它一起收走 —— 表现就是「设备已经出现在首页，
+    /// 但就是不进控制页」，过一会儿会话自己断了才弹「连接失败」。
+    /// 所以拿不到稳定的宿主时不硬塞，稍后再同步一次。
     static func sync(_ app: AppModel) {
-        guard let root = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first?.rootViewController else { return }
-        var top = root
-        while let p = top.presentedViewController { top = p }
+        retry?.cancel()
+        retry = nil
+        if apply(app) {
+            attempts = 0
+            return
+        }
+        attempts += 1
+        guard attempts <= maxAttempts else {
+            attempts = 0
+            return
+        }
+        let work = DispatchWorkItem { [weak app] in
+            guard let app else { return }
+            sync(app)
+        }
+        retry = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
+    }
+
+    /// 走一遍：返回 `true` = 已达成（页面在位 / 已收起，或本来就不用动）；
+    /// `false` = 宿主还没定下来（sheet 正在关、视图不在窗口上），值得过一会儿再试
+    private static func apply(_ app: AppModel) -> Bool {
+        guard let root = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first?.rootViewController,
+              root.view.window != nil else { return false }
         let current = findSession(root)
         if app.showingSession, let s = app.session {
-            if current?.session === s { return }
-            if let current { current.dismiss(animated: false) }
-            let vc = SessionController(app: app, session: s)
+            if current?.session === s { return true }
+            if let current {
+                if current.isBeingDismissed { return false }
+                current.dismiss(animated: false)
+            }
+            // 宿主 = 最上层那个**稳定**的呈现者：正在消失 / 已经不在窗口上的那一层跳过不算
             var host = root
-            while let p = host.presentedViewController, !(p is SessionController) { host = p }
+            while let p = host.presentedViewController, !(p is SessionController) {
+                if p.isBeingDismissed || p.view.window == nil { return false }
+                host = p
+            }
+            // 宿主手上还挂着别的页面时先不抢（抢了会被系统丢掉，等于什么也没发生）
+            guard host.presentedViewController == nil else { return false }
+            let vc = SessionController(app: app, session: s)
             host.present(vc, animated: true)
+            return true
         } else if let current, !current.isBeingDismissed {
             current.presentingViewController?.dismiss(animated: true) {
                 // 退出远程画面（断开连接 / 最小化）直接回竖屏，别把横屏状态带进列表
@@ -2174,6 +2218,7 @@ enum SessionPresenter {
             // 会话页盖着的这一层先放开方向限制，dismiss 动画期间也能开始转
             PortraitRestore.start()
         }
+        return true
     }
 
     private static func findSession(_ root: UIViewController) -> SessionController? {
