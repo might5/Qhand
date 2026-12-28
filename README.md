@@ -6,7 +6,7 @@
 
 <p align="center"><b>English</b> · <a href="README.zh-CN.md">简体中文</a></p>
 
-<p align="center">Fork of <a href="https://github.com/sqlpxc/airhand">sqlpxc/airhand</a> · upstream base v0.4.12-rc.38</p>
+<p align="center">Fork of <a href="https://github.com/sqlpxc/airhand">sqlpxc/airhand</a></p>
 
 ---
 

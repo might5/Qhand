@@ -6,7 +6,7 @@
 
 <p align="center"><a href="README.md">English</a> · <b>简体中文</b></p>
 
-<p align="center">分叉自 <a href="https://github.com/sqlpxc/airhand">sqlpxc/airhand</a> · 上游基线 v0.4.12-rc.38</p>
+<p align="center">分叉自 <a href="https://github.com/sqlpxc/airhand">sqlpxc/airhand</a></p>
 
 ---
 
