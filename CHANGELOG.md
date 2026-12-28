@@ -3,6 +3,23 @@
 格式：每个版本一节，标题写成 `## vX.Y.Z` 或 `## vX.Y.Z-rc.N`。
 发布时 `.github/workflows/release.yml` 会把与 tag 同名的那一节插到 Release 说明的最前面，所以标题必须和 tag 完全一致。
 
+## v1.0.1-rc.8 — 2026-12-28
+
+全平台图标换成新画的橙黄断裂环。母版是一张 2048×2048 的透明 PNG，主体占画布约 68%，反预乘抠出主体后按各端既有的 C 档比例居中合成，浅底沿用原来的 squircle 遮罩与 `#FDFDFE`，深色底桌面走 `#000`、iOS 走 `#151518`。这一版只动图，运行时逻辑与上一版一致。
+
+### 变更
+
+- **桌面主图标**（`assets/icon.png`、`assets/icon-dark.png`）：主体在画布中占 80.0%×79.2%，与替换前的 80.0%×78.9% 基本对齐，视觉重量不变。`client/src-tauri/AppIcon.icon/Assets/glyph.png` 同步换成新主体，占 80.0%。
+- **图标全套重出**（`client/src-tauri/icons/`，20 个文件）：本机 `@tauri-apps/cli` 的原生模块缺失，`npx tauri icon` 直接报 `MODULE_NOT_FOUND`，因此按 `tauri icon` 的同一规格自行生成——16 档 PNG、7 档尺寸的 ICO、完整 sizeset 的 ICNS，另外把 Windows 与 macOS 托盘图一并换掉。`tauri.conf.json` 里引用的 `32x32.png`、`128x128.png`、`128x128@2x.png`、`icon.icns`、`icon.ico` 全部在内，`tray.rs` 硬编码的 `tray.png`、`tray-mac.png` 也已就位。
+- **iOS**（`ios/Qhand/Assets.xcassets/`）：`AppIcon`、`AppIcon-Dark`、`AppIcon-Tinted` 三张主图按 80.0%×79.2% 重出，`Logo.imageset/Logo.png` 保持 180×180、图案占 96.1%，启动页与关于页的观感跟主图标一致。
+- **Android**（`android/app/src/main/res/`，13 个文件）：`android/scripts/gen_icons.py` 按 `FOREGROUND_RATIO=0.68` 重出五档 `ic_launcher_foreground.png` 与五档 `ic_launcher.png`，前景落在 66/108 安全区内；`drawable-nodpi/ic_logo.png` 与两档 `tv_banner.png`（320×180、640×360）同步更新，电视端启动器上的横幅也换了新图。
+- **矢量源**（`assets/icon.svg`、`client/public/icon.svg`）：内嵌的 base64 PNG 与新的母版一致，Web 控制台 favicon 不再停留在旧图案上。
+
+### 说明
+
+- macOS 分层图标 `Assets.car` 需要 Xcode 26+ 的 `actool` 编译，本机只有 CommandLineTools（`xcrun --find actool` 失败），无法本地生成；`AppIcon.icon/Assets/glyph.png` 已经换好，CI 在出包时由 `.github/scripts/make-mac-icon.sh` 自动重编，产物落在 `client/src-tauri/mac-icon/Assets.car`。
+- Android `versionCode` 随 rc 序号递增到 **1000108**（1×1000000 + 0×10000 + 1×100 + 8）。
+
 ## v1.0.1-rc.7 — 2026-12-27
 
 桌面端控制台那条链路不再跟着窗口一起生灭：开窗之前就先连上，关窗之后还留十分钟，于是「我的设备」上的在线状态点在打开控制台的那一刻就是对的，不用再干等十几秒；电视端在收不到对方广播时可以手动输入局域网地址直连，悬浮菜单上的点击也不会再穿透到下面的画面。
