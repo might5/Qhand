@@ -3,6 +3,25 @@
 格式：每个版本一节，标题写成 `## vX.Y.Z` 或 `## vX.Y.Z-rc.N`。
 发布时 `.github/workflows/release.yml` 会把与 tag 同名的那一节插到 Release 说明的最前面，所以标题必须和 tag 完全一致。
 
+## v1.0.1-rc.9 — 2026-12-28
+
+按苹果官方图标规范修正 iOS 与 macOS 图标的三类外观，并补齐 macOS 分层图标的色调（Tinted）标注。上一版三张主图的默认图带 alpha 通道、深色图自带不透明底、色调图主体半透明，均不符合 Xcode 图标准则。
+
+### 变更
+
+- **iOS 默认图标**（`AppIcon.appiconset/AppIcon.png`）：合成到 `#FDFDFE` 后导出为无 alpha 通道的 RGB PNG（`sips hasAlpha: no`）。官方要求默认图标完全不透明且不带 alpha 通道，否则上传 App Store 会以 ITMS-90717「Invalid App Store Icon — can't be transparent nor contain an alpha channel」拒审。圆角区域填入的底色与图内底色一致，系统再自行套用 squircle 遮罩，观感与上一版一致。
+- **iOS 深色图标**（`AppIcon-Dark.png`）：改为透明背景，只保留前景主体，让系统深色底板透出——这是官方对 dark 外观的要求，上一版在透明圆角之外还画了一块 `#151518` 实色板，属于把系统该负责的背景画进了图里。
+- **iOS 色调图标**（`AppIcon-Tinted.png`）：导出为灰度图（ColorSync 空间 `Gray`，`LA` 两通道），系统按亮度映射用户选定的色调。上一版虽是白＋alpha 的伪灰度，但主体 alpha 破碎，着色后图形斑驳。
+- **反预乘抠图残留修正**：母版反预乘后主体 alpha 只有 0.85~0.99，四张图里 28.9% 的像素落在 128–254 区间。现在把 alpha≥128 抬到 255（保留 8 以下归零、其余作边缘抗锯齿），主体真正不透明：浅底不再发淡，深底不再留半透明斑驳。同时把不透明区颜色向抗锯齿边缘传播，消除边缘因反预乘放大的暗描边——这一步是深色外观边缘干净的成因。
+- **macOS 分层图标**（`client/src-tauri/AppIcon.icon/icon.json`）：顶层 `fill` 改为 `fill-specializations`，`bg` 层同步补 `tinted` 项（`srgb:0.14902,0.14902,0.15294`），`glyph.png` 换成不透明主体。此前只有 default 与 dark 两组取值，系统拿不到色调外观的背景，只能自行推导。
+- **Android 同步**（`mipmap-*/ic_launcher_foreground.png`、`drawable-*/tv_banner.png`）：`android/scripts/gen_icons.py` 以新的 `glyph.png` 为输入重跑，自适应图标前景与电视端横幅一并去掉半透明残留，跨端观感一致。
+- **上一版遗留的三处改动一并入库**：`client/public/logo.png`（控制台 logo 换新图）、`web/src/login.rs`（登录页内联 logo 的 data URI 同步）、`android/app/src/main/res/drawable/ic_stat_qhand.xml`（通知小图标）。
+
+### 说明
+
+- 本机只有 CommandLineTools，`xcrun --find actool` 不可用，`Assets.car` 仍由 CI 的 `.github/scripts/make-mac-icon.sh` 编译；`icon.json` 的改动要等这次出包才算真正验证，`actool` 会校验 `fill-specializations` 的取值。
+- 默认图主体占比 80.0%×79.3%，与上一版一致；dark、tinted 与 `glyph.png` 三者主体完全同源（同一母版、同一比例、同一居中方式），差别只在背景与色板。
+
 ## v1.0.1-rc.8 — 2026-12-28
 
 全平台图标换成新画的橙黄断裂环。母版是一张 2048×2048 的透明 PNG，主体占画布约 68%，反预乘抠出主体后按各端既有的 C 档比例居中合成，浅底沿用原来的 squircle 遮罩与 `#FDFDFE`，深色底桌面走 `#000`、iOS 走 `#151518`。这一版只动图，运行时逻辑与上一版一致。

@@ -1,7 +1,23 @@
 {
-  "fill" : {
-    "solid" : "srgb:0.95686,0.95686,0.95686,1.00000"
-  },
+  "fill-specializations" : [
+    {
+      "value" : {
+        "solid" : "srgb:0.95686,0.95686,0.95686,1.00000"
+      }
+    },
+    {
+      "appearance" : "dark",
+      "value" : {
+        "solid" : "srgb:0.07059,0.07059,0.07843,1.00000"
+      }
+    },
+    {
+      "appearance" : "tinted",
+      "value" : {
+        "solid" : "srgb:0.14902,0.14902,0.15294,1.00000"
+      }
+    }
+  ],
   "groups" : [
     {
       "hidden" : false,
@@ -23,6 +39,12 @@
               "appearance" : "dark",
               "value" : {
                 "solid" : "srgb:0.07059,0.07059,0.07843,1.00000"
+              }
+            },
+            {
+              "appearance" : "tinted",
+              "value" : {
+                "solid" : "srgb:0.14902,0.14902,0.15294,1.00000"
               }
             }
           ],
