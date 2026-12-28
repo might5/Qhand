@@ -10,7 +10,7 @@
 
 ---
 
-**Qhand is a branch of [Airhand](https://github.com/sqlpxc/airhand), the rename and re-versioning being a continuity point, not where this line starts: it picked up from v0.3.1 (2026-11-20) and went its own way before upstream added the virtual display in v0.4.0-rc.1 (2026-11-23).**
+**Qhand is a branch of [Airhand](https://github.com/sqlpxc/airhand), the rename and re-versioning being a continuity point, not where this line starts: it picked up from v0.3.1 (2026-11-20).**
 
 ## What this branch adds
 
