@@ -10,7 +10,7 @@
 
 ---
 
-**Qhand 是 [Airhand](https://github.com/sqlpxc/airhand) 的分支， 改名与重新编号只是接续点，不是这条线的起点：它从 v0.3.1（2026-11-20）那一版接着往下做，早于上游加上虚拟Mac显示器。
+**Qhand 是 [Airhand](https://github.com/sqlpxc/airhand) 的分支，改名与重新编号只是接续点，不是这条线的起点：它从 v0.3.1（2026-11-20）那一版接着往下做，早于上游加上虚拟显示器（v0.4.0-rc.1，2026-11-23）。**
 
 ## 本分支新增的特色
 
@@ -78,6 +78,7 @@ npm run tauri build
 
 | 文档 | 内容 |
 |---|---|
+| [新增功能](docs/whats-new.zh-CN.md) | 本分支相对上游的改动一览 |
 | [使用说明](docs/usage.zh-CN.md) | 被控端、Windows 安装、配置文件、控制台、画质、命令行 |
 | [部署](docs/deploy.zh-CN.md) | 中转服务器参数、网页控制台、反向代理 |
 | [手机端](docs/android.zh-CN.md) | [Android](docs/android.zh-CN.md) 与 [iOS](docs/ios.zh-CN.md)：操作、共享、手势、电视 |

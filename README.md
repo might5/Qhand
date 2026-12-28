@@ -10,14 +10,13 @@
 
 ---
 
-**Qhand is a branch of [Airhand](https://github.com/sqlpxc/airhand): the whole tree was renamed and re-versioned from v0.4.12-rc.38 on 2026-12-25.** That is where the name changes, not where the work starts: this line picked up from v0.3.1 (2026-11-20) and went its own way before upstream added the virtual display in v0.4.0-rc.1 (2026-11-23). The virtual display itself is upstream's work (the Windows MttVDD driver, the screen filled in when the last monitor goes away, the one built for a closed Mac lid); everything in `CHANGELOG.md` from 2026-11-29 on is this line's. The protocol and the relay server are upstream's original implementation; the protocol is not forked, and upstream changes are welcome to be merged in. That base already makes every end a host or a controller (enter the other side's 6-digit **control code**), with system audio, multiple monitors, privacy mode, remote unlock and a command line (`qhand status`, `settings`, `devices`, `unlock`, `paths`, `--json`). **This line is tuned for one use case: running a computer hands-off from a phone.**
+**Qhand is a branch of [Airhand](https://github.com/sqlpxc/airhand), the rename and re-versioning being a continuity point, not where this line starts: it picked up from v0.3.1 (2026-11-20) and went its own way before upstream added the virtual display in v0.4.0-rc.1 (2026-11-23).**
 
 ## What this branch adds
 
 ### Phone-first controls
 - **iOS floating ball**: drags to the physical screen edge, shows live frame rate and latency inside it, stretches into a pill on a long press; the ball and every panel share one Liquid Glass surface (system glass on iOS 26, a matching self-drawn glass below)
 - **Android mirrors it**: the same menu groups, "More" expands in place, a portrait disconnect returns to the list; five fingers tapping toggles the soft keyboard, and the area reported to the host keeps clear of the phone's rounded corners
-- **Battery**: the iOS home screen no longer spins every two seconds, the audio engine stops outright while the peer is silent (no 83 wake-ups a second), and LAN discovery listens only while **Nearby** is on screen
 
 ### Living room ready (Android TV / Google TV)
 - A remote drives the menu; an external keyboard's Esc goes to the other computer instead of Android's back, a mouse gets a visible cursor inside the menu, and menu taps no longer fall through to the picture
@@ -79,6 +78,7 @@ npm run tauri build
 
 | Document | Contents |
 |---|---|
+| [What's new](docs/whats-new.md) | Everything this branch adds on top of upstream |
 | [Usage](docs/usage.md) | Host, Windows installation, configuration file, console, quality, command line |
 | [Deployment](docs/deploy.md) | Relay server settings, web console, reverse proxies |
 | [Phones](docs/android.md) | [Android](docs/android.md) and [iOS](docs/ios.md): controlling, sharing, gestures, TVs |
