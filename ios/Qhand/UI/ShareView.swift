@@ -73,12 +73,13 @@ struct ShareView: View {
                     Label(L.t("share_audio_note"), systemImage: "speaker.wave.2").font(.footnote).foregroundStyle(Theme.sub)
                 }
             }
-            if !SharedStore.hasGroup {
+            if SharedStore.hasGroup {
+                BroadcastButton(title: L.t("share_start"))
+                    .frame(height: 56)
+                Text(L.t("share_start_hint")).font(.footnote).foregroundStyle(Theme.sub).frame(maxWidth: .infinity)
+            } else {
                 Label(L.t("share_no_group"), systemImage: "exclamationmark.triangle.fill").font(.footnote).foregroundStyle(Theme.warn)
             }
-            BroadcastButton(title: L.t("share_start"))
-                .frame(height: 56)
-            Text(L.t("share_start_hint")).font(.footnote).foregroundStyle(Theme.sub).frame(maxWidth: .infinity)
             if let c = SavedHostCode.load() {
                 Card {
                     HStack {
