@@ -1,14 +1,3 @@
----
-AIGC:
-    Label: "1"
-    ContentProducer: 001191440300708461136T1XGW3
-    ProduceID: 880d70e56623ae1044320de3ce7fefcd_652860f4026111f2b7a2525400f8a581
-    ReservedCode1: UySkk7M1vVUt6HAMgdfWIgCfNl7V1Lz4GPcInRvkJkAd3TIKkdeDEZC5BkYFjM4J1zAJZpQRsmcl1MRqMvtSZTYdXAyyGmfuxMiVT/ELg+eIxhQoqnDkKySpkQ87w9f1H8Gc3ifs0GJT1Buu1HDSxAPQPVdr8T9H5541vHddH4lrs8Jrt+nTusk81KU=
-    ContentPropagator: 001191440300708461136T1XGW3
-    PropagateID: 880d70e56623ae1044320de3ce7fefcd_652860f4026111f2b7a2525400f8a581
-    ReservedCode2: UySkk7M1vVUt6HAMgdfWIgCfNl7V1Lz4GPcInRvkJkAd3TIKkdeDEZC5BkYFjM4J1zAJZpQRsmcl1MRqMvtSZTYdXAyyGmfuxMiVT/ELg+eIxhQoqnDkKySpkQ87w9f1H8Gc3ifs0GJT1Buu1HDSxAPQPVdr8T9H5541vHddH4lrs8Jrt+nTusk81KU=
----
-
 # What's new
 
 [← Back to README](../README.md) · [简体中文](whats-new.zh-CN.md)
@@ -64,4 +53,3 @@ This branch pushes in one direction only: **running a computer hands-off from a 
 - **Two layers of codes — control code plus pairing code**, and the pairing code never goes through the server; TLS 1.3 with certificate pinning, brute-force protection on both.
 - **Platform coverage**: Windows 10 / 11, macOS 13+, Linux (X11), Android 7+, Android TV / Google TV, iOS / iPadOS 17+ (view-only), browser console.
 - **One look across four ends**: one base colour (`#1C1C1C`), one card surface, one spacing scale; the icon is redrawn as a glowing golden broken ring in light and dark, identical everywhere, with no generated-watermark artefacts.
-*（内容由AI生成，仅供参考）*

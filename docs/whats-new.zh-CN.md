@@ -1,14 +1,3 @@
----
-AIGC:
-    Label: "1"
-    ContentProducer: 001191440300708461136T1XGW3
-    ProduceID: 880d70e56623ae1044320de3ce7fefcd_65f0890c026111f2b7a2525400f8a581
-    ReservedCode1: uSM4EdVOSrqu5B8Gzs54aolHhofLlSrXm2M89NZa54Xear1722N0tN17lPCQRc9ckI26dSzKNz57wsyfsoDbB458l8nMgUo3OzNwtoISu2YwOH1A8jWhfygwpY1lUmFgAxz+j2tnflTdlhkRbvY1rDXbEY0fDAZNJpVag/T9n0VtJTXYdgo2I672tq4=
-    ContentPropagator: 001191440300708461136T1XGW3
-    PropagateID: 880d70e56623ae1044320de3ce7fefcd_65f0890c026111f2b7a2525400f8a581
-    ReservedCode2: uSM4EdVOSrqu5B8Gzs54aolHhofLlSrXm2M89NZa54Xear1722N0tN17lPCQRc9ckI26dSzKNz57wsyfsoDbB458l8nMgUo3OzNwtoISu2YwOH1A8jWhfygwpY1lUmFgAxz+j2tnflTdlhkRbvY1rDXbEY0fDAZNJpVag/T9n0VtJTXYdgo2I672tq4=
----
-
 # 新增功能一览
 
 [← 返回 README](../README.zh-CN.md) · [English](whats-new.md)
@@ -64,4 +53,3 @@ AIGC:
 - **控制码 + 配对码双层**，配对码不经服务器；TLS 1.3 + 证书固定，两套码都做暴力破解防护。
 - **平台覆盖**：Windows 10 / 11、macOS 13+、Linux（X11）、Android 7+、Android TV / Google TV、iOS / iPadOS 17+（仅观看）、浏览器控制台。
 - **四端一套观感**：一个底色（`#1C1C1C`）、一种卡片面、一套间距；图标重绘为金黄发光的断裂圆环，浅色深色两枚，全端一致且不带生成水印。
-*（内容由AI生成，仅供参考）*
