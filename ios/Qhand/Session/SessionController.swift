@@ -2190,28 +2190,44 @@ enum SessionPresenter {
     /// 走一遍：返回 `true` = 已达成（页面在位 / 已收起，或本来就不用动）；
     /// `false` = 宿主还没定下来（sheet 正在关、视图不在窗口上），值得过一会儿再试
     private static func apply(_ app: AppModel) -> Bool {
-        guard let root = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first?.rootViewController,
-              root.view.window != nil else { return false }
+        guard let root = keyRoot() else {
+            return false
+        }
         let current = findSession(root)
         if app.showingSession, let s = app.session {
             if current?.session === s { return true }
             if let current {
-                if current.isBeingDismissed { return false }
+                if current.isBeingDismissed {
+                    return false
+                }
                 current.dismiss(animated: false)
+            }
+            // 会话页要盖上去：底下这一层必须真的在窗口上，不然 present 会因为「宿主不在窗口」被系统丢掉。
+            // 注意这个判据只属于「盖上去」，不能提到函数入口：会话页盖着的时候底下这层恰好不在窗口上
+            guard root.view.window != nil else {
+                return false
             }
             // 宿主 = 最上层那个**稳定**的呈现者：正在消失 / 已经不在窗口上的那一层跳过不算
             var host = root
             while let p = host.presentedViewController, !(p is SessionController) {
-                if p.isBeingDismissed || p.view.window == nil { return false }
+                if p.isBeingDismissed || p.view.window == nil {
+                    return false
+                }
                 host = p
             }
             // 宿主手上还挂着别的页面时先不抢（抢了会被系统丢掉，等于什么也没发生）
-            guard host.presentedViewController == nil else { return false }
+            guard host.presentedViewController == nil else {
+                return false
+            }
             let vc = SessionController(app: app, session: s)
             host.present(vc, animated: true)
             return true
         } else if let current, !current.isBeingDismissed {
-            current.presentingViewController?.dismiss(animated: true) {
+            // 收回会话页。这条路上**不许**检查 root 在不在窗口上：
+            // 会话页是 `.fullScreen` 盖上来的，它盖着的时候系统把底下这层 root 移出了窗口
+            // （`root.view.window == nil`），以前那个判据写在入口，收回这条路就永远走不通 ——
+            // 表现就是断开后停在「会话已结束」那一屏，点关闭没反应，只能划掉后台再进
+            current.dismiss(animated: true) {
                 // 退出远程画面（断开连接 / 最小化）直接回竖屏，别把横屏状态带进列表
                 PortraitRestore.start()
             }
@@ -2219,6 +2235,16 @@ enum SessionPresenter {
             PortraitRestore.start()
         }
         return true
+    }
+
+    /// 前台那个窗口的根控制器。会话页是全屏模态，盖着的时候它底下这一层的
+    /// `view.window` 会被系统摘掉，所以这里只找「根」，不看根在不在窗口上
+    private static func keyRoot() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        guard let scene else { return nil }
+        let window = scene.keyWindow ?? scene.windows.first { $0.isKeyWindow } ?? scene.windows.first
+        return window?.rootViewController
     }
 
     private static func findSession(_ root: UIViewController) -> SessionController? {
