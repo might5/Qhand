@@ -2,211 +2,108 @@
 
 <h1 align="center">Qhand</h1>
 
-<p align="center"><b>High-performance, low-latency remote desktop</b><br>QUIC transport · hardware encoding and decoding · up to 120 fps<br>Windows · macOS · Linux · Android · iOS · browser</p>
+<p align="center"><b>High-performance, low-latency remote desktop you drive from a phone</b><br>QUIC transport · hardware encoding and decoding · up to 120 fps<br>Windows · macOS · Linux · Android · Android TV · iOS · browser</p>
 
 <p align="center"><b>English</b> · <a href="README.zh-CN.md">简体中文</a></p>
 
+<p align="center">Fork of <a href="https://github.com/sqlpxc/airhand">sqlpxc/airhand</a> · upstream base v0.4.12-rc.38</p>
+
 ---
 
-**Qhand is a branch of [Airhand](https://github.com/sqlpxc/airhand).** The protocol, the encoding pipeline, the relay server and the bulk of the desktop and phone clients come from upstream; this branch is tuned for one use case — **running a Mac hands-off from a phone**. The protocol is not forked, and upstream changes are welcome to be merged in.
+**Qhand is a branch of [Airhand](https://github.com/sqlpxc/airhand): the whole tree was renamed and re-versioned from v0.4.12-rc.38 on 2026-12-25.** That is where the name changes, not where the work starts: this line picked up from v0.3.1 (2026-11-20) and went its own way before upstream added the virtual display in v0.4.0-rc.1 (2026-11-23). The virtual display itself is upstream's work (the Windows MttVDD driver, the screen filled in when the last monitor goes away, the one built for a closed Mac lid); everything in `CHANGELOG.md` from 2026-11-29 on is this line's. The protocol and the relay server are upstream's original implementation; the protocol is not forked, and upstream changes are welcome to be merged in. That base already makes every end a host or a controller (enter the other side's 6-digit **control code**), with system audio, multiple monitors, privacy mode, remote unlock and a command line (`qhand status`, `settings`, `devices`, `unlock`, `paths`, `--json`). **This line is tuned for one use case: running a computer hands-off from a phone.**
 
-What it does, in short:
+## What this branch adds
 
-- **Remote desktop on every screen**: Windows, macOS, Linux, Android, iOS and the browser, each of them able to be the host or the controller; enter the other side's 6-digit **control code** to connect
-- **Fast enough to feel local**: hardware encoding and decoding at up to 120 fps, the host's system audio on the controller, multi-monitor switching, one-click privacy mode, remote unlock
-- **A phone as keyboard and mouse**: trackpad or touchscreen, keyboard, pointer lock, game controls; an iPhone can broadcast its own screen (view only)
-- **Your own relay**: a small Docker Compose service that registers control codes, pairs sessions and forwards bytes, with a direct path punched between the two ends whenever the NATs allow
+### Phone-first controls
+- **iOS floating ball**: drags to the physical screen edge, shows live frame rate and latency inside it, stretches into a pill on a long press; the ball and every panel share one Liquid Glass surface (system glass on iOS 26, a matching self-drawn glass below)
+- **Android mirrors it**: the same menu groups, "More" expands in place, a portrait disconnect returns to the list; five fingers tapping toggles the soft keyboard, and the area reported to the host keeps clear of the phone's rounded corners
+- **Battery**: the iOS home screen no longer spins every two seconds, the audio engine stops outright while the peer is silent (no 83 wake-ups a second), and LAN discovery listens only while **Nearby** is on screen
 
-How it works: the host encodes the screen on the GPU (AV1 / HEVC / H.264) and sends one QUIC stream per frame; the two ends first try to punch a direct path and fall back to your relay, which only forwards bytes and never decodes video; the controller decodes on the GPU and draws at once, mirrors the pointer locally and sends input back. Sessions are end-to-end encrypted — the relay sees neither the screen nor the keystrokes — and the first connection needs the pairing code from the other computer.
+### Living room ready (Android TV / Google TV)
+- A remote drives the menu; an external keyboard's Esc goes to the other computer instead of Android's back, a mouse gets a visible cursor inside the menu, and menu taps no longer fall through to the picture
+- A TV fits the screen as soon as it connects, and **Nearby** takes a LAN address by hand (port 60000 by default) when no peer broadcast arrives
 
-> [!NOTE]
-> **Work in progress (1.0.0-rc.2).** Build the relay, clients and web service from the same v10 revision; earlier builds cannot be mixed. Video uses one QUIC stream per frame. [Protocol versions](docs/development.md#protocol-versions)
+### LAN direct and Nearby
+- Devices on the same LAN are found and connected directly without the relay, remembering the pairing code and the peer's public key after the first success; online state is three-valued — online, offline, unconfirmed — and unconfirmed draws no dot
+- Discovery no longer lists this machine as another device, including a Windows host installed as a service whose private key the UI process cannot open; an unpaired device is asked for its pairing code at once instead of ten seconds of "the connection was closed"
 
-## What this branch changes
+### Console and "My devices"
+- The controller link no longer dies with the window: it connects before the window opens and stays ten minutes after it closes, so online dots are right the moment the console opens, and presence is subscribed to (`watch_presence` / `unwatch_presence` / `Call::WatchPresence` / `Out::Presence`) rather than polled every twelve seconds
+- Device cards show the machine plus its system wallpaper, the online dot at the far right of the name, options behind an always-visible ⋯ and an order you arrange yourself; **who controls this machine** shows on all four ends with the controller's address and a per-session disconnect
+- **Unlocking**: the web console keeps the login password encrypted in the browser (AES-GCM in IndexedDB), so a refresh no longer asks again; unlock passwords live in `credentials.json` next to `config.toml` — AES-256-GCM under a key derived from the machine ID, DPAPI on Windows — which ends a prompt on every read
 
-The changes concentrate on picking a remote machine up from a phone:
+### Picture and latency
+- The host resizes to the controller's viewport, so a closed-lid Mac and a resized window both line up; bitrate is one six-step slider on all four ends instead of five fixed presets, and the A/V sync buffer goes up to 500 ms (80 ms by default)
+- macOS hosts recover on their own — no frame for about two seconds rebuilds the capture stream, then the virtual display — and the controller's power menu adds **Rebuild picture**; a codec that stumbles once is no longer dropped for good, and a Windows host installed as a service finds the signed-in user's real wallpaper, Entra ID machines included
 
-- **Phone-first controls (iOS)**: a floating ball that drags to the physical screen edge, shows live frame rate and latency inside it, and stretches into a pill on long press; the menu opens above or below the ball instead of covering it, and the ball and every panel share one Liquid Glass surface (the system glass on iOS 26, a matching self-drawn glass on older versions)
-- **The same grouping on Android**: the floating menu mirrors the iOS groups, "More" expands in place, and disconnecting returns to the list in portrait
-- **Audio/video sync buffer up to 500 ms** on all three clients (80 ms by default), so the picture stays aligned with the sound on jittery links
-- **Screen recovery on macOS hosts**: when no frame arrives for about two seconds the capture stream is rebuilt on its own, and if that doesn't help the virtual display is recreated; the controller's power menu has a **Rebuild screen** entry for doing the same by hand
-- **Smaller fixes**: the macOS tray icon follows light and dark menu bars
-
-## Performance
-
-Every stage from capture to display is built for low latency:
-
-- **Hardware encoding and decoding**: the host encodes on the GPU (NVENC / Quick Sync / AMF, VideoToolbox, MediaCodec) in low-latency mode without B-frames; the controller decodes on the GPU (WebCodecs / MediaCodec). Measured with a 4K screen streamed at 1080p, hardware AV1 encoding takes about 7 ms per frame (RTX graphics card)
-- **The best format**: AV1 > HEVC > H.264, automatically picking the most efficient format both sides support; scaling and color conversion use SIMD, and all buffers are reused
-- **No lag build-up**: the host limits the bytes in flight (≈ bitrate × (RTT + 50 ms)) and skips to the latest frame on a slow network; the bitrate follows the measured queueing delay and bandwidth on every acknowledgement, backing off within a few hundred milliseconds and recovering gradually
-- **Direct path**: besides the relay, the two ends punch a direct path through their NATs (on the same LAN, or whenever the NAT isn't symmetric), so video and audio stop detouring through the server; the lower-latency path is picked automatically, and if the direct path breaks the session falls back to the relay without dropping
-- **QUIC + BBR**: BBR congestion control is steadier than Cubic on lossy networks such as Wi-Fi or long-distance links; control messages, audio and video are queued separately, so mouse input and pings never wait behind a large frame; the relay only forwards bytes and never parses the video
-- **Loss doesn't stall the picture**: each frame travels on its own QUIC stream, so a lost packet only holds up that frame. A frame that keeps not arriving is abandoned (no more retransmitting stale data) and the encoder continues from a long-term reference frame the controller already has (reference invalidation) instead of sending a large keyframe (Windows H.264, NVIDIA AV1; other encoders send a keyframe)
-- **Decode and show**: the decoder runs in low-latency mode, and each frame is drawn to a desynchronized canvas as soon as it's decoded, without waiting for vsync
-- **Local pointer**: the remote cursor's shape is mirrored locally, and moving it happens locally
-- **Low bandwidth**: no frames are sent while the screen is still, so an idle desktop uses almost nothing; sessions that aren't on screen drop to 5 fps
-
-See [How it works → Video](docs/architecture.md#video) for details.
-
-## Features
-
-- **Windows system service**: the lock screen, the sign-in screen and UAC prompts can be seen and controlled, and the computer can be reached after boot, before anyone signs in
-- **Works with the monitor off** (Windows): when the host's monitor is switched off (or there's none), a virtual display fills in automatically; while a controller is connected the screen doesn't turn off and the computer doesn't sleep. On a Mac the same goes for a closed laptop lid (on a power adapter) or a Mac mini with no display
-- **Smooth on a Mac's Wi-Fi** (macOS): AirDrop's Wi-Fi peer-to-peer link (AWDL) keeps borrowing a Mac's wireless card, which makes remote control over Wi-Fi stutter now and then. The controller says so when it happens, and an option in the menu pauses AWDL while a remote session runs on Wi-Fi (as host or controller) and resumes it afterwards
-- **Privacy mode** (Windows, macOS): with one click the remote computer's monitors all go blank and its keyboard and mouse stop working, so only you can see and control it; it ends by itself after you disconnect, with the remote screen locked first
-- **Remote unlock** (Windows and macOS hosts; desktop, Android and iPhone / iPad controllers): when the screen is still locked after you connect, type the host's login password and Qhand types it into its lock screen, then checks the screen really came unlocked before saying it worked; tick **Remember** to keep it in this device's credential store (Windows DPAPI, macOS keychain, the phone's Keystore / keychain) and it is typed automatically next time. Hosts refuse by default: tick **Allow remote unlocking** in the tray menu; at most 3 attempts per lock cycle
-- **Fixed control codes**: they survive restarts, upgrades and even server restarts until you change them yourself
-- **Console**: browser-style tabs to control several computers at once, plus a multi-screen overview to watch them all. Computers you've connected to are saved and reconnect with one click; if one is offline, it connects as soon as it comes back
-- **Web console**: the controller can also run in Docker and be used from a browser, with nothing to install on the computer you control from
-- **Android**: control computers and phones from a phone as a trackpad or touchscreen, or share your own screen to get help (a device needs the pairing code shown on the phone the first time, and you're notified whenever one connects); watch on a TV with the remote
-- **iPhone / iPad**: the same remote control as on Android (trackpad / touch gestures, keyboard, mouse with pointer lock on iPad, game controls), or share the screen through the system screen broadcast (view only: iOS doesn't let apps be controlled)
-- **Audio**: the host's system audio plays on the controller (Opus + adaptive jitter buffer), with optional A/V sync for watching videos. The other way, the controller can send its microphone to meeting apps and voice typing on Windows, macOS 14.2+ and Linux (PipeWire) hosts. Mac and Linux hosts publish **Qhand Microphone** while forwarding is on
-- **Handy tools**: two-way clipboard sync (text, images between desktops, plus files and folders, sent when you paste), typing the clipboard as keystrokes, system shortcuts (Win, Alt+Tab, Ctrl+Shift+Esc…), multiple monitors (switch between them, show and control several at once, or give each its own window to put on your own screens in full screen), keyboard lock in fullscreen, quality presets
-- **Secure by default**: sessions are end-to-end encrypted, so the relay server can't see the screen or keystrokes; the first connection needs the pairing code from the other computer's tray (it never goes through the server), and its identity is recognized afterwards; TLS 1.3 with certificate pinning, brute-force protection for control codes; the host always sees who is connected and can disconnect them with one click
-- **Leaves nothing behind**: the host is just a tray icon and doesn't start a WebView; everything worth keeping is in one `config.toml`, other runtime files are deleted on exit, and nothing is left after [uninstalling](docs/usage.md#uninstalling) (Windows has an uninstaller, where you choose whether the virtual display driver goes too; macOS has "Uninstall Qhand…" in the menu, Linux takes two commands)
-- **Command line**: `qhand status`, `settings get/set`, `devices`, `unlock has/store/forget`, `paths`, `version`, with `--json` for scripts. While the app runs it goes through a loopback-only channel to the same configuration and credentials (no new listening port); passwords are read from standard input, never left in your shell history or visible in `ps`. See [usage](docs/usage.md#command-line)
-- **English and Chinese**: follows the system language; notices from the other computer and the server also appear in **your** language
+### One look across every end
+- All four home screens follow one final draft: one background (`#1C1C1C`), one card face, one spacing scale; the icon is redrawn as a glowing golden broken ring in light and dark, shared by every end with no generation watermark
+- Light appearance is finished (sliders, spinners, scrollbars and unlock bars are no longer hard-coded dark), and the desktop overlay bar is gone: live numbers moved to the title bar, the entries folded into one **Functions** menu with the same two levels as the phone
 
 ## Platforms
 
 | Platform | Host | Controller | Notes |
 |---|:-:|:-:|---|
-| Windows 10 / 11 | ✅ | ✅ | Installed; for all users the host runs as a system service |
-| macOS 13+ | ✅ | ✅ | The host needs the Screen & System Audio Recording and Accessibility permissions |
-| Linux | ✅ | ✅ | The host supports X11 desktops only, with software encoding for now |
-| Android 7+ phones / tablets | ✅ | ✅ | Can only be watched until the accessibility service is turned on; the controller connects to one device at a time |
-| Android TV / Google TV | — | ✅ | The remote works the menu; a mouse and keyboard plugged into the TV operate the other side |
-| iOS / iPadOS 17+ | View only | ✅ | Sharing uses the system screen broadcast; iOS doesn't allow controlling the device |
-| Browser (web console) | — | ✅ | Chrome / Edge, Safari 16.4+, Firefox 130+ |
-
-See [Known limitations](docs/limitations.md) for platform-specific caveats.
-
-## How it works
-
-```mermaid
-flowchart LR
-    host["Host<br>Windows / macOS / Linux / Android / iOS"]
-    relay["Relay server<br>qhand-server (Docker)"]
-    ctrl["Controller<br>desktop console / web console / Android / iOS"]
-    host <-->|"QUIC · UDP 4433"| relay
-    relay <-->|"QUIC · UDP 4433"| ctrl
-    host -. "direct (when possible)" .- ctrl
-```
-
-The host connects to the relay server and gets a 6-digit control code; the controller uses that code to find it. The server only registers codes, pairs sessions and forwards bytes; sessions are end-to-end encrypted, so it can't see their content. Both the host and the controller connect out to the server, so neither needs an open port or a public IP. Once a session starts, the two ends also try to punch a direct path; when that works, the video no longer goes through the server (otherwise it stays on the relay). See [How it works](docs/architecture.md) for details.
+| Windows 10 / 11 | ✓ | ✓ | For all users the host runs as a system service |
+| macOS 13+ | ✓ | ✓ | The host needs the Screen & System Audio Recording and Accessibility permissions |
+| Linux | ✓ | ✓ | The host supports X11 desktops only, software encoding for now |
+| Android 7+ phones / tablets | ✓ | ✓ | Can only be watched until the accessibility service is on |
+| Android TV / Google TV | — | ✓ | The remote works the menu; a TV mouse and keyboard operate the other side |
+| iOS / iPadOS 17+ | View only | ✓ | Sharing uses the system screen broadcast; iOS doesn't allow controlling the device |
+| Browser (web console) | — | ✓ | Chrome / Edge, Safari 16.4+, Firefox 130+ |
 
 ## Quick start
 
-You need:
+You need a reachable machine with Docker and **UDP 4433** open, and Rust, Node.js 20+ and CMake to build the client ([per-platform requirements](docs/building.md#requirements)).
 
-- A machine both sides can reach, with Docker and **UDP 4433** open
-- Rust, Node.js 20+ and CMake to build the client (per-platform requirements in [Building](docs/building.md#requirements))
-
-### 1. Deploy the relay server
+**1. Deploy the relay server.** The certificate and the control-code database live in `data/` — keep that directory, or clients you have already built can no longer connect.
 
 ```bash
-git clone https://github.com/might5/Qhand.git
-cd qhand
+git clone https://github.com/might5/Qhand.git && cd qhand
 docker compose up -d
 docker compose logs qhand | grep fingerprint   # note the certificate's SHA-256 fingerprint
 ```
 
-The certificate and the control-code database live in `data/`. **Keep that directory**: with a new certificate, clients you've already built can no longer connect. Server settings are in [Deployment](docs/deploy.md#relay-server).
-
-### 2. Build the client
-
-Compile in the server address and the fingerprint from step 1.
-
-Windows (PowerShell):
-
-```powershell
-cd client
-npm install
-$env:QHAND_SERVER    = "relay.example.com:4433"
-$env:QHAND_SERVER_FP = "<fingerprint from step 1>"
-npm run tauri build
-```
-
-macOS / Linux:
+**2. Build the client**, compiling the server address and the fingerprint from step 1 into it (in PowerShell use `$env:QHAND_SERVER` / `$env:QHAND_SERVER_FP`). Packages land in `client/src-tauri/target/release/bundle/`.
 
 ```bash
-cd client
-npm install
+cd client && npm install
 export QHAND_SERVER=relay.example.com:4433
 export QHAND_SERVER_FP=<fingerprint from step 1>
 npm run tauri build
 ```
 
-The packages are under `client/src-tauri/target/release/bundle/`:
-
-| System | Package |
-|---|---|
-| Windows | `nsis/Qhand_<version>_x64-setup.exe` |
-| macOS | `macos/Qhand.app`, `dmg/Qhand_<version>_<arch>.dmg` |
-| Linux | `deb/Qhand_<version>_amd64.deb` |
-
-The server address and fingerprint can also be changed later in the console (click the server status on the right of the tab bar; it takes effect right away) or in [`config.toml`](docs/usage.md#configuration-file). For the Android APK, see [Building → Android](docs/building.md#android-apk).
-
-### 3. Connect
-
-1. Install Qhand on both computers (on Windows run the installer: installing for all users needs administrator rights, installing just for yourself doesn't but can't control the lock screen and UAC prompts; on macOS grant the permissions it asks for the first time)
-2. On the computer **to be controlled**, right-click the tray icon (on macOS, click the menu bar icon) to see its 6-digit **control code**
-3. On **your** computer, choose **Open console** from the tray menu (**Switch to controller** on macOS / Linux) and enter the code. The first time you connect to that computer, also enter the 6-digit **pairing code** from its tray menu; after that it isn't needed
-
-The full guide is in [Usage](docs/usage.md).
-
-### Without installing a client: the web console
-
-Start the web console on any machine with Docker and use it from a browser:
-
-```bash
-cd web
-QHAND_SERVER=relay.example.com:4433 QHAND_SERVER_FP=<fingerprint> docker compose up -d
-```
-
-Open `http://localhost:8080` on that machine, or `https://<its address>:8080` from other computers. For the access password, the HTTPS certificate and reverse proxies, see [Deployment → Web console](docs/deploy.md#web-console-docker).
+**3. Connect.** Install Qhand on both machines, read the 6-digit **control code** from the tray icon of the machine to be controlled, then open the console on yours and enter that code — plus the **pairing code** from its tray the first time. Both can be changed later in the console or in [`config.toml`](docs/usage.md#configuration-file). Full guide: [Usage](docs/usage.md).
 
 ## Documentation
 
 | Document | Contents |
 |---|---|
-| [Usage](docs/usage.md) | Host, Windows installation, configuration file, uninstalling, console, quality, language |
+| [Usage](docs/usage.md) | Host, Windows installation, configuration file, console, quality, command line |
 | [Deployment](docs/deploy.md) | Relay server settings, web console, reverse proxies |
-| [Android](docs/android.md) | Controlling from a phone, sharing the phone, gestures, TVs |
-| [iOS](docs/ios.md) | iPhone / iPad: controlling, sharing the screen, building the IPA |
+| [Phones](docs/android.md) | [Android](docs/android.md) and [iOS](docs/ios.md): controlling, sharing, gestures, TVs |
 | [Building](docs/building.md) | Per-platform requirements and packages, signing, APK |
-| [How it works](docs/architecture.md) | Architecture, source layout, Windows service, video and audio pipelines, A/V sync, files on disk |
+| [How it works](docs/architecture.md) | Architecture, source layout, Windows service, video and audio pipelines, A/V sync |
 | [Security](docs/security.md) | Encryption and pinning, brute-force protection, control codes and resume tokens |
 | [Known limitations](docs/limitations.md) | Known issues by platform |
 | [Development](docs/development.md) | Tests, debugging tools, project conventions |
 
 ## Security notes
 
-- Everything runs over TLS 1.3 (QUIC), and clients verify the server by its certificate fingerprint. A client built without a fingerprint remembers the server's certificate on its first connection and refuses a different one later, so only that first connection is unprotected; pin the fingerprint for releases
-- **End-to-end encryption**: the picture, sound, keyboard and mouse input and the clipboard are encrypted between the host and the controller, so the relay server can neither read nor alter them; it only knows who connected to whom, when, and how much traffic flowed. The web console is where end-to-end encryption ends, so the machine running it can see the picture
-- **Control code + pairing code**: the server knows every control code, so the first connection also needs the pairing code from the host's tray (it never goes through the server, and pairing pauses after 5 wrong codes); the host then remembers that controller. The Windows host runs as SYSTEM, so whoever can connect controls the computer with administrator rights; the host's tray always shows who is connected and lets you disconnect them or change the control code or pairing code
+- Sessions are end-to-end encrypted: the relay forwards bytes and knows only who connected to whom, when, and how much traffic flowed — it sees neither the screen nor the keystrokes (the web console is where that ends)
+- The server knows every control code, so the first connection also needs the host's **pairing code**, which never goes through the server; TLS 1.3 with certificate pinning, brute-force protection on both codes
+- The host always shows who is connected and can disconnect them, change either code, or remove paired controllers — details in [Security](docs/security.md)
 
-See [Security](docs/security.md) for details.
-
-## Contributing
+## Source layout
 
 | Directory | Contents |
 |---|---|
-| `crates/` | The protocol (`qhand-proto`), the client-to-relay link (`qhand-link`) and the phone core shared by Android and iOS (`qhand-mobile`) |
-| `server/` | Relay server |
-| `web/` | Web console service |
-| `client/` | Desktop client: Tauri (Rust) + React UI, which the web console uses too |
-| `android/` | Android app (Kotlin + Jetpack Compose) and its JNI wrapper of the phone core |
-| `ios/` | iOS / iPadOS app (SwiftUI + UIKit), screen broadcast extension and the C ABI wrapper of the phone core |
+| `crates/` | Protocol (`qhand-proto`), client-to-relay link (`qhand-link`), phone core shared by Android and iOS (`qhand-mobile`) |
+| `server/` · `web/` · `client/` | Relay server and web console service; desktop client (Tauri + React), which the web console uses too |
+| `android/` · `ios/` | Kotlin + Compose app, SwiftUI app, and their wrappers of the phone core |
 
-How to run the tests, the debugging tools and the project conventions (protocol versions, UI strings…) are in [Development](docs/development.md).
+## License and credits
 
-## License
+MIT — see [LICENSE](LICENSE). The © notice names might5, this fork's maintainer; upstream sqlpxc's authorship is credited in the paragraph below.
 
-[MIT](LICENSE)
-
-## Credits
-
-Qhand was started by, and is still largely built by, [sqlpxc](https://github.com/sqlpxc/airhand) — the protocol, the relay, the encoding pipeline and the desktop and phone clients are his work. This fork exists because that foundation was good enough to build on; thanks for publishing it under the MIT license.
-
-The original copyright notice is kept: MIT © sqlpxc. Questions and changes about upstream behaviour itself belong in the original repository.
+Qhand began as, and is still built on, [sqlpxc](https://github.com/sqlpxc/airhand)'s Airhand: the protocol, the relay and the encoding pipeline are his original work, as is the host-side virtual display (the Windows MttVDD driver and its fill-in screen, the one built for a closed Mac lid), published under the MIT license. This line has been adding its own work on top since just after v0.3.1, well before the rename. The repository exists because that foundation was good enough to run with; questions and changes about upstream behaviour itself belong in the original repository.
