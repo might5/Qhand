@@ -46,6 +46,13 @@
 ;   防窥撤下的显示器放回去。模板自己的确认页上加不了勾选框（它的 un.ConfirmShow 画了"删除应用程序数据"），
 ;   这个文件又在模板声明页面之前引入，所以这一页排在确认页前面。
 ;
+; 图标缓存：覆盖安装时 qhand.exe 换成了新的图标资源，但 Windows 的图标缓存按文件路径分尺寸存档
+; （%LOCALAPPDATA%\Microsoft\Windows\Explorer\iconcache_16.db、iconcache_32.db、iconcache_256.db……），
+; Explorer 不收到变更通知就继续用旧的，快捷方式、开始菜单、任务栏里一直显示老图标，要用户自己删缓存才变。
+; 所以装好之后（POSTINSTALL）主动刷新一次（QhandRefreshIconCache）：发 SHCNE_UPDATEDIR 通知安装目录、
+; 再发 SHCNE_ASSOCCHANGED 让 Explorer 清空并重建整个缓存，最后用 ie4uinit 兜一次。
+; 这里不停 Explorer、也不删缓存文件（Explorer 开着时那些 .db 是锁着的，删不掉），靠广播让它自己重建，用户无感。
+;
 ; 这个文件在模板的大部分定义之前引入：模板的 ${UNINSTKEY} 这些还没定义、语言还没加载，$MultiUser.InstallMode 也还没声明。
 ; 所以这里的函数用不了它们（插在安装、卸载步骤里的 NSIS_HOOK_* 宏展开得晚，可以用），LangString 直接用语言 ID
 ; （2052 简体中文、1033 英语，和 tauri.conf.json 的 languages 对应）。
@@ -295,6 +302,22 @@ Function QhandCheckRunning
   Pop $0
 FunctionEnd
 
+; 刷新 Windows 的图标缓存（见文件开头）：装完之后调用，不用用户自己删缓存
+Function QhandRefreshIconCache
+  Push $0
+  DetailPrint "Refreshing the icon cache…"
+  ; 安装目录里的文件换了：SHCNE_UPDATEDIR (0x00001000)，路径用 SHCNF_PATHW (0x0005) 传
+  System::Call 'shell32::SHChangeNotify(i 0x00001000, i 0x0005, w "$INSTDIR", p 0)'
+  ; 让 Explorer 把整个图标缓存清空重建：SHCNE_ASSOCCHANGED (0x08000000)，SHCNF_IDLIST (0)
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0x0000, p 0, p 0)'
+  ; ie4uinit 是 Explorer 自己的缓存维护入口：先清一遍，再让它重建（没有输出、返回非 0 都不要紧）
+  nsExec::ExecToLog '"$SYSDIR\ie4uinit.exe" -ClearIconCache'
+  Pop $0
+  nsExec::ExecToLog '"$SYSDIR\ie4uinit.exe" -show'
+  Pop $0
+  Pop $0
+FunctionEnd
+
 ; 把本安装程序的版本放进环境变量 QHAND_INSTALLER_VERSION。版本取自安装程序版本信息里的 ProductVersion
 ; （Tauri 模板里写的就是 ${VERSION}）：这个文件比模板里的 !define VERSION 更早被引入，这里用不了 ${VERSION}，只能运行时读。
 ; 读不到时不设置，卸载程序就按升级处理（保留配置），和以前一样
@@ -421,6 +444,9 @@ FunctionEnd
   ${If} $QhandRelaunch = 1
     nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" ""
   ${EndIf}
+  ; 刷新 Windows 的图标缓存（见文件开头）：不刷新的话，覆盖安装后快捷方式、开始菜单、任务栏里还是旧图标，
+  ; 得用户自己删缓存才变
+  Call QhandRefreshIconCache
 !macroend
 
 ; ───────────────────────────── 卸载程序 ─────────────────────────────
