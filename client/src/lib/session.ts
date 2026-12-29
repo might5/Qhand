@@ -105,6 +105,11 @@ const MAX_STREAMS = 4;
  * 剩下的排队，回一个再要下一个
  */
 const MAX_ICON_REQUESTS = 4;
+/**
+ * 等一个图标最多等多久：对面是旧版本（不认识这个命令）、应用刚被卸掉、链路半死的时候
+ * 不会回音，占着的位置一直不放，后面一整页就再也要不到图标了。超时就当没有
+ */
+const ICON_GIVE_UP_MS = 12_000;
 /** 一个光标形状按几种比例生成的 CSS 留着（主窗口和弹出窗口里的比例可能不一样） */
 const MADE_CURSORS = 4;
 /** 显示区域的大小停下来这么久才按新大小请求分辨率（拖动窗口边框时不要每一下都让对方重建编码器） */
@@ -397,6 +402,8 @@ export class RemoteSession {
   private iconQueue: string[] = [];
   /** 正在等对方回的图标（发了命令还没回）：重复的请求直接跳过 */
   private iconWaiting = new Set<string>();
+  /** 每个在等的图标一个放弃的闹钟（见 [`ICON_GIVE_UP_MS`]） */
+  private iconTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** 对方的屏幕现在锁着没有（会话开始时一次，之后有变化再来）；没说过时为 null：按没锁处理 */
   locked: boolean | null = null;
   /** 解锁的界面状态（见 unlock.ts）：要密码、正在投递、上次失败的原因…… */
@@ -764,9 +771,7 @@ export class RemoteSession {
     this.apps = null;
     this.appsLoading = false;
     // 图标也一样：换了会话就重新要（对方可能换了一台机器；正在等的那些不会再有回音）
-    this.appIcons.clear();
-    this.iconQueue = [];
-    this.iconWaiting.clear();
+    this.dropIcons();
     // 解锁：对方重新说锁没锁（见 SessionEvent 的 lock）
     this.unlockable = false;
     this.locked = null;
@@ -1051,6 +1056,7 @@ export class RemoteSession {
     window.removeEventListener("pointerup", this.flushViewport, true);
     window.removeEventListener("mouseup", this.flushViewport, true);
     window.removeEventListener("blur", this.flushViewport);
+    this.dropIcons();
     this.input.dispose();
     this.view.dispose();
     clearTimeout(this.viewTimer);
@@ -1180,6 +1186,8 @@ export class RemoteSession {
       case "appIcon": {
         // 回来一个就记一个：没有图标（null）也记，面板用名字的首字母顶着，不会再问
         this.iconWaiting.delete(ev.id);
+        clearTimeout(this.iconTimers.get(ev.id));
+        this.iconTimers.delete(ev.id);
         this.appIcons.set(ev.id, ev.png === null ? null : `data:image/png;base64,${ev.png}`);
         this.pumpIcons();
         this.emit();
@@ -2047,8 +2055,26 @@ export class RemoteSession {
       const id = this.iconQueue.shift();
       if (id === undefined || this.appIcons.has(id)) continue;
       this.iconWaiting.add(id);
+      clearTimeout(this.iconTimers.get(id));
+      this.iconTimers.set(id, window.setTimeout(() => {
+        this.iconTimers.delete(id);
+        if (!this.iconWaiting.delete(id)) return;
+        // 等不到就当没有：和对方说"没有"一样记下来，别让这一个占着名额、也别再问第二遍
+        this.appIcons.set(id, null);
+        this.pumpIcons();
+        this.emit();
+      }, ICON_GIVE_UP_MS));
       this.command({ cmd: "appIcon", sid: this.sid!, id });
     }
+  }
+
+  /** 换会话、关掉的时候把还在等的图标放下（那些回音不会再来） */
+  private dropIcons() {
+    for (const timer of this.iconTimers.values()) clearTimeout(timer);
+    this.iconTimers.clear();
+    this.appIcons.clear();
+    this.iconQueue = [];
+    this.iconWaiting.clear();
   }
 
   /**
