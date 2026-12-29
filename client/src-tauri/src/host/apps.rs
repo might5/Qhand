@@ -280,6 +280,17 @@ mod tests {
         assert!(describe(std::path::Path::new("/Applications/.app"), ".app").is_none());
     }
 
+    /// 图标：系统里的应用能画出一张 PNG（不是空、不是别的格式），不认识的 id 返回空
+    /// （控制端拿名字的首字母顶着，见 `AppsPanel`）
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn draws_a_png_for_an_installed_app() {
+        let png = icon("com.apple.Safari").expect("系统自带的应用应当有图标");
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        assert!(png.len() <= MAX_ICON_PNG);
+        assert!(icon("com.example.this.app.does.not.exist").is_none());
+    }
+
     /// 空 id 不开（`open -b ""` 会打开默认的什么东西）
     #[test]
     fn does_not_open_an_empty_id() {

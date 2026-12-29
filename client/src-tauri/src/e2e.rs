@@ -432,6 +432,11 @@ async fn e2e_roundtrip() {
             HostMsg::Wallpaper { image } => println!("壁纸缩略图: {} 字节", image.len()),
             // 应用清单（App 资源库）：这个测试问了才发，这里只报个数
             HostMsg::Apps { list } => println!("应用资源库: {} 个", list.len()),
+            // 应用图标：一张 128×128 的 PNG，这个测试只管有没有
+            HostMsg::AppIcon { png, .. } => match png {
+                Some(png) => println!("应用图标: {} 字节", png.len()),
+                None => println!("应用图标: 没有"),
+            },
             HostMsg::Displays { .. } => {}
             HostMsg::MuteLocal { on } => println!("静音本机: {on}"),
             HostMsg::Mic { state, detail } => {
