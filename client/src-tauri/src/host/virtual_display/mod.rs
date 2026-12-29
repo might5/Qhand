@@ -342,6 +342,19 @@ pub(super) fn wanted_safe() -> SafeArea {
     HUB.wants.lock().unwrap().safe_target()
 }
 
+/// 第一个连上来的控制端报上来的桌面尺寸（像素，见 [`Wanted::size_target`]）：`None` 是谁都没报过。
+///
+/// 和 [`wanted_size`] 不一样，这里只看控制端要什么、不推进"等尺寸稳定"那套状态（那个只有管理线程该动）：
+/// 采集打开前拿它跟这块屏现在的像素比，还没换过去就先等一会儿（见 `capture` 的 `wait_display_ready`）
+#[cfg(target_os = "macos")]
+pub fn wanted_pixels() -> Option<(u32, u32)> {
+    HUB.wants
+        .lock()
+        .unwrap()
+        .size_target()
+        .map(|(w, h, _)| (w, h))
+}
+
 /// 自适应分辨率现在该建多大的桌面（像素）；`None`：没有控制端开着自适应、或者它没报过，照默认的 1920×1080
 ///
 /// 控制端报的尺寸要稳定 [`SIZE_SETTLE`] 才算数：拖动窗口时尺寸一直在变，等它停下来再重建。

@@ -645,6 +645,63 @@ const STALLS_BEFORE_REBUILD: u32 = 2;
 /// macOS：两次重建虚拟显示器至少隔这么久（换屏要闪一下、窗口跟着搬，别太勤）
 #[cfg(target_os = "macos")]
 const REBUILD_QUIET: Duration = Duration::from_secs(30);
+/// macOS：打开采集前等虚拟显示器换成控制端要的那一档，最多等这么久。
+/// 一档要等尺寸稳定（`virtual_display` 的 `SIZE_SETTLE`，1 s）再加一次热切（110~370 ms），留点余量
+#[cfg(target_os = "macos")]
+const SIZE_WAIT: Duration = Duration::from_millis(2000);
+/// macOS：上面那段等待里每隔这么久看一眼换完了没有
+#[cfg(target_os = "macos")]
+const SIZE_POLL: Duration = Duration::from_millis(40);
+
+/// macOS：虚拟显示器还在被换成控制端要的尺寸时，先等它换完再打开采集。
+///
+/// 不等的话：会话一上来就按这块屏**旧的**模式打开流，等虚拟显示器热切完（`capture::sck` 的 `next` 会报"模式变了"）
+/// 再重开一次，这中间控制端收到的是一帧按旧尺寸采、按新尺寸摆的画面——重连时那 0.36 秒的拉伸就是它。
+///
+/// 只对本进程的虚拟显示器生效（[`super::virtual_display::pixels`] 认得出是不是它）：采本机屏的时候不用等。
+#[cfg(target_os = "macos")]
+fn wait_display_ready(index: u8) {
+    let Ok(id) = super::macos::display(index).map(|d| d.id) else {
+        // 屏还没列出来（刚建、或者被拔了）：照旧让 `open` 去试，它自己的失败重试就是在等屏出来
+        return;
+    };
+    let Some(now_px) = super::virtual_display::pixels(id) else {
+        return;
+    };
+    let Some(want) = super::virtual_display::wanted_pixels() else {
+        return;
+    };
+    if now_px == want {
+        return;
+    }
+    info!(
+        screen = index,
+        now_w = now_px.0,
+        now_h = now_px.1,
+        want_w = want.0,
+        want_h = want.1,
+        "waiting for the virtual display to be resized before opening capture"
+    );
+    let deadline = Instant::now() + SIZE_WAIT;
+    while Instant::now() < deadline {
+        std::thread::sleep(SIZE_POLL);
+        if super::virtual_display::pixels(id) == Some(want) {
+            info!(
+                screen = index,
+                want_w = want.0,
+                want_h = want.1,
+                "the virtual display is resized: opening capture"
+            );
+            return;
+        }
+    }
+    warn!(
+        screen = index,
+        want_w = want.0,
+        want_h = want.1,
+        "the virtual display hasn't been resized in time: opening capture anyway"
+    );
+}
 
 fn capture_loop(shared: Arc<CaptureShared>) {
     let (index, system_cursor) = shared.key;
@@ -748,34 +805,39 @@ fn capture_loop(shared: Arc<CaptureShared>) {
         }
         let c = match cap.as_mut() {
             Some(c) => c,
-            None => match open(index, shared.max_fps(), size, system_cursor) {
-                Ok(c) => {
-                    failures = 0;
-                    fps = shared.max_fps();
-                    pacer.set_fps(fps);
-                    #[cfg(target_os = "macos")]
-                    {
-                        opened = super::macos::display(index).ok().map(|d| d.id);
+            None => {
+                // macOS：这块屏还在被换成控制端要的尺寸就先等它换完（见 [`wait_display_ready`]）
+                #[cfg(target_os = "macos")]
+                wait_display_ready(index);
+                match open(index, shared.max_fps(), size, system_cursor) {
+                    Ok(c) => {
+                        failures = 0;
+                        fps = shared.max_fps();
+                        pacer.set_fps(fps);
+                        #[cfg(target_os = "macos")]
+                        {
+                            opened = super::macos::display(index).ok().map(|d| d.id);
+                        }
+                        cap.insert(c)
                     }
-                    cap.insert(c)
+                    Err(e) => {
+                        failures += 1;
+                        if failures == 1 || failures.is_multiple_of(20) {
+                            warn!(screen = index, "can't open capture: {e:#}");
+                        }
+                        // 缺少系统权限不算采集失败：会话已经用 Notice::MissingPermissions 告诉控制端了。
+                        // 切换桌面（UAC 确认框、锁屏）时可能要重试几次才打得开，持续 1 秒以上才告诉控制端
+                        let permission = super::missing_permission(&e);
+                        if permission || failures >= REPORT_AFTER {
+                            shared
+                                .slot
+                                .set_error((!permission).then(|| wire_detail(&e)));
+                        }
+                        std::thread::sleep(Duration::from_millis(250));
+                        continue;
+                    }
                 }
-                Err(e) => {
-                    failures += 1;
-                    if failures == 1 || failures.is_multiple_of(20) {
-                        warn!(screen = index, "can't open capture: {e:#}");
-                    }
-                    // 缺少系统权限不算采集失败：会话已经用 Notice::MissingPermissions 告诉控制端了。
-                    // 切换桌面（UAC 确认框、锁屏）时可能要重试几次才打得开，持续 1 秒以上才告诉控制端
-                    let permission = super::missing_permission(&e);
-                    if permission || failures >= REPORT_AFTER {
-                        shared
-                            .slot
-                            .set_error((!permission).then(|| wire_detail(&e)));
-                    }
-                    std::thread::sleep(Duration::from_millis(250));
-                    continue;
-                }
-            },
+            }
         };
         // 订阅者要的短边上限变了（控制端改了分辨率）：让系统按新尺寸继续交付，不重开采集。
         // 重开要丢掉序号、控制端的画面要瞬断一下，而这里只要改一次系统那边的尺寸
