@@ -24,7 +24,7 @@ const MAX: usize = 600;
 /// 本机装了哪些应用（问了才扫，不缓存：刚装上的下一次就能看到）。按名字排好
 pub fn list() -> Vec<AppEntry> {
     let mut dirs: Vec<std::path::PathBuf> = DIRS.iter().map(std::path::PathBuf::from).collect();
-    if let Some(home) = dirs::home_dir() {
+    if let Some(home) = home() {
         dirs.push(home.join(HOME_DIR));
     }
     let mut found = Vec::new();
@@ -37,6 +37,19 @@ pub fn list() -> Vec<AppEntry> {
     found.dedup_by(|a, b| a.id == b.id);
     found.truncate(MAX);
     found
+}
+
+/// 用户主目录（拼 `~/Applications` 用）。不走 `dirs`：那个 crate 只在非 Windows 下声明，而这段
+/// 代码各平台都要编得过（Windows 上清单本来就是空的，只是不能因此编不过），取环境变量就够了：
+/// macOS / Linux 是 `HOME`，Windows 是 `USERPROFILE`
+fn home() -> Option<std::path::PathBuf> {
+    #[cfg(windows)]
+    const KEY: &str = "USERPROFILE";
+    #[cfg(not(windows))]
+    const KEY: &str = "HOME";
+    std::env::var_os(KEY)
+        .map(std::path::PathBuf::from)
+        .filter(|p| !p.as_os_str().is_empty())
 }
 
 /// 打开 `id` 这个应用（`AppEntry::id` 原样回传的）。打不开返回 `false`（调用方什么也不用说）
