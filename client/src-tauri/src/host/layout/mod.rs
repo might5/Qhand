@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
-use tracing::debug;
+use tracing::{debug, warn};
 
 /// 一个窗口：进程号 + 窗口号（`CGWindowID`，同一进程内唯一，窗口关掉之后可能被复用）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -224,7 +224,57 @@ pub fn is_placed(current: &Frame, want: &Frame) -> bool {
     current.distance(want) < 2.0
 }
 
-/// 铺满的结果：记下的原位 + 真搬过去的窗口
+/// 窗口露到区域外面多少点（四边里露得最多的那条），`0` 表示整个落在区域里
+///
+/// 铺满成不成不能只看"搬没搬到目标矩形"：最小尺寸比屏还大的窗口（大型 IDE、带侧边栏的编辑器）本来就被摆到
+/// 区域外（见 [`fit`] 的 [`Fill::Center`]），这时位置和尺寸都对得上目标，窗口却有一截在屏外——控制端看到的
+/// 是被裁掉的一块，不是铺满。所以成不成还要拿实际矩形跟区域再比一次。
+pub fn spill(frame: &Frame, area: &Area) -> f64 {
+    let usable = area.usable();
+    if usable.is_empty() {
+        return frame.width.max(frame.height).max(1.0);
+    }
+    (usable.x - frame.x)
+        .max(frame.right() - usable.right())
+        .max(usable.y - frame.y)
+        .max(frame.bottom() - usable.bottom())
+        .max(0.0)
+}
+
+/// 一个窗口没铺到位的原因
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MissKind {
+    /// 系统没收下这次的设置（App 不响应辅助功能、窗口正在重建）
+    Refused,
+    /// 设进去了，但实际矩形和目标差得远（贴边吸附、最小尺寸把窗口顶回来）
+    OffTarget,
+    /// 设进去了、位置也对，但窗口比区域大，露到了屏外
+    Overflows,
+}
+
+impl MissKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Refused => "refused",
+            Self::OffTarget => "off-target",
+            Self::Overflows => "overflows",
+        }
+    }
+}
+
+/// 一个没铺到位的窗口（日志里据此说清"谁、想要多大、实际多大、露出去多少"）
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Miss {
+    pub window: WindowRef,
+    pub want: Frame,
+    /// 读回来的实际矩形；`None` 表示设置就没进去
+    pub got: Option<Frame>,
+    pub kind: MissKind,
+    /// 实际矩形露到区域外多少点（[`MissKind::Refused`] 时按目标矩形算）
+    pub spill: f64,
+}
+
+/// 铺满的结果：记下的原位 + 真搬过去的窗口 + 没搬成的
 ///
 /// 调用方拿着它，会话结束交给 [`unfill`] 还回去。窗口中途被用户关掉、App 退出都没关系，还位时按窗口号重找，
 /// 找不到就跳过。
@@ -232,11 +282,22 @@ pub fn is_placed(current: &Frame, want: &Frame) -> bool {
 pub struct Filled {
     taken: Snapshot,
     placed: Vec<WindowRef>,
+    misses: Vec<Miss>,
 }
 
 impl Filled {
     pub fn snapshots(&self) -> &Snapshot {
         &self.taken
+    }
+
+    /// 真铺满到位的窗口数（[`Filled::misses`] 里的不算）
+    pub fn placed(&self) -> &[WindowRef] {
+        &self.placed
+    }
+
+    /// 没铺到位的窗口：它们要么没搬动，要么露在屏外
+    pub fn misses(&self) -> &[Miss] {
+        &self.misses
     }
 
     pub fn is_empty(&self) -> bool {
@@ -281,16 +342,55 @@ pub fn fill(area: &Area) -> Filled {
             Fill::Skip => continue,
         };
         if is_placed(&current, &want) {
-            // 已经在这个位置了：不算"搬过"，会话结束也不用还原（还原反而会把它挪走）
+            // 已经在这个位置了：不算"搬过"，会话结束也不用还原（还原反而会把它挪走）。
+            // 但"在目标位置"不等于"铺满了"——装不下的窗口目标本身就在屏外，这种每次都要记一笔，
+            // 否则日志里看不出它一直在露着
+            let out = spill(&current, area);
+            if out >= 2.0 {
+                result.misses.push(Miss {
+                    window,
+                    want,
+                    got: Some(current),
+                    kind: MissKind::Overflows,
+                    spill: out,
+                });
+            }
             continue;
         }
         result.taken.remember(window, current);
         match set_frame(window, want) {
-            Some(actual) if actual.distance(&want) < 2.0 => result.placed.push(window),
-            Some(_) => {
-                // 没落到位（多半是 App 的最小尺寸比屏还大）：原位还记着，还原时挪回去
+            Some(actual) => {
+                let off = actual.distance(&want);
+                let out = spill(&actual, area);
+                // 两条都要过：搬到了目标矩形（系统没顶回来），且整个落在区域里（没露到屏外）
+                if off < 2.0 && out < 2.0 {
+                    result.placed.push(window);
+                } else {
+                    // 搬是搬过了（原位已记，还原时挪得回去），但不算铺满
+                    result.misses.push(Miss {
+                        window,
+                        want,
+                        got: Some(actual),
+                        kind: if off < 2.0 {
+                            MissKind::Overflows
+                        } else {
+                            MissKind::OffTarget
+                        },
+                        spill: out,
+                    });
+                }
             }
-            None => result.taken.retain(|w| *w != window),
+            None => {
+                // 系统没收下：窗口没动过，原位不用记（记了还原时反而去搬一个没搬过的窗口）
+                result.taken.retain(|w| *w != window);
+                result.misses.push(Miss {
+                    window,
+                    want,
+                    got: None,
+                    kind: MissKind::Refused,
+                    spill: spill(&want, area),
+                });
+            }
         }
     }
     result
@@ -329,6 +429,7 @@ pub fn fill_later(area: Area) {
                 restore(filled.snapshots());
                 return;
             }
+            report(&filled, &area);
             let mut slot = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
             // 之前那一次铺满记下的原位才是最初那个，接管过来（见 [`Filled::adopt`]）。
             // 不能像以前那样"把旧记录的窗口搬回去"：那次搬的正是现在要铺的这批窗口，
@@ -341,6 +442,45 @@ pub fn fill_later(area: Area) {
     if let Err(e) = spawned {
         debug!(error = %e, "开不出铺满窗口的线程");
     }
+}
+
+/// 把这次铺满的结论写进日志：铺到位的报 debug，没到位的报 warn
+///
+/// 以前这里什么都不打，只在别处按"设进去了"记一条成功——窗口比屏还宽、露在屏外时日志照样是成功，事后查不出
+/// 问题。现在逐条带上实际矩形和露出去的宽度，真机上一次会话就能看出是哪个窗口装不下。
+fn report(filled: &Filled, area: &Area) {
+    let usable = area.usable();
+    if filled.misses().is_empty() {
+        debug!(
+            placed = filled.placed().len(),
+            area_w = usable.width,
+            area_h = usable.height,
+            "窗口铺满"
+        );
+        return;
+    }
+    for miss in filled.misses() {
+        warn!(
+            window = ?miss.window,
+            reason = miss.kind.as_str(),
+            area_w = usable.width,
+            area_h = usable.height,
+            want = ?miss.want,
+            got = ?miss.got,
+            spill = miss.spill,
+            "窗口没铺满：{}",
+            match miss.kind {
+                MissKind::Refused => "系统没有接受窗口设置",
+                MissKind::OffTarget => "实际矩形和目标不一致",
+                MissKind::Overflows => "窗口比可用区域大，露到屏外",
+            }
+        );
+    }
+    debug!(
+        placed = filled.placed().len(),
+        missed = filled.misses().len(),
+        "窗口铺满（部分没到位）"
+    );
 }
 
 /// 在后台把铺满的窗口还回原位（屏撤掉之后调用）
@@ -526,6 +666,7 @@ mod tests {
         let mut newer = Filled {
             taken: again,
             placed: vec![w],
+            ..Default::default()
         };
         newer.adopt(&older);
         assert_eq!(newer.snapshots().get(&w), Some(before));
@@ -536,5 +677,39 @@ mod tests {
         let a = Frame::new(0.0, 0.0, 100.0, 100.0);
         assert!(is_placed(&a, &Frame::new(1.0, 1.0, 101.0, 101.0)));
         assert!(!is_placed(&a, &Frame::new(5.0, 0.0, 100.0, 100.0)));
+    }
+
+    #[test]
+    fn spill_measures_how_far_a_window_hangs_out() {
+        // 540×1170 的屏，顶上让出 24 点菜单栏
+        let a = area(540.0, 1170.0).with_edges(0.0, 24.0, 0.0, 0.0);
+        // 正好铺满：一点不露
+        assert_eq!(spill(&Frame::new(0.0, 24.0, 540.0, 1146.0), &a), 0.0);
+        // 右边露出去 360 点（最小宽度 900 的窗口放在 540 的屏上）
+        assert_eq!(spill(&Frame::new(0.0, 24.0, 900.0, 1146.0), &a), 360.0);
+        // 左右各露一点时取大的那条边
+        assert_eq!(spill(&Frame::new(-30.0, 24.0, 640.0, 300.0), &a), 70.0);
+        // 压到菜单栏底下也算露
+        assert_eq!(spill(&Frame::new(0.0, 0.0, 540.0, 1146.0), &a), 24.0);
+        // 浮点误差不算露（判定那边按 2 点容差，见 `fill`）
+        assert!(spill(&Frame::new(-0.4, 24.4, 540.0, 1146.0), &a) < 2.0);
+    }
+
+    /// 最小尺寸比屏还大的窗口：目标矩形本身就在屏外，不能算铺满
+    ///
+    /// 这是真机上出过的那种情况——横屏切竖屏，700 点宽的最小窗口放进 540 点的屏，位置和尺寸都"搬到了"，
+    /// 但窗口有一截在屏外，日志却报成功。
+    #[test]
+    fn a_window_too_big_for_the_area_is_reported_as_overflowing() {
+        let a = area(540.0, 1170.0);
+        let Fill::Center(want) = fit(&a, Some((700.0, 500.0))) else {
+            panic!("装不下时应该按最小尺寸摆");
+        };
+        assert!(spill(&want, &a) > 0.0);
+        // 装得下的窗口照旧算铺满
+        let Fill::Stretch(ok) = fit(&a, Some((300.0, 200.0))) else {
+            panic!("装得下就该直接拉伸");
+        };
+        assert_eq!(spill(&ok, &a), 0.0);
     }
 }
