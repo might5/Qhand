@@ -10,6 +10,8 @@ pub mod encoder;
 pub(crate) mod ending;
 pub mod gate;
 mod input;
+/// 窗口搬运：按控制端的尺寸把窗口铺满虚拟屏，撤屏之后还回原位
+pub(crate) mod layout;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
 pub(crate) mod mic;

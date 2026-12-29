@@ -76,7 +76,7 @@ use tracing::{info, warn};
 
 use super::HUB;
 use super::curtain::{self, Curtain};
-use crate::host::{macos, power};
+use crate::host::{layout, macos, power};
 
 /// 有会话的时候多久看一次盖子、显示器、电源
 const WATCH: Duration = Duration::from_millis(500);
@@ -89,6 +89,9 @@ const SHAPE_TTL: Duration = Duration::from_secs(30);
 /// 本机的显示器回来了这么久才撤掉虚拟显示器、打开盖子之后这么久还没回到镜像才自己放回去（开盖、合盖的过程中
 /// 显示器会来回变）
 const SETTLE: Duration = Duration::from_secs(2);
+/// 屏建出来、主位也定下来之后，再等这么久才去搬窗口：系统那边配置刚做完时窗口还在往这块屏上搬，
+/// 早搬会被它自己的调整顶回去（见 `layout::fill_later`）
+const FILL_SETTLE: Duration = Duration::from_secs(2);
 /// 虚拟显示器自己在了这么久之后第一次查它的模式（见 [`ModeWatch`]）：系统拿出镜像、换上记着的模式是一起做的，
 /// 不用等它；查早了也没事，之后还会再查
 const MODE_FIRST: Duration = Duration::from_millis(500);
@@ -975,6 +978,8 @@ struct Filling {
     main_retry: Instant,
     /// 上一次换完主位的时刻：这段时间里不查、不换模式（见 [`MAIN_QUIET`]）
     main_done: Option<Instant>,
+    /// 已经喊过把窗口铺满这块屏了（见 [`fill_windows`]）
+    filled: bool,
 }
 
 impl Filling {
@@ -1029,6 +1034,23 @@ fn usable_displays(
         .filter(|d| Some(d.id) != ours && !(lid && d.builtin) && !d.placeholder)
         .map(|d| d.id)
         .collect()
+}
+
+/// 把窗口铺满这块虚拟屏（见 `crate::host::layout`）：后台线程去搬，撤屏时由 `layout::restore_later` 还回去
+///
+/// 只有会话真的连上、屏已经稳下来才调（见调用处）：搬窗口要一个个去问系统，屏还在配置中时搬了会被系统顶回去。
+fn fill_windows(display: CGDirectDisplayID) {
+    let bounds = CGDisplayBounds(display);
+    if bounds.size.width < 1.0 || bounds.size.height < 1.0 {
+        // 屏还没报出尺寸：这次不搬（下一轮再试）
+        return;
+    }
+    layout::fill_later(layout::Area::new(layout::Frame::new(
+        bounds.origin.x,
+        bounds.origin.y,
+        bounds.size.width,
+        bounds.size.height,
+    )));
 }
 
 /// 把虚拟显示器换到主位（原点 (0, 0)），原来占着主位的那块挪到它原来的位置：只交换"谁在主位"，别的都不变。
@@ -1170,6 +1192,8 @@ fn run() {
                 "rebuilding the virtual display on request"
             );
             drop(f);
+            // 屏没了：铺满的窗口还回原位（重建之后会重新铺）
+            layout::restore_later();
             // 撤掉的那一刻桌面上没有它了：马上重建，别等重试间隔
             retry_at = None;
             unmirrored_since = None;
@@ -1198,6 +1222,7 @@ fn run() {
         {
             warn!(id, "the virtual display went away");
             filling = None;
+            layout::restore_later();
             bump();
         }
         let ours = filling.as_ref().map(|f| f.display.id);
@@ -1273,6 +1298,7 @@ fn run() {
                         w, h, "the desktop size changed: rebuilding the virtual display ({e})"
                     );
                     filling = None;
+                    layout::restore_later();
                     retry_at = None;
                     unmirrored_since = None;
                     bump();
@@ -1333,6 +1359,7 @@ fn run() {
                             main_tries: 0,
                             main_retry: now + MAIN_FIRST,
                             main_done: None,
+                            filled: false,
                         });
                         // 屏建出来了：往后尺寸变化照旧等稳定，首建那一段等待到此为止（见 `super::mark_built`）
                         super::mark_built();
@@ -1352,6 +1379,7 @@ fn run() {
                 if stopping || !(sessions || ready) || settled {
                     info!("removing the virtual display");
                     filling = None;
+                    layout::restore_later();
                     bump();
                 }
             }
@@ -1379,6 +1407,15 @@ fn run() {
         // 自己那边做完（[`MAIN_FIRST`]）；内建屏还在列表里（合盖过渡期）先不抢（[`MAIN_GRACE`] 之后才不管它）；
         // 换放到后台线程（[`take_main_later`]），管理线程不等它；没换成退后一点再试（[`MAIN_RETRY`]）
         if let Some(f) = &mut filling {
+            // 屏稳下来了：把窗口铺满它（见 [`fill_windows`]）。只做一次，屏撤掉重建会有新的 `Filling`
+            if !f.filled
+                && (fill || ready)
+                && !f.quiet(now)
+                && now.duration_since(f.born) >= FILL_SETTLE
+            {
+                f.filled = true;
+                fill_windows(f.display.id);
+            }
             let mut done = None;
             if let Some((slot, since)) = &f.main_slot {
                 match slot.load(Ordering::Acquire) {
