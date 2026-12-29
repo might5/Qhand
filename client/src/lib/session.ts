@@ -41,6 +41,7 @@ import {
   type SystemAction,
   type FileEntry,
   type FileError,
+  type AppEntry,
 } from "./api";
 import { download as downloadFiles, LocalFiles } from "./files";
 import * as media from "./media";
@@ -375,6 +376,13 @@ export class RemoteSession {
    * 对方版本旧、没说过时为 false：不显示解锁入口
    */
   unlockable = false;
+  /**
+   * 对方装了哪些应用（见 `refreshApps`）：还没问过时为 null。问一次是一份全的，
+   * 对方那个平台还列不出来时是空数组
+   */
+  apps: AppEntry[] | null = null;
+  /** 正在等对方回应用清单（面板上转个圈，别让人以为它没反应） */
+  appsLoading = false;
   /** 对方的屏幕现在锁着没有（会话开始时一次，之后有变化再来）；没说过时为 null：按没锁处理 */
   locked: boolean | null = null;
   /** 解锁的界面状态（见 unlock.ts）：要密码、正在投递、上次失败的原因…… */
@@ -738,6 +746,9 @@ export class RemoteSession {
     this.privacyWaitTimer = undefined;
     // "采集时本机静音"：对方在 hello 之后重新说
     this.muteLocal = null;
+    // 应用清单：换了会话就重新问（对方可能装了新的，也可能换了一台机器）
+    this.apps = null;
+    this.appsLoading = false;
     // 解锁：对方重新说锁没锁（见 SessionEvent 的 lock）
     this.unlockable = false;
     this.locked = null;
@@ -1142,6 +1153,11 @@ export class RemoteSession {
       case "muteLocal":
         // 开关跟着对方说的变：别的控制端改过、它自己菜单里改过，都以对方的为准
         this.muteLocal = ev.on;
+        break;
+      case "apps":
+        // 问一次给一份全的：直接换掉，不做增量（应用是装上、卸掉，没有"改了一半"）
+        this.apps = ev.list;
+        this.appsLoading = false;
         break;
       case "clipboardFiles":
         this.remoteFiles = { clip: ev.clip, items: ev.items };
@@ -1973,6 +1989,27 @@ export class RemoteSession {
     this.muteLocal = on;
     this.command({ cmd: "muteLocal", sid: this.sid, on });
     this.emit();
+  }
+
+  /**
+   * 问对方它装了哪些应用（面板打开时问一次，之后下拉、点刷新再问）：清单每次都现扫，
+   * 刚在对方那台机器上装的东西下一次就能看到
+   */
+  refreshApps() {
+    if (this.sid === null || this.appsLoading) return;
+    this.appsLoading = true;
+    // 已经有清单时不转圈：刷新时还留着上一份，看到的东西不该跳一下
+    this.command({ cmd: "apps", sid: this.sid });
+    this.emit();
+  }
+
+  /**
+   * 在对方那台机器上打开一个应用（`AppEntry.id` 原样发回去）：已经在跑的应用会被切到前台，
+   * 不会起第二份。开起来没有这边看不到——对方不回答这件事
+   */
+  launchApp(id: string) {
+    if (this.sid === null) return;
+    this.command({ cmd: "launchApp", sid: this.sid, id });
   }
 
   /** 正在把本机麦克风发给对方 */

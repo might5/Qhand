@@ -6591,3 +6591,124 @@ html.os-linux .win-btn {
 :root[data-theme="light"] .hc-cover {
   background: #e9ebef;
 }
+
+/* ── 应用资源库（工具栏「应用」二级页）──────────────────────────────────────────
+ * 上面一条搜索框，下面一列应用名。行沿用二级页的行规格（.tm-page .dd-item），
+ * 只把左边那一格换成首字母方块：清单是问了才扫的，图标还在被控端没发过来，
+ * 拿首字母顶着比放一个空白占位更像"一个应用"。 */
+.apps-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+.apps-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 0 8px;
+}
+.apps-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 14px;
+  background: var(--well);
+  border: 1px solid var(--edge);
+  color: var(--text-3);
+  cursor: text;
+}
+.apps-search:focus-within {
+  border-color: var(--accent);
+}
+.apps-search input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  user-select: text;
+}
+.apps-refresh {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 14px;
+  border: 1px solid var(--edge);
+  background: var(--well);
+  color: var(--text-2);
+  cursor: pointer;
+}
+.apps-refresh:hover {
+  color: var(--text);
+  border-color: var(--line-3);
+}
+.apps-refresh:active {
+  transform: scale(0.96);
+}
+.apps-note {
+  padding: 10px 2px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-3);
+}
+.apps-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+/* 行里的图标格已经被首字母方块占掉，不要再插一格占位伪元素（否则整行右移 18px） */
+.tm-page .dd-item.apps-row::before {
+  display: none;
+}
+.apps-row {
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+}
+.apps-icon {
+  flex: none;
+  width: var(--tm-row-icon);
+  height: var(--tm-row-icon);
+  border-radius: 5px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--surface-3);
+  color: var(--text-2);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+}
+.apps-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--text-2);
+}
+.apps-row:hover .apps-name {
+  color: var(--text);
+}
+/* 浅色外观下搜索框凹槽加深半档，和首页那颗「+」的搜索框保持一致 */
+:root[data-theme="light"] .apps-search,
+:root[data-theme="light"] .apps-refresh {
+  background: #e4e7ec;
+  border-color: rgba(17, 20, 28, 0.1);
+}
+:root[data-theme="light"] .apps-search:focus-within {
+  border-color: var(--accent);
+}

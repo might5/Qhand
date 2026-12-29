@@ -88,6 +88,17 @@ export const IconGrid = (p: P) =>
       <rect x="13" y="13" width="7.6" height="7.6" rx="1.9" />
     </>,
   );
+/** 应用（工具栏「应用」二级页：对方装了哪些应用）：一个圆角方块里套一个小的，像 Dock 里叠着的两份 */
+export const IconApps = (p: P) =>
+  base(
+    { sym: "square.grid.2x2.fill", ...p },
+    <>
+      <rect x="3.6" y="3.6" width="8" height="8" rx="2.2" />
+      <rect x="3.6" y="13.6" width="8" height="6.8" rx="2.2" />
+      <rect x="13.6" y="3.6" width="6.8" height="8" rx="2.2" />
+      <path d="M13.6 13.6h6.8v4.6a2.2 2.2 0 0 1-2.2 2.2h-2.4a2.2 2.2 0 0 1-2.2-2.2z" />
+    </>,
+  );
 export const IconMonitor = (p: P) =>
   base(
     { sym: "display", ...p },

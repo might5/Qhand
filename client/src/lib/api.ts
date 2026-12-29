@@ -534,6 +534,16 @@ export interface FileEntry {
   target?: string;
 }
 
+/** 对方装的一个应用（qhand_proto::session 的 AppEntry，见"App 资源库"） */
+export interface AppEntry {
+  /** 认这个应用的键：Bundle Identifier，取不到时是 `.app` 的路径。打开时原样发回去 */
+  id: string;
+  /** 认得的名字（`.app` 的文件名） */
+  name: string;
+  /** 在对方那台机器上的位置 */
+  path: string;
+}
+
 /** 剪贴板里的文件为什么传不了（qhand_proto::files::FileError） */
 export type FileError =
   | "notFound"
@@ -641,6 +651,11 @@ export type SessionEvent =
   | { type: "privacy"; state: PrivacyState; detail: string | null }
   /** 被控端采集声音时本机静音开着没有：会话开始时一次，之后有变化再来；对方没有这一项（不是 macOS 14.2 以上）时没有 */
   | { type: "muteLocal"; on: boolean }
+  /**
+   * 对方装了哪些应用（见 `qhand_proto::session` 的"App 资源库"）：问一次发一份全的（见 `RemoteSession.refreshApps`）。
+   * 对方那个平台还列不出来时是空的
+   */
+  | { type: "apps"; list: AppEntry[] }
   /** 被控端复制了文件（只有网页版会收到；桌面版直接放进本机剪贴板）：要内容时用 remoteList / remoteRead 取 */
   | { type: "clipboardFiles"; clip: number; items: FileEntry[] }
   /** 剪贴板里的文件传不了（被控端那边的、这边的）：哪个文件、为什么 */
@@ -699,6 +714,10 @@ export type Command =
   | { cmd: "clipboardCleared"; sid: number }
   /** 收到了第 seq 帧画面（累积确认；控制台的 Worker 收到画面时自己发，走二进制，见 ack.ts） */
   | { cmd: "ack"; sid: number; seq: number; stream?: number }
+  /** 要一份对方装了哪些应用（对方回 `SessionEvent` 的 apps） */
+  | { cmd: "apps"; sid: number }
+  /** 在对方那台机器上打开一个应用：`id` 是 `AppEntry.id` 原样发回去 */
+  | { cmd: "launchApp"; sid: number; id: string }
   | { cmd: "disconnect"; sid: number };
 
 /** 桌面版的弹出窗口（Tauri 窗口，按 label 找到它，见 src-tauri/src/popout.rs） */

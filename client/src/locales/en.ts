@@ -640,6 +640,17 @@ const en: Record<MsgKey, Msg> = {
   "privacy.unavailable": "Not available on the remote computer: Qhand has to be installed for all users, together with the virtual display driver",
   "privacy.notAllowed": "The remote computer's settings don't allow privacy mode (privacy_mode in config.toml)",
   "privacy.note": "Someone at the remote computer can end privacy mode by disconnecting it from the network or restarting it",
+  "apps.title": "Apps",
+  "apps.hint":
+    "What the remote computer has installed: click one to open it there (an app already running comes to the front)",
+  "apps.search": "Search apps",
+  "apps.empty": "No app matches",
+  "apps.emptyAll": "The remote computer did not report any app",
+  "apps.loading": "Reading the apps on the remote computer…",
+  "apps.refresh": "Read again",
+  "apps.launch": "Open on the remote computer",
+  "apps.row": "{name} · {path}",
+
   "muteLocal.toggle": "Mute the remote while it captures audio",
   "muteLocal.hint": "While on, the remote Mac stays silent (speakers and headphones) as long as it is sending you sound. Turn it off and people there hear it too. Only available on macOS 14.2 or later hosts",
 

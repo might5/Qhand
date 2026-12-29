@@ -12,6 +12,7 @@ import { store, useSession, useSessionTitle, useStore, type TouchMode } from "..
 import { useTouchable } from "../lib/touchable";
 import {
   IconAppleMode,
+  IconApps,
   IconChevron,
   IconInfo,
   IconClose,
@@ -41,6 +42,7 @@ import {
 import { SETTINGS_MENU } from "../lib/menu";
 import { FloatingBall } from "./FloatingBall";
 import { QualityPanel, fmtKbps } from "./QualityPanel";
+import { AppsPanel } from "./AppsPanel";
 import { useLiveStats } from "./ServerPanel";
 import { UnlockDialog, UnlockStatus } from "./UnlockDialog";
 
@@ -752,6 +754,7 @@ type MenuPage =
   | "mouse"
   | "keyboard"
   | "audio"
+  | "apps"
   | "sessions";
 
 type ToolsMenuProps = {
@@ -863,6 +866,7 @@ export function ToolsMenu({
     mouse: t("session.mouseTouch"),
     keyboard: t("session.keyboardInput"),
     audio: t("session.audioSync"),
+    apps: t("apps.title"),
     sessions: t("session.switchSession"),
   };
 
@@ -947,6 +951,15 @@ export function ToolsMenu({
               value={s.clipboardSync ? t("session.clipSync") : undefined}
               onClick={() => go("keyboard")}
             />
+            {/* 应用资源库：对方是电脑才有意义（手机、电视上没有"装了什么应用"这回事，也不报这份清单） */}
+            {s.hostPlatform !== "android" && s.hostPlatform !== "ios" && (
+              <MenuLink
+                icon={<IconApps size={17} />}
+                label={t("apps.title")}
+                value={s.apps === null ? undefined : String(s.apps.length)}
+                onClick={() => go("apps")}
+              />
+            )}
             {/* 防窥模式不再进二级页：这一行本身就是开关，右边点了就切；状态和开不了的原因在悬停提示里 */}
             {s.privacyState !== null && (
               <label className={`dd-item toggle ${privacyUsable(s) ? "" : "disabled"}`} title={privacyHint(s)}>
@@ -1026,6 +1039,7 @@ export function ToolsMenu({
               <KeyItems s={s} touchable={touchable} onClose={onClose} typeClipboard={typeClipboard} />
             )}
             {page === "audio" && <AudioItems s={s} />}
+            {page === "apps" && <AppsPanel s={s} />}
             {page === "sessions" && (
               <div className="tm-list">
                 <SessionsItems current={s} onClose={onClose} />
