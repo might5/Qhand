@@ -132,9 +132,13 @@ impl Snapshot {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Area {
     pub frame: Frame,
-    /// 顶上让出来的高度（菜单栏、或者控制端自己的工具栏压在画面上）
+    /// 左边让出来的宽度（横着拿的手机，圆角在这边）
+    pub left: f64,
+    /// 顶上让出来的高度（菜单栏、灵动岛/刘海、控制端自己的工具栏压在画面上）
     pub top: f64,
-    /// 底下让出来的高度（程序坞、控制端底部工具栏）
+    /// 右边让出来的宽度（横着拿的手机，圆角在这边）
+    pub right: f64,
+    /// 底下让出来的高度（程序坞、底部的主屏幕指示条、控制端底部工具栏）
     pub bottom: f64,
 }
 
@@ -142,26 +146,36 @@ impl Area {
     pub fn new(frame: Frame) -> Self {
         Self {
             frame,
+            left: 0.0,
             top: 0.0,
+            right: 0.0,
             bottom: 0.0,
         }
     }
 
     /// 顶上、底下各让出多少（菜单栏、控制端压在上面的工具栏）
     #[cfg_attr(not(test), allow(dead_code))]
-    pub fn with_insets(mut self, top: f64, bottom: f64) -> Self {
-        self.top = top;
-        self.bottom = bottom;
+    pub fn with_insets(self, top: f64, bottom: f64) -> Self {
+        self.with_edges(self.left, top, self.right, bottom)
+    }
+
+    /// 四边各让出多少（点）：本机自己的（菜单栏、程序坞）和控制端报的（见 `qhand_proto::session`
+    /// 的 `SafeArea`）合在一起，调用方先取每条边大的那个再传进来。负数当 0
+    pub fn with_edges(mut self, left: f64, top: f64, right: f64, bottom: f64) -> Self {
+        self.left = left.max(0.0);
+        self.top = top.max(0.0);
+        self.right = right.max(0.0);
+        self.bottom = bottom.max(0.0);
         self
     }
 
-    /// 真正能放窗口的矩形
+    /// 真正能放窗口的矩形（让出来的边比屏本身还宽时收成 0，交给 [`fit`] 判 [`Fill::Skip`]）
     pub fn usable(&self) -> Frame {
         Frame {
-            x: self.frame.x,
+            x: self.frame.x + self.left,
             y: self.frame.y + self.top,
-            width: self.frame.width,
-            height: (self.frame.height - self.top - self.bottom).max(1.0),
+            width: (self.frame.width - self.left - self.right).max(0.0),
+            height: (self.frame.height - self.top - self.bottom).max(0.0),
         }
     }
 }
@@ -228,6 +242,17 @@ impl Filled {
     pub fn is_empty(&self) -> bool {
         self.placed.is_empty()
     }
+
+    /// 接过更早那一次铺满记下的原位：同一个窗口以**最早**那个位置为准
+    ///
+    /// 屏换过尺寸（控制端改窗口大小、横竖屏切换）会再铺一次，那一次读到的"原位"其实是上一次铺完的位置；
+    /// 直接拿它记着，撤屏时窗口就还原到了半路上（第一次铺满那一刻的位置，不是会话开始前的）。
+    /// 调用方在换掉 [`CURRENT`] 之前用旧记录盖一遍
+    pub fn adopt(&mut self, older: &Snapshot) {
+        for (window, frame) in older.frames.iter() {
+            self.taken.frames.insert(*window, *frame);
+        }
+    }
 }
 
 /// 把目标屏上的窗口都铺满这块区域
@@ -288,7 +313,8 @@ static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 /// 所以这里开一条线程。管理线程只管喊一声。
 ///
 /// 连喊两次（改过尺寸、屏重建了）时，先那次的结果作废并搬回原位，只有最后一次的记录留着还原——不然撤屏时
-/// 还原的是中间那一版，窗口会落在半路上。
+/// 还原的是中间那一版，窗口会落在半路上。但"原位"始终取**最早**那一份（见 [`Filled::adopt`]）：
+/// 第二次读到的位置已经是第一次铺完的位置了。
 pub fn fill_later(area: Area) {
     if !available() {
         return;
@@ -297,20 +323,20 @@ pub fn fill_later(area: Area) {
     let spawned = std::thread::Builder::new()
         .name("qhand-layout".into())
         .spawn(move || {
-            let filled = fill(&area);
+            let mut filled = fill(&area);
             if SEQUENCE.load(Ordering::SeqCst) != ticket {
                 // 期间又喊了一次：这次搬的不算数，搬回去（下次铺满会重新记原位）
                 restore(filled.snapshots());
                 return;
             }
-            let replaced = {
-                let mut slot = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
-                slot.replace(filled)
-            };
-            // 上一次铺的记录（屏换过尺寸时留下的）：它的原位才是要还原的那个，搬回去
-            if let Some(old) = replaced {
-                restore(old.snapshots());
+            let mut slot = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
+            // 之前那一次铺满记下的原位才是最初那个，接管过来（见 [`Filled::adopt`]）。
+            // 不能像以前那样"把旧记录的窗口搬回去"：那次搬的正是现在要铺的这批窗口，
+            // 搬回去等于刚铺完又被自己打回原位——屏换了尺寸就再也不铺满了
+            if let Some(old) = slot.as_ref() {
+                filled.adopt(old.snapshots());
             }
+            slot.replace(filled);
         });
     if let Err(e) = spawned {
         debug!(error = %e, "开不出铺满窗口的线程");
@@ -408,6 +434,16 @@ mod tests {
     }
 
     #[test]
+    fn keeps_rounded_corners_out_of_the_way_too() {
+        // 横着拿的手机：左右是圆角，顶上是灵动岛，底下是主屏幕指示条
+        let a = area(1170.0, 540.0).with_edges(27.0, 16.0, 27.0, 11.0);
+        assert_eq!(
+            fit(&a, None),
+            Fill::Stretch(Frame::new(27.0, 16.0, 1116.0, 513.0))
+        );
+    }
+
+    #[test]
     fn rounds_to_whole_points() {
         let a = Area::new(Frame::new(0.4, 0.6, 540.4, 1169.6));
         match fit(&a, None) {
@@ -473,6 +509,26 @@ mod tests {
         s.retain(|w| w.id == 2);
         assert_eq!(s.len(), 1);
         assert!(s.get(&WindowRef { pid: 1, id: 1 }).is_none());
+    }
+
+    /// 屏换过尺寸、再铺一遍：还原目标仍是**最早**那个位置
+    ///
+    /// 第二次铺满读到的"原位"其实是第一次铺完的位置，直接记着的话，撤屏时窗口就留在半路上
+    #[test]
+    fn a_second_fill_keeps_the_first_position() {
+        let w = WindowRef { pid: 7, id: 11 };
+        let before = Frame::new(120.0, 80.0, 900.0, 640.0);
+        let filled_once = Frame::new(0.0, 37.0, 1179.0, 2400.0);
+        let mut older = Snapshot::new();
+        older.remember(w, before);
+        let mut again = Snapshot::new();
+        again.remember(w, filled_once);
+        let mut newer = Filled {
+            taken: again,
+            placed: vec![w],
+        };
+        newer.adopt(&older);
+        assert_eq!(newer.snapshots().get(&w), Some(before));
     }
 
     #[test]

@@ -193,6 +193,9 @@ unsafe extern "C" {
         len: usize,
     ) -> f64;
     fn ah_vd_mirror(display: u32, of: u32) -> i32;
+    /// 这块屏上能放窗口的区域（点）：左边、上边、右边、下边各让出多少，写进 `out`。
+    /// 系统还没有它的 `NSScreen` 时返回 0（见 `mac.m`）
+    fn ah_vd_visible(display: u32, out: *mut f64) -> c_int;
     fn ah_vd_mode(display: u32, out: *mut u32) -> c_int;
     fn ah_vd_set_mode(
         display: u32,
@@ -1039,18 +1042,58 @@ fn usable_displays(
 /// 把窗口铺满这块虚拟屏（见 `crate::host::layout`）：后台线程去搬，撤屏时由 `layout::restore_later` 还回去
 ///
 /// 只有会话真的连上、屏已经稳下来才调（见调用处）：搬窗口要一个个去问系统，屏还在配置中时搬了会被系统顶回去。
+///
+/// 让出来的边有两个来源，取每条边上更大的那个：
+///
+/// * 本机自己的：菜单栏、程序坞、刘海（`NSScreen` 的 `visibleFrame` 之外的）。屏是"外加的一块"，
+///   菜单栏照样在它上面，不让就压在窗口上；
+/// * 控制端的：控制端报上来的 [`SafeArea`]（见 [`super::wanted_safe`]）。控制端现在报的是**它已经扣过
+///   系统栏的画面区**（安全区在内），所以这几条边通常是 0——留着这一路是给"报整块屏、又没法自己避让"
+///   的控制端（横竖屏切换中途的挖孔、分屏里的圆角），它报多少这里就让多少。
 fn fill_windows(display: CGDirectDisplayID) {
     let bounds = CGDisplayBounds(display);
     if bounds.size.width < 1.0 || bounds.size.height < 1.0 {
         // 屏还没报出尺寸：这次不搬（下一轮再试）
         return;
     }
-    layout::fill_later(layout::Area::new(layout::Frame::new(
+    let area = layout::Area::new(layout::Frame::new(
         bounds.origin.x,
         bounds.origin.y,
         bounds.size.width,
         bounds.size.height,
-    )));
+    ));
+    let (l, t, r, b) = insets(display);
+    layout::fill_later(area.with_edges(l, t, r, b));
+}
+
+/// 铺满时四条边各让出多少（点）：本机的菜单栏、程序坞、刘海和控制端的安全区，每条边取大的那个。
+///
+/// 控制端报的是像素，先按缩放换算成点（和虚拟屏建的时候用的是同一个 `scale`，见 [`Shape::fixed_hidpi`]）：
+/// 不换的话 2 倍屏上让出来的边只有一半宽。
+fn insets(display: CGDirectDisplayID) -> (f64, f64, f64, f64) {
+    // 本机自己的（虚拟屏刚建出来、系统还没给它 `NSScreen` 时读不到：这时只让控制端的那几边）
+    let mut edges = [0.0f64; 4];
+    let mut out = [0.0f64; 4];
+    if unsafe { ah_vd_visible(display, out.as_mut_ptr()) } != 0 {
+        edges = out;
+    }
+    let scale = HUB
+        .wants
+        .lock()
+        .unwrap()
+        .size_scale()
+        .filter(|s| *s >= 1)
+        .map_or(1.0, |s| f64::from(s) / 100.0);
+    let safe = super::wanted_safe();
+    // 控制端的按虚拟屏的实际大小折算：报的是整块屏的像素，`frame` 是建出来的那块（可能被 fitted 收过，
+    // 但 `fit_safe` 已经等比缩过，这里只需要像素→点）
+    let to_points = |v: u16| f64::from(v) / scale;
+    (
+        edges[0].max(to_points(safe.left)),
+        edges[1].max(to_points(safe.top)),
+        edges[2].max(to_points(safe.right)),
+        edges[3].max(to_points(safe.bottom)),
+    )
 }
 
 /// 把虚拟显示器换到主位（原点 (0, 0)），原来占着主位的那块挪到它原来的位置：只交换"谁在主位"，别的都不变。
@@ -1282,6 +1325,13 @@ fn run() {
                     // 真切过了：从现在起一段冷静期里不再切（见 `super::mark_size_applied`），
                     // 接连几次上报合并成一次显示器重配置
                     super::mark_size_applied();
+                    // 屏换了一个大小，之前那次铺满就不算数了：桌面重排过（窗口散在原处、系统还会把
+                    // 放不下的窗口挪回来），等新尺寸稳下来照新的可用区域再铺一次
+                    // （见 [`fill_windows`]。不清这一位的话，连上之后改窗口尺寸、横竖屏切换都只换分辨率不回铺，
+                    // 用户看到的是"转了圈、桌面换尺寸了，窗口还是散着"）
+                    if let Some(f) = filling.as_mut() {
+                        f.filled = false;
+                    }
                     // 换过尺寸之后，「屏自己在了、模式就是要的那一档」这个结论得重新验一遍：
                     // 这一段连接稳定时 watch 早就 next = None 停了查询（见 `ModeWatch::checked`），
                     // 不重置的话热切之后的模式再没人看，采集也不会因为模式变了而重开

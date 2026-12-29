@@ -2,6 +2,7 @@
 // CoreGraphics has private CGVirtualDisplay* classes (what Sidecar and AirPlay displays are built on; DeskPad,
 // BetterDisplay and Chromium's tests use them too). They have no public header, so everything is looked up at run
 // time and checked before use: if a macOS release changes them we report an error instead of crashing.
+#import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
 #include <math.h>
@@ -454,4 +455,23 @@ int ah_vd_mirror(uint32_t display, uint32_t of) {
         return error;
     }
     return CGCompleteDisplayConfiguration(config, kCGConfigureForSession);
+}
+
+// The part of `display` where windows can go, in points: the whole screen minus the menu bar, the Dock and the
+// notch (that is, NSScreen's `frame` minus `visibleFrame`). Writes left, top, right, bottom in `out` (that order)
+// and returns 1. Returns 0 when the system doesn't have an NSScreen for it yet (a virtual display that was just
+// created): the caller then uses the whole screen.
+int ah_vd_visible(uint32_t display, double out[4]) {
+    for (NSScreen *screen in [NSScreen screens]) {
+        NSNumber *number = [[screen deviceDescription] objectForKey:@"NSScreenNumber"];
+        if (number == nil || [number unsignedIntValue] != display) continue;
+        NSRect frame = [screen frame];
+        NSRect visible = [screen visibleFrame];
+        out[0] = visible.origin.x - frame.origin.x;
+        out[1] = frame.origin.y + frame.size.height - (visible.origin.y + visible.size.height);
+        out[2] = frame.origin.x + frame.size.width - (visible.origin.x + visible.size.width);
+        out[3] = visible.origin.y - frame.origin.y;
+        return 1;
+    }
+    return 0;
 }

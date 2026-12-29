@@ -55,7 +55,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use qhand_proto::session::PrivacyState;
+use qhand_proto::session::{PrivacyState, SafeArea};
 use tokio::sync::watch;
 
 /// 这个平台有防窥模式（告诉控制端它的状态，控制端才显示这个开关）
@@ -171,6 +171,10 @@ struct Wanted {
     /// 每个会话报上来的视口尺寸（像素）和它本机屏幕的缩放比例（百分之一，见 [`Lease::want_size`]）
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     sizes: HashMap<u64, Size>,
+    /// 每个会话报上来的安全区（和 `sizes` 一起进、一起出；见 [`Lease::want_size`] 的 `safe`）：
+    /// 铺满窗口时让出来，本机的菜单栏、窗口标题栏才不会被灵动岛、圆角盖住
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    safes: HashMap<u64, SafeArea>,
     /// 在界面上开了自适应分辨率的会话（见 [`Lease::want_adaptive`]）：只有它们报的尺寸算数
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     adaptive: HashSet<u64>,
@@ -239,6 +243,25 @@ impl Wanted {
             .find_map(|id| self.sizes.get(id).copied())
     }
 
+    /// 现在这块屏的缩放比例（百分之一，见 [`Wanted::size_target`]）：铺满窗口时把控制端报的安全区（像素）
+    /// 换算成点要用它。没照控制端建时是 `None`（按 1 倍算）
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    fn size_scale(&self) -> Option<u16> {
+        self.size_target().map(|s| s.2)
+    }
+
+    /// 铺满窗口时该让出哪几条边：和 [`Wanted::size_target`] 是同一个会话报上来的安全区（屏是照它的尺寸造的，
+    /// 让位也得照它的）。谁都没报过安全区时四边都是 0
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    fn safe_target(&self) -> SafeArea {
+        self.order
+            .iter()
+            .filter(|id| self.adaptive.contains(id) || self.manual.contains(id))
+            .find(|id| self.sizes.contains_key(id))
+            .and_then(|id| self.safes.get(id).copied())
+            .unwrap_or(SafeArea::NONE)
+    }
+
     fn poke(&mut self) {
         self.poked = true;
         HUB.wake.notify_all();
@@ -288,6 +311,35 @@ fn fitted(w: u32, h: u32) -> Option<(u32, u32)> {
     let even = |v: f64| ((v * k).round() as u32) & !1;
     let (w, h) = (even(w as f64).max(2), even(h as f64).max(2));
     Some((w, h))
+}
+
+/// 控制端报的安全区跟着 [`fitted`] 的缩放走：屏被收小（长边超过 [`SIZE_MAX`]）或放大（短边不够）时，安全区也得
+/// 按同样的比例缩，不然让出来的边和灵动岛、圆角对不上。`from` 是控制端报的整块屏，`to` 是最后建的尺寸
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn fit_safe(safe: Option<SafeArea>, from: (u32, u32), to: (u32, u32, u16)) -> SafeArea {
+    let Some(safe) = safe else {
+        return SafeArea::NONE;
+    };
+    if safe.is_none() || from.0 == 0 || from.1 == 0 {
+        return SafeArea::NONE;
+    }
+    // 只按横、竖各缩一次：位移和尺寸用同一个比例，四条边不会互相挤
+    let kx = to.0 as f64 / from.0 as f64;
+    let ky = to.1 as f64 / from.1 as f64;
+    let scale = |v: u16, k: f64| (f64::from(v) * k).round().clamp(0.0, 65535.0) as u16;
+    SafeArea {
+        left: scale(safe.left, kx),
+        top: scale(safe.top, ky),
+        right: scale(safe.right, kx),
+        bottom: scale(safe.bottom, ky),
+    }
+}
+
+/// 现在这块屏该给控制端让出哪几条边（控制端报的像素，见 [`Wanted::safe_target`]）；没有安全区时四边都是 0。
+/// 铺满窗口时用（见 `macos` 的 `fill_windows`）
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(super) fn wanted_safe() -> SafeArea {
+    HUB.wants.lock().unwrap().safe_target()
 }
 
 /// 自适应分辨率现在该建多大的桌面（像素）；`None`：没有控制端开着自适应、或者它没报过，照默认的 1920×1080
@@ -455,6 +507,7 @@ pub fn join(session_id: u64) -> Lease {
     // 自适应分辨率照第一个连上来的控制端建（见 [`wanted_size`]）：连上来的顺序就是这里的顺序
     w.order.push(session_id);
     w.sizes.remove(&session_id);
+    w.safes.remove(&session_id);
     w.declined.remove(&session_id);
     w.idle_since = None;
     // 新的一波会话（之前的都走了）：这一波还没建屏，首建等它报尺寸（见 [`wait_first_size`]）。
@@ -542,7 +595,17 @@ impl Lease {
     ///
     /// `once`：这一报是用户手点「适配屏幕」发出来的（见 `qhand_proto::session` 的 `ControllerMsg::Viewport`）。
     /// 自适应分辨率关着时它就只算这一次，马上按它建，不等 [`SIZE_SETTLE`]；开关开着时和普通的一报没区别
-    pub fn want_size(&self, width: u32, height: u32, scale: Option<u16>, once: bool) {
+    ///
+    /// `safe`：整块屏上盖不了内容的那几条边（见 `qhand_proto::session` 的 `SafeArea`，和 `width` / `height`
+    /// 一样是这端的像素）。屏照整块屏建，铺满窗口时把这几条边让出来
+    pub fn want_size(
+        &self,
+        width: u32,
+        height: u32,
+        scale: Option<u16>,
+        once: bool,
+        safe: Option<SafeArea>,
+    ) {
         let mut w = HUB.wants.lock().unwrap();
         // 已经走了的会话：不算数（尺寸自然的轮到下一个）
         if !w.sessions.contains(&self.session_id) {
@@ -559,6 +622,11 @@ impl Lease {
                     "the controller reported its viewport size"
                 );
                 w.sizes.insert(self.session_id, (size.0, size.1, scale));
+                // 安全区跟着 fitted 一起缩（屏被收小、放大过时，按控制端原来的尺寸算比例对不上）
+                w.safes.insert(
+                    self.session_id,
+                    fit_safe(safe, (width, height), (size.0, size.1, scale)),
+                );
                 if once {
                     // 手点的那一下：这个会话算"手动适配过"，并且马上按它建（用户就在等这一下）
                     w.manual.insert(self.session_id);
@@ -569,6 +637,7 @@ impl Lease {
             }
             None => {
                 w.sizes.remove(&self.session_id);
+                w.safes.remove(&self.session_id);
                 w.manual.remove(&self.session_id);
             }
         }
@@ -624,6 +693,7 @@ impl Drop for Lease {
         // 它报的尺寸也不算了：自适应分辨率接着照还在的第一个控制端（见 [`wanted_size`]）
         w.order.retain(|&id| id != self.session_id);
         w.sizes.remove(&self.session_id);
+        w.safes.remove(&self.session_id);
         w.adaptive.remove(&self.session_id);
         w.manual.remove(&self.session_id);
         w.declined.remove(&self.session_id);

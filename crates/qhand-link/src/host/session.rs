@@ -24,7 +24,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use qhand_proto::session::{ByeReason, HostMsg, InputEvent, QualitySettings, StreamView};
+use qhand_proto::session::{ByeReason, HostMsg, InputEvent, QualitySettings, SafeArea, StreamView};
 use anyhow::{Result, bail};
 use bytes::Bytes;
 use tokio::sync::{mpsc, watch};
@@ -156,8 +156,8 @@ pub enum Request {
     /// 用本机用户的登录密码解锁屏幕（见 `qhand_proto::session` 的"远程解锁"）。不支持的平台回
     /// [`qhand_proto::session::UnlockFailure::Unsupported`]
     Unlock(UnlockRequest),
-    /// 控制端的视口尺寸（像素，见 `qhand_proto::session` 的 [`ControllerMsg::Viewport`]）：被控端开着自适应
-    /// 分辨率时，第一个连上来的控制端决定补屏那块虚拟显示器的大小。0 表示这一端报不出可靠尺寸。
+    /// 控制端的屏幕尺寸（整块屏的物理像素，见 `qhand_proto::session` 的 [`ControllerMsg::Viewport`]）：被控端
+    /// 开着自适应分辨率时，第一个连上来的控制端决定补屏那块虚拟显示器的大小。0 表示这一端报不出可靠尺寸。
     /// `scale`：控制端本机屏幕的缩放比例（百分之一），决定补屏建成 1 倍还是 HiDPI
     Viewport {
         w: u16,
@@ -165,6 +165,9 @@ pub enum Request {
         scale: Option<u16>,
         /// 用户在控制端手点了「适配屏幕」：这一报也当作"就要这个尺寸"，与自适应开关无关
         once: bool,
+        /// 整块屏上盖不了内容的那几条边（灵动岛、圆角、底部横条，见 [`SafeArea`]）：铺满窗口时让出来。
+        /// `None`：这一端没有安全区（电脑上的窗口），四边都当 0
+        safe: Option<SafeArea>,
     },
     /// 打开 / 关掉自适应分辨率（见 `qhand_proto::session` 的 [`ControllerMsg::Adaptive`]）
     Adaptive(bool),

@@ -264,11 +264,18 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
         ControllerMsg::Audio { enabled } => Request::Audio(enabled),
         ControllerMsg::Mic { enabled } => Request::Mic(enabled),
         ControllerMsg::Privacy { on } => Request::Privacy(on),
-        ControllerMsg::Viewport { w, h, scale, once } => Request::Viewport {
+        ControllerMsg::Viewport {
+            w,
+            h,
+            scale,
+            once,
+            safe,
+        } => Request::Viewport {
             w,
             h,
             scale,
             once: once.unwrap_or(false),
+            safe,
         },
         ControllerMsg::Adaptive { on } => Request::Adaptive(on),
         ControllerMsg::MuteLocal { on } => Request::MuteLocal(on),

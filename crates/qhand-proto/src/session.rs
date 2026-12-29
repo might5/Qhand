@@ -726,6 +726,42 @@ impl Codec {
     }
 }
 
+/// 控制端屏幕的安全区：被系统自己的东西占住、桌面内容不该挤进去的几条边（像素，和
+/// [`ControllerMsg::Viewport`] 的 `w` / `h` 同一个单位）。
+///
+/// 手机才有：iPhone 的灵动岛、刘海在 `top`，底部的主屏幕指示条在 `bottom`，横着拿时圆角落在 `left` / `right`。
+/// 被控端按 `w` × `h` 整块屏建虚拟屏（比例和控制端一致，画面不用缩放），铺满窗口时把这几条边让出来：
+/// 菜单栏和窗口标题栏就不会被灵动岛、圆角盖住。
+///
+/// 报不出安全区的控制端（电脑上的窗口）不发（`None`）：当作四边都是 0，整块屏都能放窗口
+#[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SafeArea {
+    #[n(0)]
+    pub left: u16,
+    #[n(1)]
+    pub top: u16,
+    #[n(2)]
+    pub right: u16,
+    #[n(3)]
+    pub bottom: u16,
+}
+
+impl SafeArea {
+    /// 四边都是 0：整块屏都能放窗口
+    pub const NONE: Self = Self {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+
+    /// 四边都是 0（和"没有安全区"是一个意思）
+    pub fn is_none(&self) -> bool {
+        *self == Self::NONE
+    }
+}
+
 /// 控制端 → 被控端。变体的编号是线上的类型，不能改、不能复用。走哪条通道见模块说明
 #[derive(Encode, Decode, Debug, Clone)]
 pub enum ControllerMsg {
@@ -808,8 +844,11 @@ pub enum ControllerMsg {
         #[n(1)]
         submit: bool,
     },
-    /// 控制端本机屏幕的物理像素尺寸：被控端开着自适应分辨率时，第一个连上来的控制端决定它那块虚拟屏的大小
-    /// （后来连上的不跟着改；第一个断开之后再按那时的连接改，见 `host` 那边的 `virtual_display`）
+    /// 控制端本机屏幕的整块屏尺寸（物理像素，不带安全区）：被控端开着自适应分辨率时，第一个连上来的控制端决定
+    /// 它那块虚拟屏的大小（后来连上的不跟着改；第一个断开之后再按那时的连接改，见 `host` 那边的 `virtual_display`）
+    ///
+    /// 报整块屏、不报"扣掉安全区的可用区"：虚拟屏的比例要和这一端的屏幕一致，画面才能铺满不留黑边；
+    /// 灵动岛、圆角、底部横条占住的那几条边由 `safe` 单独说，被控端铺满窗口时让出来（见 [`SafeArea`]）
     ///
     /// `w` / `h` 都是 0：报不出可靠的尺寸（没有界面的客户端），被控端按默认的 1920×1080 建
     ///
@@ -830,6 +869,12 @@ pub enum ControllerMsg {
         /// （见 `client` 的 `host::virtual_display` 里"手动适配"那套）。缺省（旧控制端）当 false
         #[n(3)]
         once: Option<bool>,
+        /// 整块屏上盖不了内容的那几条边（见 [`SafeArea`]，像素，和 `w` / `h` 同一个单位）。
+        ///
+        /// 被控端照 `w` × `h` 建屏，铺满窗口时把这几条边让出来让本机的菜单栏、窗口标题栏落进去。
+        /// 缺省（旧控制端、电脑上的窗口）当作没有安全区：四边都是 0，整块屏都能放窗口
+        #[cbor(n(4), default)]
+        safe: Option<SafeArea>,
     },
     /// 控制端打开 / 关掉被控端的自适应分辨率：开着时被控端补屏那块虚拟显示器按第一个连上来的控制端的视口尺寸建
     /// （见 [`ControllerMsg::Viewport`]），关着时照默认的 1920×1080。只有报出视口的控制端开了才算数
