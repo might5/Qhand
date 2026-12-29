@@ -22,14 +22,20 @@ const DEPTH: usize = 3;
 const MAX: usize = 600;
 
 /// 本机装了哪些应用（问了才扫，不缓存：刚装上的下一次就能看到）。按名字排好
+///
+/// 清单优先取**钉在 Dock 上**的那批（[`dock_apps`]）：控制端资源库就那么大，把整台机器上几百个
+/// 应用都倒过去，翻起来比在手机上还费劲 —— 用户自己摆进 Dock 的才是天天要点的那几个。
+/// Dock 读不到（非 macOS、plist 没权限、Dock 是空的）才退回扫盘，不至于一个都不给。
 pub fn list() -> Vec<AppEntry> {
-    let mut dirs: Vec<std::path::PathBuf> = DIRS.iter().map(std::path::PathBuf::from).collect();
-    if let Some(home) = home() {
-        dirs.push(home.join(HOME_DIR));
-    }
-    let mut found = Vec::new();
-    for dir in dirs {
-        scan(&dir, DEPTH, &mut found);
+    let mut found = dock_apps();
+    if found.is_empty() {
+        let mut dirs: Vec<std::path::PathBuf> = DIRS.iter().map(std::path::PathBuf::from).collect();
+        if let Some(home) = home() {
+            dirs.push(home.join(HOME_DIR));
+        }
+        for dir in dirs {
+            scan(&dir, DEPTH, &mut found);
+        }
     }
     found.sort_by(|a: &AppEntry, b: &AppEntry| {
         a.name.to_lowercase().cmp(&b.name.to_lowercase())
@@ -37,6 +43,73 @@ pub fn list() -> Vec<AppEntry> {
     found.dedup_by(|a, b| a.id == b.id);
     found.truncate(MAX);
     found
+}
+
+/// 钉在 Dock 上的应用：`com.apple.dock` 里 `persistent-apps` 那张表，每一项的 `_CFURLString`
+/// 就是 `.app` 的位置。
+///
+/// 用 `/usr/bin/defaults` 读而不是解 plist：读的是**当前登录用户**的 Dock（`defaults` 自己处理
+/// 域、缓存和二进制格式），不用为了一个清单在 macOS 上多搭一套 plist 解析。只认 `file-tile`
+/// 那类（文件夹、分隔符这些 `persistent-others` 本来就不在这里），已经不存在的残留项跳过。
+fn dock_apps() -> Vec<AppEntry> {
+    let Ok(out) = std::process::Command::new("/usr/bin/defaults")
+        .args(["read", "com.apple.dock", "persistent-apps"])
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut found = Vec::new();
+    for line in text.lines() {
+        // 只认这一行：`"_CFURLString" = "file:///Applications/xxx.app/";`
+        let Some(rest) = line.trim().strip_prefix("\"_CFURLString\" = \"") else {
+            continue;
+        };
+        let Some(url) = rest.split('"').next() else {
+            continue;
+        };
+        let Some(path) = file_url_to_path(url) else {
+            continue;
+        };
+        let p = std::path::Path::new(&path);
+        let Some(file) = p.file_name().map(|n| n.to_string_lossy().to_string()) else {
+            continue;
+        };
+        if !file.ends_with(".app") || !p.exists() {
+            continue;
+        }
+        if let Some(app) = describe(p, &file) {
+            found.push(app);
+        }
+    }
+    found
+}
+
+/// `file:///Applications/Foo%20Bar.app/` → `/Applications/Foo Bar.app`
+fn file_url_to_path(url: &str) -> Option<String> {
+    let raw = url.strip_prefix("file://")?;
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(v) = u8::from_str_radix(hex, 16) {
+                    out.push(v);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    let s = String::from_utf8(out).ok()?;
+    let s = s.trim_end_matches('/').to_string();
+    (!s.is_empty()).then_some(s)
 }
 
 /// 用户主目录（拼 `~/Applications` 用）。不走 `dirs`：那个 crate 只在非 Windows 下声明，而这段

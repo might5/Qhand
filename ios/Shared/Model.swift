@@ -181,6 +181,27 @@ struct DisplayInfo: Equatable, Identifiable {
     static func parseList(_ a: [Any]?) -> [DisplayInfo] { (a ?? []).compactMap { $0 as? JSON }.map(parse) }
 }
 
+/// 被控端上的一个应用（App 资源库，与 Rust 的 `qhand_proto::session::AppEntry` 对应）
+///
+/// `id` 是 Bundle Identifier（macOS 上是 `com.apple.Safari`），也可能是 `.app` 的磁盘路径；
+/// 启动时原样回传，不在客户端这边猜。
+struct AppEntry: Equatable, Identifiable {
+    var id: String
+    var name: String
+    var path: String
+
+    static func parse(_ o: JSON) -> AppEntry? {
+        guard let id = o.str("id"), !id.isEmpty else { return nil }
+        let path = o.str("path") ?? ""
+        let name = o.str("name")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return AppEntry(id: id, name: name.isEmpty ? (path as NSString).lastPathComponent : name, path: path)
+    }
+
+    static func parseList(_ a: [Any]?) -> [AppEntry] {
+        (a ?? []).compactMap { $0 as? JSON }.compactMap(parse)
+    }
+}
+
 /// 系统操作，与 Rust 的 `qhand_proto::session::SystemAction` 对应
 enum SystemAction: String, CaseIterable {
     case back, home, recents, notifications, quickSettings, screenshot, lockScreen, powerMenu, volumeUp, volumeDown

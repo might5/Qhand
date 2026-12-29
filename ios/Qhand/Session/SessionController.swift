@@ -154,6 +154,21 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     let session: RemoteSession
     private let canvas = SessionCanvas()
     private let video = VideoView()
+    /// 画面窗口：一块**看不见的矩形**，画面永远铺满它
+    ///
+    /// 以前画面直接摆在根视图上、尺寸全靠「按视频比例放进可用区」算：被控端分辨率一动、
+    /// 安全区一晚到、Dock 一显隐，那块矩形就跟着抖，画面上看到的就是「突然缩一圈 / 位置乱跳」。
+    /// 现在尺寸只由窗口决定（见 `windowRect()`），画面在里面等比铺满、多出来的裁在窗口外，
+    /// 于是无论内部怎么算，视觉上画面永远是同一块、同尺寸、没有黑边。
+    /// 四角给一点圆角（轻微，不抢画面内容），顺便把裁切边收拾干净
+    private let videoWindow = UIView()
+    /// 窗口圆角：轻微一档，看着像屏幕本身有 R 角，而不是被切了一刀
+    private static let windowRadius: CGFloat = 12
+
+    /// 环境底色：画面周围那几块留白（状态栏那一条、Dock 背后、竖屏看横屏桌面时上下的黑边）
+    /// 以前是画布的黑底，一眼全黑。现在取画面自己的平均色，压暗一点铺成上下渐变 ——
+    /// 状态栏、Dock 玻璃背后就是它，玻璃自然就「取到画面的颜色」了
+    private let ambientLayer = CAGradientLayer()
     private let cursorLayer = CALayer()
     private let gestures = Gestures(slop: 8)
     private let keyField = KeyField()
@@ -171,6 +186,34 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     /// 进菜单之前药丸是不是展开着：是的话菜单收起后还原（菜单面板和药丸同时出现会叠在一起）
     private var pillBeforeMenu = false
     private var overlayHost: UIHostingController<SessionOverlay>!
+    /// 底部 Dock（快捷键 + 应用资源库）。**占着画面下方一条**，不是浮在上面的悬浮层：
+    /// 它占掉的高度在 `availableRect()` 里从画面可用区扣掉，被控端那块屏按新比例走
+    private var dockHost: UIHostingController<SessionDock>!
+    /// Dock 那块的位置容器：`UIHostingController` 的根视图背景默认不透明、还会自己吃手势，
+    /// 套一层透明的壳，只把 Dock 自己的范围交给它
+    private let dockContainer = DockPassView()
+    /// 当前 Dock 总厚度（竖屏是高度、横屏是宽度），`0` 表示 Dock 关着
+    private var dockHeight: CGFloat = 0
+    /// Dock 与屏幕边缘、Dock 与画面之间那条缝，横竖屏共用同一个值 —— 位置规则统一
+    private let dockEdge: CGFloat = 12
+    /// Dock 距屏幕边缘时**至少**要让出的系统手势区（竖屏是 Home 指示条，横屏是右侧手势区）。
+    /// 系统报的 `insets` 在真机上偶尔为 0（早期布局、分屏），兜一个标准值，保证小白条位置永远留着
+    private let homeBarFallback: CGFloat = 34
+    /// 让开系统条（状态栏 / Home 指示条）之后再多留的一点呼吸位，横竖屏一致
+    private let systemGap: CGFloat = 8
+    /// Dock / 画面距屏幕边缘的让位：系统安全区 + 一点呼吸位，绝不低于 `dockEdge`
+    private func edgeInset(_ inset: CGFloat) -> CGFloat {
+        max(inset, dockEdge) + systemGap
+    }
+    /// Dock 的朝向状态（横屏 true）：交给 SwiftUI 那层决定竖排还是横排
+    private let dockState = DockHostState()
+    /// 现在是横屏吗：Dock 的贴边方向、画面的扣减方向都按这一位走
+    private var landscape: Bool {
+        if let v = ProcessInfo.processInfo.environment["QHAND_FORCE_LANDSCAPE"] { return v == "1" }
+        return view.bounds.width >= view.bounds.height
+    }
+    /// Dock 上的面板（应用资源库 / 自定义快捷键）开没开：开着要多让一块高度给画面
+    private var dockPanelOpen = false
     /// 提示条外壳：`SessionBanner` 还挂着 `.prompts(_:)` 修饰器，返回的是擦除后的视图，
     /// 所以类型定成 `AnyView`，不能再写死成 `UIHostingController<SessionBanner>`
     private var bannerHost: UIHostingController<AnyView>!
@@ -234,6 +277,16 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private var zoom: CGFloat = 1
     private var offset: CGPoint = .zero
     private var keyboardHeight: CGFloat = 0
+    /// 键盘弹起后画面整体上移的量（只改显示位置，不改画面尺寸、不改被控端分辨率）
+    ///
+    /// 以前是「画面底边被键盘压住多少就推多少、最多推到状态栏下」—— 画面比键盘上方的空间高时
+    /// 推到顶就停住，正在输入的框还在键盘底下。现在按「输入焦点」定位（见 `computeKeyboardShift`），
+    /// 该往上让多少就让多少，必要时画面顶部可以移出屏幕。
+    private var keyboardShift: CGFloat = 0
+    /// 最近一次手指落在画面上的点（view 坐标）：键盘弹起时按它判断输入框在哪
+    private var lastTouchPoint: CGPoint?
+    /// 上面那个点是什么时候记的 —— 太久以前的点击跟这次键盘没关系，不作数
+    private var lastTouchAt: CFTimeInterval = 0
     private var touchIds: [ObjectIdentifier: Int] = [:]
     private var nextTouchId = 0
     private var activeTouches: [ObjectIdentifier: UITouch] = [:]
@@ -256,6 +309,10 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         self.session = session
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .fullScreen
+        // 会话页是全屏呈现的，模态呈现时默认沿用「是谁呈现的」那套外观 —— 关掉它，
+        // 上面 `prefersStatusBarHidden` / `preferredStatusBarStyle` 才会由本控制器说了算
+        // （这个属性是可读写的，只能赋值，不能像上面那两条一样 override）
+        modalPresentationCapturesStatusBarAppearance = true
         // 报给被控端的分辨率，取这界面里画面真正摆着的那块（见 `availableRect()`）
         session.viewportSource = { [weak self] in
             guard let self, self.view.bounds.width > 1, self.view.bounds.height > 1 else { return nil }
@@ -266,7 +323,13 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override var prefersStatusBarHidden: Bool { true }
+    /// 状态栏显示系统原生内容（时间、信号、电量）
+    ///
+    /// 以前会话页把状态栏整个藏掉，头顶就成了一条黑边 —— 用户看不见时间 / 电量，也不知道
+    /// 现在有没有网。现在按系统原样显示：`false` + 深色内容（会话页背景是深的，白字才看得清）。
+    /// 状态栏占的那块由 `availableRect()` 让开（顶部安全区里已经有它的高度），画面不会被它压住。
+    override var prefersStatusBarHidden: Bool { false }
+    override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
     override var prefersHomeIndicatorAutoHidden: Bool { true }
     override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { .all }
     override var canBecomeFirstResponder: Bool { true }
@@ -296,11 +359,27 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.addSubview(video)
+        // 环境底色垫在最底下：画面、Dock、状态栏都在它上面，玻璃才有东西可取色
+        ambientLayer.locations = [0, 0.5, 1]
+        ambientLayer.startPoint = CGPoint(x: 0.5, y: 0)
+        ambientLayer.endPoint = CGPoint(x: 0.5, y: 1)
+        ambientLayer.colors = [UIColor(white: 0.06, alpha: 1).cgColor,
+                               UIColor(white: 0.03, alpha: 1).cgColor,
+                               UIColor(white: 0.06, alpha: 1).cgColor]
+        view.layer.insertSublayer(ambientLayer, at: 0)
+        // 窗口自己不画任何东西（透明、不吃手势），只负责「框住画面 + 裁掉溢出 + 给圆角」
+        videoWindow.backgroundColor = .clear
+        videoWindow.isUserInteractionEnabled = false
+        videoWindow.clipsToBounds = true
+        videoWindow.layer.cornerRadius = Self.windowRadius
+        videoWindow.layer.cornerCurve = .continuous
+        videoWindow.addSubview(video)
+        view.addSubview(videoWindow)
+        // 光标画在窗口里面：跟着画面一起被裁、被圆角收拾，画面裁切之后不会有指针飘在窗口外
         cursorLayer.zPosition = 10
         cursorLayer.isHidden = true
         cursorLayer.magnificationFilter = .nearest
-        view.layer.addSublayer(cursorLayer)
+        videoWindow.layer.addSublayer(cursorLayer)
 
         // 过场那层玻璃摆在画面正上方、游戏按键和 UI 的下面：只糊远端画面，不糊按键也不糊菜单
         turnVeil.isUserInteractionEnabled = false
@@ -381,6 +460,34 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         view.addSubview(overlayHost.view)
         overlayHost.didMove(toParent: self)
 
+        // Dock 在画面之上、提示条与菜单之下（手指先到 Dock，不穿到远程画面；菜单展开时照样能点到菜单）
+        dockContainer.backgroundColor = .clear
+        dockContainer.isHidden = !DockStore.shown
+        view.addSubview(dockContainer)
+        // Dock 永远横排贴底：横屏也只转按钮方向，位置不动
+        dockState.vertical = false
+        dockHost = UIHostingController(rootView: SessionDock(
+            session: session,
+            actions: DockActions(
+                keyboard: { [weak self] in self?.setKeyboard(true) },
+                fit: { [weak self] in self?.fitScreen() },
+                // 旋转是 iPhone 专有动作（iPad 跟随系统横竖屏），拿不到就传 nil，Dock 自己去灰
+                rotate: UIDevice.current.userInterfaceIdiom == .phone ? { [weak self] in self?.rotate() } : nil,
+                files: { [weak self] in self?.pickFiles() },
+                rebuild: { [weak self] in self?.rebuildCapture() },
+                minimize: { [weak self] in self?.app.showingSession = false },
+                nextDisplay: { [weak self] in self?.cycleDisplay() }
+            ),
+            onPanel: { [weak self] open in self?.dockPanelChanged(open) },
+            host: dockState
+        ))
+        dockHost.view.backgroundColor = .clear
+        dockHost.safeAreaRegions = []
+        // 容器规范：先 addChild，再把 view 挂进去，最后 didMove
+        addChild(dockHost)
+        dockContainer.addSubview(dockHost.view)
+        dockHost.didMove(toParent: self)
+
         turnHost = UIHostingController(rootView: TurnOverlay(state: turnUI))
         turnHost.view.backgroundColor = .clear
         turnHost.view.isUserInteractionEnabled = false
@@ -390,6 +497,8 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
         gestures.out = self
         session.decoder.onFirstFrame = { [weak self] in DispatchQueue.main.async { self?.ui.hasVideo = true; self?.updateOverlay() } }
+        // 画面平均色（解码器每半秒最多给一次）：拿来铺状态栏、Dock 背后的环境底色
+        session.decoder.onAmbient = { [weak self] r, g, b in self?.updateAmbient(r, g, b) }
         // 连上了却一帧都不来（被控端换了显示器、刚被唤醒、关键帧丢在半路）时，光等没用：
         // 每 4 秒主动要一次关键帧，等画面超时也能自己救回来
         waitTimer?.invalidate()
@@ -655,14 +764,25 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         }
         overlayHost.view.frame = b
         turnHost.view.frame = b
+        // 环境底色铺满整屏（画面只在中间那一块，四周留白全靠它）
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        ambientLayer.frame = b
+        CATransaction.commit()
         // 过场那层玻璃永远铺满：转屏过程中它自己跟着 frame 走，转完还是糊的
         turnVeil.frame = b
         game.frame = availableRect()
         game.setNeedsLayout()
-        // 球的可用区：左右按手机物理屏幕边缘算（只留 3pt），上下仍避开状态栏与底部手势条
+        // 球的可用区：左右按手机物理屏幕边缘算（只留 3pt），上下仍避开状态栏与底部手势条。
+        // Dock 在哪一侧就从哪一侧让开 —— 竖屏让底部高度，横屏让右侧宽度，球不会停在 Dock 上
         var ballArea = b
         ballArea.origin.y = view.safeAreaInsets.top
-        ballArea.size.height = max(b.height - view.safeAreaInsets.top - view.safeAreaInsets.bottom, 1)
+        // Dock 在哪一侧就从哪一侧让开：竖屏让底部那一条，横屏让右侧那一条，球不会停在 Dock 上
+        ballArea.size.height = max(b.height - view.safeAreaInsets.top - view.safeAreaInsets.bottom
+                                   - (landscape ? 0 : dockReserve), 1)
+        if landscape {
+            ballArea.size.width = max(ballArea.width - dockReserve, 1)
+        }
         menuButton.layoutIn(ballArea)
         if let orb = orbHost {
             orb.view.frame = b
@@ -685,9 +805,31 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         let measured = abs(bannerContentWidth - w) <= 0.5 ? bannerContentHeight : 0
         let h = max(measured > 0 ? measured : bannerFit.height, 1)
         bannerHost.view.frame = CGRect(x: (b.width - w) / 2, y: insets.top + 8, width: w, height: h)
+        layoutDock(b)
         layoutVideo()
+        dumpLayout(b)
         // 方向真的翻过来了（不是键盘、不只是尺寸变了）才播一遍过场
         turnIfNeeded(b.width > b.height)
+    }
+
+    private func dumpLayout(_ b: CGRect) {
+        let insets = view.safeAreaInsets
+        let line = String(format: "land=%d insets=(%.1f,%.1f,%.1f,%.1f) bounds=(%.1f,%.1f,%.1f,%.1f) dock=(%.1f,%.1f,%.1f,%.1f) avail=(%.1f,%.1f,%.1f,%.1f) game=(%.1f,%.1f,%.1f,%.1f) video=(%.1f,%.1f,%.1f,%.1f) vidsz=%@\n",
+            landscape ? 1 : 0, insets.top, insets.left, insets.bottom, insets.right,
+            b.minX, b.minY, b.width, b.height,
+            dockContainer.frame.minX, dockContainer.frame.minY, dockContainer.frame.width, dockContainer.frame.height,
+            availableRect().minX, availableRect().minY, availableRect().width, availableRect().height,
+            game.frame.minX, game.frame.minY, game.frame.width, game.frame.height,
+            videoWindow.frame.minX, videoWindow.frame.minY, videoWindow.frame.width, videoWindow.frame.height,
+            session.videoSize.map { "\(Int($0.width))x\(Int($0.height))" } ?? "nil")
+        guard let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+        let url = dir.appendingPathComponent("qh_layout.txt")
+        guard let data = line.data(using: .utf8) else { return }
+        if let h = try? FileHandle(forWritingTo: url) {
+            h.seekToEndOfFile(); h.write(data); try? h.close()
+        } else {
+            try? data.write(to: url)
+        }
     }
 
     override func viewSafeAreaInsetsDidChange() {
@@ -696,75 +838,174 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         if view.bounds.size == lastLayoutSize { viewportChanged() }
     }
 
-    /// 画面能用的区域：横屏与竖屏严格互为旋转 —— 只换方向，不改分辨率和比率
+    /// Dock 摆在哪：**按标准 App 的 Dock / 标签栏位置摆** —— 底边贴在底部安全区之上，
+    /// 底下那条留给 Home 指示条，不压着它
     ///
-    /// 这块矩形就是报给被控端的分辨率来源（见 `RemoteSession.viewportSource`）：报的区域和画面真正
-    /// 摆的区域必须是同一块，否则桌面的最上沿会落到灵动岛底下（iPhone Air 的灵动岛更靠下，
-    /// 之前就是画面顶上被挖掉一条）。
-    ///
-    /// 竖屏以前左右各让 `cornerBleed`（最多 12pt）躲 R 角，结果竖屏报上去的宽高比和横屏对不上，
-    /// 画面左右也顶不到屏幕边缘。现在竖屏直接取「横屏那块矩形转 90°」：
-    /// 横屏左右让开的是灵动岛 / 刘海与 Home 条，转到竖屏就落在上下；竖屏左右安全区本来就是 0，
-    /// 所以左右一定贴边。上下留出的空间顺带把四角圆角躲开了，不用再自己让边。
-    private func availableRect() -> CGRect {
-        let insets = view.safeAreaInsets
-        var r = view.bounds
-        if r.width >= r.height {
-            // 横屏：左右让开灵动岛 / 刘海那一侧，顶部让开安全区，再去掉键盘
-            r.origin.x += insets.left
-            r.size.width -= insets.left + insets.right
-            r.origin.y += insets.top
-            r.size.height -= insets.top
-            r.size.height -= keyboardHeight
-        } else {
-            // 竖屏：就是把横屏那块矩形转 90° —— 横屏的左右安全区（灵动岛 / 刘海那一侧）转到竖屏
-            // 正好落在顶部，且横屏时左右对称，所以扣两倍顶部安全区，宽取整屏宽。
-            // 这样竖屏报上去的宽高与横屏严格互换，被控端那块屏换方向时只转不改比率，画面左右贴边
-            let side = max(insets.top * 2, insets.top + insets.bottom)
-            r.origin.x += insets.left
-            r.size.width -= insets.left + insets.right
-            r.origin.y += insets.top
-            r.size.height -= side
-            r.size.height -= keyboardHeight
+    /// 位置由 `availableRect()` 反推 —— 画面让出 `dockReserve` 之后的底边就是 Dock 的上沿，
+    /// 这样 Dock 永远挨着画面，不会出现「画面缩小了、下面却空一条」。
+    private func layoutDock(_ b: CGRect) {
+        // 键盘弹起来时 Dock 收掉：屏幕上能站人的地方只剩键盘上面那一块，Dock 留在原位会被键盘
+        // 整个盖住（等于白占一块布局），抬到键盘上方又会压住刚让上来的输入框。打字时就用系统
+        // 键盘自带的快捷键条，键盘收起 Dock 立刻回来
+        guard DockStore.shown, keyboardHeight == 0 else {
+            dockContainer.isHidden = true
+            dockHeight = 0
+            return
         }
-        if r.size.width < 1 { r.size.width = 1 }
-        if r.size.height < 1 { r.size.height = 1 }
-        return r
+        dockContainer.isHidden = false
+        // Dock 的「位置」是相对用户视角定的：竖屏在画面下方，横过来之后就在画面右侧。
+        // 转屏只是把整块屏幕连同 Dock 一起转 90°，绝不把横屏的 Dock 挪到底部去
+        if dockState.vertical != landscape { dockState.vertical = landscape }
+        let insets = view.safeAreaInsets
+        // 玻璃自己那一条（Dock 收起时就是 Dock 条 + 边上那点缝）。
+        // 面板展开时容器朝画面里长一块，玻璃也跟着长 —— 但**画面不参与**：
+        // 多出来的这块是浮在画面上的（`dockReserve` 不随面板变，`availableRect()` 也就不变）
+        let panelBlock = landscape ? SessionDock.panelBlockWidth : SessionDock.panelBlockHeight
+        let glass = dockReserve + (dockPanelOpen ? panelBlock : 0)
+        dockHeight = glass
+        if landscape {
+            // 横屏：竖排条贴着**右侧**。这里的「距右」用的就是竖屏那个「距底」——
+            // 竖屏 Dock 让开的是 Home 条本身，横过来之后 Home 条跑到侧边、系统不再报这个值，
+            // 所以直接拿同一个 `homeBarFallback` 顶上，横竖屏到边缘的距离才是同一个数
+            let right = b.maxX - max(insets.bottom, homeBarFallback)
+            dockContainer.frame = CGRect(x: max(right - glass, b.minX), y: b.minY, width: glass, height: b.height)
+        } else {
+            // 竖屏：贴底，只让开 Home 指示条本身（`insets.bottom`），不加呼吸位 ——
+            // 小白条位置保住了，Dock 又尽量靠边，画面还能多让出 8pt
+            let bottom = b.maxY - max(insets.bottom, homeBarFallback)
+            dockContainer.frame = CGRect(x: b.minX, y: max(bottom - glass, b.minY), width: b.width, height: glass)
+        }
+        dockHost.view.frame = dockContainer.bounds
     }
 
-    /// 画面按比例放进可用区域（适应屏幕）
+    /// Dock 里的面板开合了：面板**浮在画面上**，画面尺寸、比例一律不动
     ///
-    /// 等比放进来之后如果和可用区只差一丝（被控端那块屏的宽高比和这里能摆的画面不完全一样：它按偶数取整、
-    /// 按自己那档分辨率收过、或者用户关着自适应分辨率），左右 / 上下就会各留一条黑边。差得不多时直接铺满：
-    /// 那点拉伸看不出来，黑边立刻消失。差得大（画面本来就不是这个方向的比例）仍然等比居中，不硬拉。
-    private func fittedRect() -> CGRect {
-        let avail = availableRect()
-        guard let vs = session.videoSize, vs.width > 0, vs.height > 0 else { return avail }
-        let byWidth = avail.width / vs.width
-        let byHeight = avail.height / vs.height
-        var s = min(byWidth, byHeight)
-        var centerY = avail.midY
+    /// 以前这里会按新高度重报一次分辨率，自适应分辨率开着时被控端那块屏跟着换宽高比、
+    /// 整个桌面重排一遍 —— 开一下快捷键面板，画面「被推开」并抖一下，就是这条引起的。
+    /// 现在只重摆 Dock 容器（玻璃向上长高覆盖画面），`availableRect()` 一点没变。
+    private func dockPanelChanged(_ open: Bool) {
+        guard dockPanelOpen != open else { return }
+        dockPanelOpen = open
+        view.setNeedsLayout()
+    }
+
+    /// 画面能用的区域：**四周按同一套边距对称地让**，画面在屏幕正中间
+    ///
+    /// 这块矩形就是报给被控端的分辨率来源（见 `RemoteSession.viewportSource`）：报的区域和画面真正
+    /// 摆的区域必须是同一块，否则桌面的最上沿会落到灵动岛底下。
+    ///
+    /// 以前竖屏按「横屏矩形转 90°」反推可用区（顶部扣两倍安全区），横屏扣上下安全区 ——
+    /// 两套算法算出来的上下留白不一样，结果是**画面偏上、上方窄下方宽**，怎么调都不匀。
+    /// 现在只按一件事算：上边让开安全区，下边让开安全区 + Dock（竖屏），左右让开安全区
+    /// （横屏右侧再让 Dock）。四个方向各让各的，画面自然居中。
+    ///
+    /// **键盘不算在这里**：键盘弹出时可用区不变，画面不变形、不缩小，只是往上推（见 `fittedRect()`）。
+    /// 以前这里减 `keyboardHeight`，可用区变矮 → 等比缩放的比率跟着变 → 一开键盘整个画面缩一圈，
+    /// 远程桌面那种「字突然变小」的难受全来自这一行。
+    private func availableRect() -> CGRect {
         let insets = view.safeAreaInsets
-        if byHeight < byWidth {
-            // 画面比「能摆的那块」更瘦：按高度对齐必然在左右各留一条黑边（竖屏最典型 ——
-            // 可用区高是按横屏安全区反推出来的，比画面矮，于是宽度只用了九成）。
-            // 屏幕纵向还有余量就直接按宽度对齐：左右贴边、黑边消失，画面一点不裁，
-            // 只是把上下本来空着的那点留白重新匀一下
-            let need = vs.height * byWidth
-            let room = max(view.bounds.height - insets.top - keyboardHeight - 8, avail.height)
-            if need <= room {
-                s = byWidth
-                // 铺开之后比可用区高，居中要按屏幕算，再夹回安全区里
-                let half = need / 2
-                let top = insets.top + min(8, max((room - need) / 2, 0))
-                centerY = min(max(avail.midY, top + half), view.bounds.height - half - min(insets.bottom, 8))
-            }
+        let r = view.bounds
+        // 画面**尽量大**：只让开真正躲不开的东西 —— 安全区（灵动岛 / Home 条）和 Dock 那一条，
+        // 中间只留一道 `edge` 的缝。以前为了「视觉上下居中」把两侧留白做成一样宽，
+        // 结果竖屏上下各空 118pt、横屏左右各空 84pt，画面缩在中间像挂了画框 —— 远程桌面看的是内容，
+        // 留白不该比安全区更宽
+        let edge = dockEdge
+        // 横竖屏同一套：上边让开状态栏/灵动岛，下边依次让开 Home 条 + Dock + 一道 `edge` 的缝，
+        // 左右让开安全区 —— 转屏只是宽高互换，规则不变
+        let top = max(insets.top, dockEdge) + systemGap
+        let bottom = max(insets.bottom, homeBarFallback)
+        if landscape {
+            // 横屏 = 竖屏整块转 90°，四条边的让位一一对应，横竖屏的「位置」才是同一个位置：
+            //   竖屏顶（状态栏/灵动岛）→ 横屏左：`max(insets.left, dockEdge) + systemGap`
+            //   竖屏底（Home 条 + Dock）→ 横屏右：`homeBarFallback` + Dock + 一道缝
+            //   竖屏左右（0）→ 横屏上下（0）
+            // 以前这里按横屏自己的 insets 各让各的，横屏 68/20、竖屏 68/34 混着用，
+            // 算出来的画面和竖屏差一截 —— 看着就是「位置不一样」
+            let lead = max(insets.left, dockEdge) + systemGap
+            let trail = max(insets.bottom, homeBarFallback)
+            return CGRect(x: r.minX + lead,
+                          y: r.minY,
+                          width: max(r.width - lead - trail - dockReserve - edge, 1),
+                          height: max(r.height, 1))
         }
-        var size = CGSize(width: vs.width * s, height: vs.height * s)
-        // 差一丝（被控端那块屏取过偶数、按自己那档分辨率收过）时直接铺满：那点拉伸看不出来
-        if size.width <= avail.width, avail.width - size.width <= 24 { size.width = avail.width }
-        if size.height <= avail.height, avail.height - size.height <= 24 { size.height = avail.height }
-        return CGRect(x: avail.midX - size.width / 2, y: centerY - size.height / 2, width: size.width, height: size.height)
+        return CGRect(x: r.minX + insets.left,
+                      y: r.minY + top,
+                      width: max(r.width - insets.left - insets.right, 1),
+                      height: max(r.height - top - bottom - dockReserve - edge, 1))
+    }
+
+    /// Dock 占掉的高度：画面要让出来的就是这一条
+    ///
+    /// Dock 是**参与布局**的一层，不是浮在画面上：这里让出多少，`availableRect()` 就少多少，
+    /// 被控端那块屏按新的宽高比重新报上去（见 `viewportChanged`），画面不会被 Dock 压住一截。
+    ///
+    /// 注意：底部安全区（Home 指示条）**不在这里加**。竖屏的可用区是按「横屏安全区转 90°」
+    /// 反推的，那段底部空间已经扣过了；再往这里加一次会让画面白白缩一圈。Dock 自己的下沿
+    /// 让开安全区由 `layoutDock` 负责，画面「铺满时能压到多低」由 `baseFitRect` 的 room 负责。
+    private var dockReserve: CGFloat {
+        guard DockStore.shown, !dockContainer.isHidden else { return 0 }
+        // 只算 Dock 那一条：**面板展开不再从画面里扣高度**（见 `dockPanelChanged`）
+        return SessionDock.barHeight + 6
+    }
+
+    /// 画面窗口：**尺寸只由安全区与 Dock 决定，和视频尺寸无关**
+    ///
+    /// 这块矩形就是画面在屏幕上占的位置，也是唯一稳定的那份尺寸 —— 视频分辨率怎么跳、
+    /// 上报分辨率之后被控端怎么回、Dock 面板怎么开合，它都不动。画面在窗口里等比铺满
+    /// （见 `fillRect()`），所以视觉上永远是同一块画面、同一个大小，不会突然缩一圈。
+    private func windowRect() -> CGRect {
+        availableRect()
+    }
+
+    /// 画面铺满窗口之后的实际矩形（等比铺满，多出来的部分裁在窗口外）
+    ///
+    /// 用 `max` 而不是 `min`：以前按 `min` 摆，画面比例和窗口差一点就在两侧留黑边，
+    /// 差得多（竖屏看横屏桌面）画面只占中间一条、四周全是留白 —— 用户说的「变小」就是它。
+    /// 现在永远铺满：宽或高哪一边先到就按哪一边撑满，另一边溢出窗口，被 `videoWindow` 裁掉。
+    /// 溢出量就是可以左右 / 上下拖看的余量（见 `clampOffset`），画面不会丢内容。
+    private func fillRect() -> CGRect {
+        let win = windowRect()
+        guard let vs = session.videoSize, vs.width > 0, vs.height > 0 else { return win }
+        let s = max(win.width / vs.width, win.height / vs.height)
+        let size = CGSize(width: vs.width * s, height: vs.height * s)
+        return CGRect(x: win.midX - size.width / 2, y: win.midY - size.height / 2,
+                      width: size.width, height: size.height)
+    }
+
+    private func fittedRect() -> CGRect {
+        let base = fillRect()
+        guard keyboardShift > 0 else { return base }
+        // 键盘开着时整体上移：尺寸一点不动，只是显示位置往上挪（见 `computeKeyboardShift`）
+        return base.offsetBy(dx: 0, dy: -keyboardShift)
+    }
+
+    /// 键盘弹起后画面要上移多少 —— 按「正在输入的那一行」定，不是按画面底边定
+    ///
+    /// 三条规矩：
+    /// 1. **优先看手指**：用户点哪儿弹出键盘，那儿就是输入框（远端窗口里那一格），
+    ///    只要那一点会被键盘压住，就把画面往上让到它露出来为止；
+    /// 2. **没手指记录时看画面下沿**：从菜单 / 药丸开键盘时没有点击点，
+    ///    就按「画面下沿也要露在键盘上方」推，这样底部那排内容（输入框常在的位置）一定看得见；
+    /// 3. **只挪不改尺寸**：上移量不参与分辨率上报，被控端那块屏不会被缩、字不会变小。
+    private func computeKeyboardShift() {
+        guard keyboardHeight > 0 else {
+            keyboardShift = 0
+            return
+        }
+        // 关注点按**看得到的那一块**算：铺满之后画面可能比窗口大，超出屏幕的部分不算数
+        let base = windowRect()
+        // 键盘上沿再往上留一点：键盘上方还有那条快捷键条（KeyBar），输入框别贴着它
+        let margin: CGFloat = 52
+        let limit = view.bounds.height - keyboardHeight - margin
+        // 关注点：手指点过的位置（且确实落在画面上、还是刚刚点的），没有就按画面下沿
+        var focus = base.maxY
+        if let p = lastTouchPoint, CACurrentMediaTime() - lastTouchAt < 20, base.insetBy(dx: -1, dy: -1).contains(p) {
+            focus = p.y
+        }
+        var shift = max(0, focus - limit)
+        // 上限：画面自身高度的七成（再多就整块跑出屏幕，用户找不着方向了）
+        shift = min(shift, max(base.height * 0.7, 0))
+        keyboardShift = shift
     }
 
     /// 画面现在显示在哪里（放大、移动之后）
@@ -774,37 +1015,60 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         return CGRect(x: fit.midX - size.width / 2 + offset.x, y: fit.midY - size.height / 2 + offset.y, width: size.width, height: size.height)
     }
 
-    /// 放大后画面不留空边：能铺满的方向上不让移出去
+    /// 画面不留空边：铺满窗口之后多出来的那部分可以拖，拖到头就停（不会拖出空边）
+    ///
+    /// 铺满语义下「内容比窗口大」是常态（竖屏看横屏桌面时宽出好几倍），所以这里不再要求
+    /// `zoom > 1` 才允许平移：**溢出多少就能拖多少**，画面一点都不丢，只是需要用户自己挪。
     private func clampOffset() {
-        let avail = availableRect()
-        let fit = fittedRect()
+        let win = windowRect()
+        // 用**不含键盘位移**的那份：offset 是用户拖出来的量，键盘上移是另一层偏移（见 fittedRect）
+        let fit = fillRect()
         let size = CGSize(width: fit.width * zoom, height: fit.height * zoom)
-        func clamp(_ o: CGFloat, _ content: CGFloat, _ space: CGFloat, _ fitMid: CGFloat, _ availMin: CGFloat) -> CGFloat {
-            if content <= space {
-                // 能整块放下：只要求别移出这块区域，不强行居中 —— 摆放位置已经由 fittedRect 算好
-                // （竖屏铺满宽度时画面比 avail 高，居中会把画面往下压到 Home 指示条上）
-                let top = availMin - (fitMid - content / 2)
-                let bottom = availMin + space - (fitMid + content / 2)
-                return min(max(o, top), bottom)
-            }
-            let minO = availMin + space - (fitMid + content / 2)
-            let maxO = availMin - (fitMid - content / 2)
-            return min(max(o, minO), maxO)
+        // 居中摆放时，能拖的范围就是「内容比窗口多出来的那一半」
+        func clamp(_ o: CGFloat, _ content: CGFloat, _ space: CGFloat) -> CGFloat {
+            let room = (content - space) / 2
+            guard room > 0 else { return 0 }
+            return min(max(o, -room), room)
         }
-        offset.x = clamp(offset.x, size.width, avail.width, fit.midX, avail.minX)
-        // 纵向：铺满宽度时画面会比「可摆区」高一点（见 fittedRect），能平移的范围要按屏幕算，
-        // 否则 zoom 为 1 时也会被夹回 avail，白留一条边
-        let insets = view.safeAreaInsets
-        let tallMin = insets.top
-        let tallSpace = max(view.bounds.height - insets.top - min(insets.bottom, 8) - keyboardHeight, avail.height)
-        offset.y = clamp(offset.y, size.height, tallSpace, fit.midY, tallMin)
+        offset.x = clamp(offset.x, size.width, win.width)
+        offset.y = clamp(offset.y, size.height, win.height)
+    }
+
+    /// 画面平均色变了：把它压暗一点铺成「上—中—下」的渐变
+    ///
+    /// 压暗是为了两件事：状态栏那排白字压得住；环境色只当背景，不能比画面本身还亮。
+    /// 上下深、中间最深的渐变，比一整块纯色更像「画面在发光」，竖屏看横屏桌面时那两条黑边也就没了。
+    private func updateAmbient(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat) {
+        // 先把平均色转 HSB 再抬一档：深色桌面（大片近黑像素）平均下来几乎就是黑的，
+        // 直接铺上去和原来的纯黑没区别，用户根本看不出「取了画面颜色」。
+        // 保住色相、把饱和度和明度抬起来，才看得见那层跟着画面走的调子；
+        // 明度再压到 0.62 以下，是为了状态栏那排白字压得住。
+        var hue: CGFloat = 0, sat: CGFloat = 0, val: CGFloat = 0, alpha: CGFloat = 0
+        UIColor(red: r, green: g, blue: b, alpha: 1).getHue(&hue, saturation: &sat, brightness: &val, alpha: &alpha)
+        // 明度给一条下限（0.46）：远程桌面八成是深色背景，按原色走永远是黑的，
+        // 这条下限就是「不管画面多暗，也看得见它是什么颜色」；上限 0.62 留给白底文档
+        let bright = min(0.62, 0.46 + val * 0.26)
+        let satOut = min(1, max(0.30, sat * 2.4))
+        func shade(_ k: CGFloat) -> CGColor {
+            UIColor(hue: hue, saturation: satOut, brightness: max(0.05, bright * k), alpha: 1).cgColor
+        }
+        // 换色走 0.45 秒隐式动画：画面切场景（换成白底文档、深色编辑器）时，
+        // 底色淡过去，不能「啪」一下换掉，那比纯黑更扎眼
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(0.45)
+        ambientLayer.colors = [shade(0.80), shade(0.42), shade(0.86)]
+        CATransaction.commit()
     }
 
     private func layoutVideo() {
         clampOffset()
+        let win = windowRect()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        video.frame = contentRect.integral
+        videoWindow.frame = win
+        // 画面铺满窗口：坐标换到窗口自己的坐标系里，超出的部分由窗口裁掉（见 `fillRect()`）
+        let r = contentRect
+        video.frame = CGRect(x: r.minX - win.minX, y: r.minY - win.minY, width: r.width, height: r.height).integral
         CATransaction.commit()
         updateCursorLayer()
     }
@@ -1082,7 +1346,9 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             cursorLayer.isHidden = true
             return
         }
-        let rect = contentRect
+        // 光标层挂在窗口里（跟着画面一起被裁），坐标要从根视图换到窗口坐标系
+        let win = windowRect()
+        let rect = contentRect.offsetBy(dx: -win.minX, dy: -win.minY)
         let img: CGImage
         let size: CGSize
         let hot: CGPoint
@@ -1099,7 +1365,9 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             size = CGSize(width: 18, height: 26)
             hot = CGPoint(x: 1, y: 1)
         }
-        let p = mouse ? hoverPoint! : CGPoint(x: rect.minX + rect.width * gestures.cursorX, y: rect.minY + rect.height * gestures.cursorY)
+        let p = mouse
+            ? CGPoint(x: hoverPoint!.x - win.minX, y: hoverPoint!.y - win.minY)
+            : CGPoint(x: rect.minX + rect.width * gestures.cursorX, y: rect.minY + rect.height * gestures.cursorY)
         cursorLayer.contents = img
         cursorLayer.frame = CGRect(x: p.x - hot.x, y: p.y - hot.y, width: size.width, height: size.height)
         cursorLayer.isHidden = false
@@ -1133,6 +1401,10 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
                 let first = activeTouches.isEmpty
                 activeTouches[ObjectIdentifier(t)] = t
                 if first {
+                    // 记下手指落点：键盘弹起时按它判断「正在输入的框在哪」，只对上屏位置负责，
+                    // 不改发出去的坐标（见 computeKeyboardShift）
+                    lastTouchPoint = t.location(in: view)
+                    lastTouchAt = CACurrentMediaTime()
                     gestures.down(p(t), ms)
                 } else {
                     gestures.pointerDown(p(t), activeTouches.values.map(p), ms)
@@ -1217,7 +1489,8 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     }
 
     func pan(_ dx: CGFloat, _ dy: CGFloat) {
-        guard zoom > 1 else { return }
+        // 不再要求放大才能拖：铺满窗口之后画面本来就比窗口大，溢出那块得让人拖出来看
+        // （能拖多远由 `clampOffset` 兜住，拖到头就停，不会拖出空边）
         offset.x += dx
         offset.y += dy
         layoutVideo()
@@ -1225,9 +1498,14 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     /// 触控板模式：指针走到边上时画面跟着走
     func follow() {
-        guard zoom > 1 else { updateCursorLayer(); return }
+        let win = windowRect()
+        let fill = fillRect()
+        guard zoom > 1 || fill.width > win.width || fill.height > win.height else {
+            updateCursorLayer()
+            return
+        }
         let r = contentRect
-        let avail = availableRect().insetBy(dx: 40, dy: 40)
+        let avail = win.insetBy(dx: 40, dy: 40)
         let p = CGPoint(x: r.minX + r.width * gestures.cursorX, y: r.minY + r.height * gestures.cursorY)
         if p.x < avail.minX { offset.x += avail.minX - p.x }
         if p.x > avail.maxX { offset.x -= p.x - avail.maxX }
@@ -1285,6 +1563,17 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     // ───────────────────────────── 键盘 ─────────────────────────────
 
+    /// Dock 上的「显示器」键：切到下一块屏（只有一块屏时这颗键在 Dock 上是灰的）
+    ///
+    /// 和悬浮菜单里那个 Picker 走同一条命令（`RemoteSession.selectDisplay`），
+    /// 区别只是菜单要展开两层才点得到，Dock 上一下就到。
+    private func cycleDisplay() {
+        let list = session.displays
+        guard list.count > 1 else { return }
+        let i = list.firstIndex { $0.index == session.currentDisplay } ?? -1
+        session.selectDisplay(list[(i + 1) % list.count].index)
+    }
+
     func setKeyboard(_ on: Bool) {
         if on {
             game.releaseAll()
@@ -1305,10 +1594,15 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         keyboardHeight = h
         // 打字的时候游戏按键收起来（画面缩到键盘上面了，按钮挤在一起也按不准）
         game.isHidden = h > 0
+        // 先按新的键盘高度算出「画面该往上让多少」，再让布局把画面摆到新位置：
+        // 这一步必须排在 layoutIfNeeded 之前，否则画面会先按旧位置渲染一帧、再跳上去
+        computeKeyboardShift()
         UIView.animate(withDuration: 0.25) {
             self.view.setNeedsLayout()
             self.view.layoutIfNeeded()
         }
+        // 键盘收起时把这条记录清掉：下次弹键盘如果没点画面（从菜单开），按画面下沿算
+        if h == 0 { lastTouchPoint = nil }
     }
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {

@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreImage
 import CoreMedia
 import Foundation
 import VideoToolbox
@@ -69,6 +70,12 @@ final class VideoDecoder {
     /// 画面其实在正常刷新，但首帧回调再也不会触发，界面就一直停在「正在等待画面…」。
     private var framesOnLayer = 0
     var onFirstFrame: (() -> Void)?
+    /// 画面平均色（R/G/B，0…1）。会话页拿它铺状态栏和 Dock 背后的环境底色，
+    /// 这样那两条不再是死黑；限流到 0.5 秒最多一次，界面自己做过渡
+    var onAmbient: ((CGFloat, CGFloat, CGFloat) -> Void)?
+    /// 取平均色用的 CIContext：不开色彩管理，纯读像素，别为这事牵进一遍颜色换算
+    private let ambientContext = CIContext(options: [.workingColorSpace: NSNull()])
+    private var lastAmbientNs: Int64 = 0
 
     init(sync: AvSync, requestKeyframe: @escaping () -> Void, onTooLarge: @escaping (Codec, Int, Int) -> Void) {
         self.sync = sync
@@ -332,6 +339,7 @@ final class VideoDecoder {
     /// 解出来的画面交给显示层（立即显示；音画同步时最多再等 50 ms）
     private func show(_ image: CVImageBuffer, pts: Int64) {
         guard let layer else { return }
+        sampleAmbient(image)
         if imageFormat == nil || !CMVideoFormatDescriptionMatchesImageBuffer(imageFormat!, imageBuffer: image) {
             var f: CMVideoFormatDescription?
             CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: image, formatDescriptionOut: &f)
@@ -362,6 +370,27 @@ final class VideoDecoder {
             }
         }
         enqueue()
+    }
+
+    /// 一帧画面的平均色：缩到 1×1 求平均（`CIAreaAverage`），几百微秒的事
+    ///
+    /// 只在画面上报，不解码侧做别的事；间隔不到 0.5 秒直接跳过 —— 画面一变环境色就狂跳会更难看
+    private func sampleAmbient(_ image: CVImageBuffer) {
+        guard onAmbient != nil else { return }
+        let now = Clock.nowNs
+        if now - lastAmbientNs < 500_000_000 { return }
+        lastAmbientNs = now
+        let ci = CIImage(cvImageBuffer: image)
+        guard let f = CIFilter(name: "CIAreaAverage", parameters: [
+            kCIInputImageKey: ci,
+            kCIInputExtentKey: CIVector(cgRect: ci.extent)
+        ]), let out = f.outputImage else { return }
+        var px = [UInt8](repeating: 0, count: 4)
+        ambientContext.render(out, toBitmap: &px, rowBytes: 4,
+                              bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
+                              format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+        let r = CGFloat(px[0]) / 255, g = CGFloat(px[1]) / 255, b = CGFloat(px[2]) / 255
+        DispatchQueue.main.async { [weak self] in self?.onAmbient?(r, g, b) }
     }
 
     // ───────────────────────────── 码流 ─────────────────────────────

@@ -3,6 +3,32 @@
 格式：每个版本一节，标题写成 `## vX.Y.Z` 或 `## vX.Y.Z-rc.N`。
 发布时 `.github/workflows/release.yml` 会把与 tag 同名的那一节插到 Release 说明的最前面，所以标题必须和 tag 完全一致。
 
+## v1.0.2-rc.2 — 2026-12-30
+
+rc.1 之后的第二个预发布版，主体是 iOS 控制端的会话界面：底部 Dock 重做（功能键当主体、系统快捷键收进自定义面板、应用库在 Dock 里就地展开），画面摆进一层看不见的固定窗口、可用区四边对称地算、键盘弹起不再把画面缩小，画面周围那几块留白改成跟着画面平均色走。Mac 被控端的应用清单改为只报 Dock 上的应用。
+
+### 变更
+
+- **iOS 会话 Dock 重做**（`ios/Qhand/Session/SessionDock.swift`，新增）：Dock 从 `SessionController` 里拆出来单独成文件。键位模型分成两类——`DockKey` 存一组 HID 键码（`["MetaLeft", "KeyC"]`，界面文案由 `KeyMap.label` 拼，中英切换不会对不上），`DockAction` 是 Qhand 自己的动作（键盘 / 声音 / 适应屏幕 / 旋转 / 显示器 / 文件 / 重启采集 / 回首页）。Dock 上现在放的是这些功能键（默认 4 个动作 + 一颗 Esc），以前那排全是发给对方的组合键，而 Dock 的用处本来就是操作这次会话，那些动作原先生长在悬浮菜单里、每次都要点球再点两层。系统快捷键按需从「＋」里加，候选来自 `DockPalette`：16 个单键（Esc / Tab / Enter / 方向键 / 翻页 / F2 / F5 …）加一批组合键，mac 上另有 ⌘Space 聚光灯、⌃↑ 调度中心、⌥⌘Esc 强制退出、⌃⌘Q 锁屏、⇧⌘5 截图工具、⇧⌘4 区域截图（非 mac 把修饰键换成 Ctrl）。键位存在 `DockStore`（UserDefaults，按被控端系统各存一份），换了系统才重排默认项；发送时修饰键先按、后松，跟真人按键一致，不然应用收到的是断开的组合键。
+- **Dock 占着画面下方一条，横屏转成竖条贴右边**（`ios/Qhand/Session/SessionController.swift`）：Dock 不再浮在画面上，竖屏从可用区扣一条高度、横屏扣一条宽度，被控端那块屏按新比例走，画面不会被压住一截。横屏时只换排列方向（键位竖排、面板往左翻），不挪到画面底部。宿主给 SwiftUI 的是一层透明容器（`UIHostingController` 的根视图默认不透明、还会自己吃手势），只把 Dock 自己的范围交出去。
+- **打开键位面板不再推画面**（同上）：以前面板一开就按新高度重报一次分辨率，自适应分辨率开着时被控端那块屏跟着换宽高比、整个桌面重排一遍，看到的就是「画面被推开并抖一下」。现在只重摆 Dock 容器（玻璃向上长高覆盖画面），`availableRect()` 一点没变；面板本身浮在画面上，不从画面里再扣尺寸。
+- **应用资源库接入 iOS**（`ios/Qhand/Core/Protocol.swift`、`Shared/Model.swift`、`Controller/RemoteSession.swift`、`Session/SessionDock.swift`）：补齐 `apps` / `launchApp` / `appIcon` 三条命令与 `apps` / `appIcon` 两个事件，`AppEntry` 与 Rust 的 `qhand_proto::session::AppEntry` 对齐，启动时 `id` 原样回传、不在客户端这边猜。清单只在一份都没有时去要，重连后失效；图标按格 `onAppear` 现取（同一 id 只问一次，回 `png = null` 的也记一笔，免得滚动时反复问同一个）。应用库在 Dock 条里**就地展开**：点右边的格子按钮，键位区整块换成应用图标，同一个高度 / 同一个宽度，不再另开面板、不再把玻璃顶高一截；容器用 Lazy，否则一展开就有上百格同时 `onAppear`，几百个图标请求一口气甩给被控端，对方来不及回、界面整排空块。取不到图标时只留一个淡淡的通用符号，不铺底色。
+- **应用图标不再套方框**（`SessionDock.swift` 的 `appIconCell`）：去掉那层白色圆角底与 3pt 内缩，图标按 44×44 满格显示——应用图标本身已是圆角方块，套框看着像被裁掉了一圈；没图标时是 26pt 的 `app.fill`、白色 32% 不透明。
+- **画面摆进一层看不见的固定窗口**（`SessionController.swift`）：画面容器改成一块看不见的矩形，画面永远铺满它（等比、多出来的裁到窗口外，四角给一档轻微圆角），尺寸只由 `windowRect()` 决定。以前画面直接摆在根视图上、尺寸靠「按视频比例放进可用区」算，被控端分辨率一动、安全区一晚到、Dock 一显隐，那块矩形就跟着抖，看到的是「突然缩一圈 / 位置乱跳」。
+- **可用区四周对称地让**（同上）：只按一件事算——上边让开安全区、下边让开安全区 + Dock（竖屏）、左右让开安全区（横屏右侧再让 Dock）。以前竖屏是拿横屏矩形转 90° 反推（顶部扣两倍安全区），横屏扣上下安全区，两套算法算出的上下留白不一样，画面偏上、上方窄下方宽。
+- **键盘弹起不再缩画面**（同上）：可用区不再减 `keyboardHeight`，画面不变形、不缩小，只按「输入焦点」往上推（用最近一次落在画面上的点判断输入框在哪，太久以前的点击不作数），必要时顶部移出屏幕。以前可用区变矮 → 等比缩放比率跟着变 → 一开键盘整幅画面缩一圈，远程桌面那种「字突然变小」就是这一行。
+- **画面周围的环境底色**（`ios/Qhand/Controller/VideoDecoder.swift`、`SessionController.swift`）：解码侧每帧顺手取一次画面平均色（`CIAreaAverage` 缩到 1×1，`CIContext` 不开色彩管理，0.5 秒最多一次，画面一变环境色就狂跳会更难看），会话页拿它压暗后铺成上下渐变，垫在状态栏那一条与 Dock 背后——以前那是画布的死黑，现在玻璃自然就「取到画面的颜色」。
+- **悬浮菜单回到完整快捷键清单**（`ios/Qhand/Session/OrbToolbar.swift`）：Dock 改放功能键之后，菜单里那段只显示「我加的几颗」，聚光灯、任务管理器这类就再也点不到了，现在恢复 `DockPalette` 整份清单。
+- **被控端应用清单改为只报 Dock 上的应用**（`client/src-tauri/src/host/apps.rs`）：`list()` 优先取 `dock_apps()`——读 `com.apple.dock` 的 `persistent-apps`，每项的 `_CFURLString` 就是 `.app` 的位置，跳过非 `file-tile`、路径已不存在、不是 `.app` 的项；`file_url_to_path()` 负责 `file://` 前缀、百分号解码与去尾部 `/`。控制端资源库就那么大，把整台机器上几百个应用都倒过去翻起来比在手机上还费劲，用户自己摆进 Dock 的才是天天要点的那几个；Dock 读不到（非 macOS、plist 没权限、Dock 是空的）才退回扫 `/Applications`、`/System/Applications` 与 `~/Applications`。用 `/usr/bin/defaults` 读而不是自己解 plist：读的是当前登录用户的 Dock，域、缓存与二进制格式都由它处理。
+
+### 说明
+
+- Android `versionCode` 按 rc 序号算出 **1000202**（1×1000000 + 0×10000 + 2×100 + 2），比 1.0.2-rc.1 的 1000201 大，可直接覆盖升级。
+- 该 tag 含 `-rc`，`release.yml` 按预发布处理：`prerelease=true`，Release 不标 latest。
+- 本机门禁：`tsc --noEmit` 通过、前端 189 个测试全过、`check-native-materials.mjs --strict` 与 `check-design.mjs --strict` 均 error 0，`cargo check --release --offline`（`client/src-tauri`）通过（仅 `glass.rs:1259` 一个既有的 unnecessary unsafe 警告）。前端门禁仍用官方 Node v22.12.0 跑，Marvis 内置 Node 加载 `rolldown` 原生模块会因 Team ID 不一致报错，与代码无关。
+- iOS 侧以 Debug 真机构建验证（`Qhand.app` 产物时间晚于全部改动文件），本机无 Android SDK，Android 与各端打包仍由 CI 完成。
+- 应用资源库的口径变了：桌面被控端的清单现在只列 Dock 上的应用，想让它出现在控制端资源库里，先把它拖进 Mac 的 Dock。
+
 ## v1.0.2-rc.1 — 2026-12-29
 
 1.0.1 之后的第一个预发布版：控制端多了应用资源库（远程机器装了哪些应用、长什么样、点一下就在那边打开），macOS 被控端的虚拟屏改为按控制端的尺寸来建、把窗口搬上去铺满、会话结束后放回原位，重连时那一下画面拉升没有了；iOS 连接页改版，修掉断开后会话页退不出去的问题，品牌色换成新图标的橙色。

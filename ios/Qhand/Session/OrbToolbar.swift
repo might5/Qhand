@@ -611,37 +611,28 @@ struct OrbToolbar: View {
                             }
                         }
                     }
-                    ForEach(combos, id: \.0) { key, codes in
+                    ForEach(combos) { k in
                         Button {
-                            session.input(Input.chord(codes))
+                            session.input(Input.chord(k.codes))
                             path.removeAll()
                         } label: {
-                            Text(L.t(key))
+                            Text(k.label(os: session.os))
                                 .menuRowInk(rowInk)
                         }
                     }
+                } footer: {
+                    Text(L.t("menu_keys_shared"))
                 }
             }
         }
     }
 
-    private var combos: [(String, [String])] {
-        switch session.os {
-        case .mac:
-            return [("combo_cmd_tab", ["MetaLeft", "Tab"]), ("combo_spotlight", ["MetaLeft", "Space"]),
-                    ("combo_mission_control", ["ControlLeft", "ArrowUp"]), ("combo_cmd_w", ["MetaLeft", "KeyW"]),
-                    ("combo_cmd_q", ["MetaLeft", "KeyQ"]), ("combo_force_quit", ["MetaLeft", "AltLeft", "Escape"]),
-                    ("combo_lock_mac", ["ControlLeft", "MetaLeft", "KeyQ"]), ("combo_screenshot_mac", ["MetaLeft", "ShiftLeft", "Digit5"]),
-                    ("combo_copy_mac", ["MetaLeft", "KeyC"]), ("combo_paste_mac", ["MetaLeft", "KeyV"]), ("combo_undo_mac", ["MetaLeft", "KeyZ"])]
-        case .android, .ios:
-            return []
-        default:
-            return [("combo_ctrl_alt_del", ["ControlLeft", "AltLeft", "Delete"]), ("combo_alt_tab", ["AltLeft", "Tab"]),
-                    ("combo_win", ["MetaLeft"]), ("combo_win_d", ["MetaLeft", "KeyD"]), ("combo_win_e", ["MetaLeft", "KeyE"]),
-                    ("combo_win_l", ["MetaLeft", "KeyL"]), ("combo_alt_f4", ["AltLeft", "F4"]),
-                    ("combo_task_manager", ["ControlLeft", "ShiftLeft", "Escape"]), ("combo_copy", ["ControlLeft", "KeyC"]),
-                    ("combo_paste", ["ControlLeft", "KeyV"]), ("combo_undo", ["ControlLeft", "KeyZ"]), ("combo_print_screen", ["PrintScreen"])]
-        }
+    /// 悬浮菜单里的系统快捷键：整份清单（`DockPalette`）
+    ///
+    /// Dock 改成放功能键之后，Dock 上那份「我加的几颗」不再是快捷键清单的全部，
+    /// 菜单这里必须回到完整清单，否则聚光灯、任务管理器这类就再也点不到了。
+    private var combos: [DockKey] {
+        DockPalette.keys(os: session.os)
     }
 
     // 显示器：对方有多块屏时才能切。系统 inline Picker 自带打勾，不再自己画单选圈 / 对勾
