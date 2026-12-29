@@ -892,7 +892,7 @@ mod tests {
         let lease = join(9101);
         // 答应了"按控制端的尺寸建"，并把窗口尺寸报上来
         lease.want_adaptive(true);
-        lease.want_size(2880, 1800, Some(200), false);
+        lease.want_size(2880, 1800, Some(200), false, None);
         // 报上来就是它，不用等 SIZE_SETTLE
         assert_eq!(wanted_size(Instant::now()), Some((2880, 1800, 200)));
         // 屏建好之后不再有"首建"这回事：往后的尺寸变化照旧等稳定
@@ -912,11 +912,11 @@ mod tests {
         mark_built();
         lease.want_adaptive(true);
         // 手点「适配屏幕」的那一下立刻生效
-        lease.want_size(2400, 1600, Some(200), true);
+        lease.want_size(2400, 1600, Some(200), true, None);
         let now = Instant::now();
         assert_eq!(wanted_size(now), Some((2400, 1600, 200)));
         // 差两个像素：照样要换，但先等稳定（稳定之前照旧尺寸）
-        lease.want_size(2402, 1598, Some(200), false);
+        lease.want_size(2402, 1598, Some(200), false, None);
         let t0 = now + Duration::from_millis(1);
         assert_eq!(wanted_size(t0), Some((2400, 1600, 200)));
         let t1 = t0 + SIZE_SETTLE + Duration::from_millis(1);
@@ -932,13 +932,13 @@ mod tests {
         let lease = join(9104);
         mark_built();
         lease.want_adaptive(true);
-        lease.want_size(2400, 1600, Some(200), true);
+        lease.want_size(2400, 1600, Some(200), true, None);
         let now = Instant::now();
         assert_eq!(wanted_size(now), Some((2400, 1600, 200)));
         // 管理线程真的把显示器换了一次
         mark_size_applied();
         // 紧接着又报一个差得远的尺寸：冷却期里不切
-        lease.want_size(1600, 1000, Some(200), false);
+        lease.want_size(1600, 1000, Some(200), false, None);
         assert_eq!(wanted_size(Instant::now()), Some((2400, 1600, 200)));
         // 冷却过了才开始等稳定
         let t0 = Instant::now() + SIZE_COOLDOWN + Duration::from_millis(10);
@@ -959,7 +959,7 @@ mod tests {
         let first = join(9105);
         mark_built();
         first.want_adaptive(true);
-        first.want_size(2400, 1600, Some(200), true);
+        first.want_size(2400, 1600, Some(200), true, None);
         let now = Instant::now();
         assert_eq!(wanted_size(now), Some((2400, 1600, 200)));
         // 管理线程真的把显示器换了一次：冷却期从这里开始
@@ -968,13 +968,60 @@ mod tests {
         // 马上重连：新的一波会话，报上来的尺寸就是这回要用的
         let second = join(9106);
         second.want_adaptive(true);
-        second.want_size(1600, 1000, Some(200), false);
+        second.want_size(1600, 1000, Some(200), false, None);
         assert_eq!(
             wanted_size(now + Duration::from_millis(100)),
             Some((1600, 1000, 200))
         );
         clear_cool();
         drop(second);
+    }
+
+    /// 控制端报的画面区里仍被系统盖住的那几条边：屏照画面区建，铺满窗口时让出来。屏被收小（长边超过
+    /// [`SIZE_MAX`]）时安全区跟着同一个比例缩，不然让出来的宽度和它在控制端上的观感对不上
+    #[test]
+    fn the_safe_area_shrinks_with_the_screen() {
+        let _serial = size_tests();
+        let lease = join(9107);
+        mark_built();
+        lease.want_adaptive(true);
+        // 报的尺寸在范围内：安全区照原样用
+        let reported = SafeArea {
+            left: 0,
+            top: 120,
+            right: 0,
+            bottom: 60,
+        };
+        lease.want_size(2400, 1600, Some(200), true, Some(reported));
+        assert_eq!(wanted_size(Instant::now()), Some((2400, 1600, 200)));
+        assert_eq!(wanted_safe(), reported);
+        // 长边大过上限：屏收成 2880 × 1920（0.24 倍），安全区的顶边和底边跟着缩
+        lease.want_size(
+            12000,
+            8000,
+            Some(200),
+            true,
+            Some(SafeArea {
+                left: 0,
+                top: 600,
+                right: 0,
+                bottom: 300,
+            }),
+        );
+        assert_eq!(wanted_size(Instant::now()), Some((2880, 1920, 200)));
+        assert_eq!(
+            wanted_safe(),
+            SafeArea {
+                left: 0,
+                top: 144,
+                right: 0,
+                bottom: 72,
+            }
+        );
+        // 会话走了：它报的安全区也不算了，回到"四边都是 0"
+        drop(lease);
+        assert_eq!(wanted_safe(), SafeArea::NONE);
+        clear_cool();
     }
 
     /// 控制端明确关掉了自适应分辨率：它不会报尺寸，首建不为它白等（照默认的 1080p 建）
