@@ -264,7 +264,7 @@ pub enum Command {
         sid: u32,
         on: bool,
     },
-    /// 本机屏幕的整块屏尺寸（物理像素，不带安全区）：被控端开着自适应分辨率时，第一个连上来的控制端决定它那块
+    /// 本机屏幕能画画面的那块尺寸（物理像素）：被控端开着自适应分辨率时，第一个连上来的控制端决定它那块
     /// 虚拟屏的大小（后来连上的不跟着改，见 `qhand_proto::session` 的 `ControllerMsg::Viewport`）。
     /// 界面连上之后报一次
     ///
@@ -279,7 +279,7 @@ pub enum Command {
         /// `qhand_proto::session` 的 `ControllerMsg::Viewport` 的 `once`）
         #[serde(default)]
         once: Option<bool>,
-        /// 整块屏上盖不了内容的那几条边（灵动岛、圆角、底部横条，见 `qhand_proto::session` 的 `SafeArea`）：
+        /// 那块画面里仍被系统盖住的那几条边（灵动岛、圆角、底部横条，见 `qhand_proto::session` 的 `SafeArea`）：
         /// 被控端铺满窗口时让出来。不带（电脑上的窗口）当作没有安全区
         #[serde(default)]
         safe: Option<SafeArea>,
@@ -1138,11 +1138,11 @@ impl ControllerService {
         )
     }
 
-    /// 界面这边的整块屏尺寸（像素，不带安全区）：被控端开着自适应分辨率时，第一个连上来的控制端决定它那块虚拟屏
+    /// 界面这边能画画面的那块尺寸（像素）：被控端开着自适应分辨率时，第一个连上来的控制端决定它那块虚拟屏
     /// 的大小。报 `0, 0`（这一端算不出可靠尺寸）就不参与；界面的尺寸变了才用再发一次
     /// `scale` 是本机屏幕的缩放比例（百分之一）：被控端据此决定补屏那块虚拟显示器建成 1 倍还是 HiDPI
     /// `once`：用户手点了「适配屏幕」（见 `qhand_proto::session` 的 `ControllerMsg::Viewport`）
-    /// `safe`：整块屏上盖不了内容的那几条边（手机才有），被控端铺满窗口时让出来
+    /// `safe`：那块画面里仍被系统盖住的那几条边（手机才有；三端报的画面区已扣过系统栏，常态是 0），被控端铺满窗口时让出来
     pub fn viewport(
         &self,
         sid: u32,

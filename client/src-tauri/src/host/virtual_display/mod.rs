@@ -314,7 +314,7 @@ fn fitted(w: u32, h: u32) -> Option<(u32, u32)> {
 }
 
 /// 控制端报的安全区跟着 [`fitted`] 的缩放走：屏被收小（长边超过 [`SIZE_MAX`]）或放大（短边不够）时，安全区也得
-/// 按同样的比例缩，不然让出来的边和灵动岛、圆角对不上。`from` 是控制端报的整块屏，`to` 是最后建的尺寸
+/// 按同样的比例缩，不然让出来的边和灵动岛、圆角对不上。`from` 是控制端报的画面区，`to` 是最后建的尺寸
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn fit_safe(safe: Option<SafeArea>, from: (u32, u32), to: (u32, u32, u16)) -> SafeArea {
     let Some(safe) = safe else {
@@ -596,8 +596,9 @@ impl Lease {
     /// `once`：这一报是用户手点「适配屏幕」发出来的（见 `qhand_proto::session` 的 `ControllerMsg::Viewport`）。
     /// 自适应分辨率关着时它就只算这一次，马上按它建，不等 [`SIZE_SETTLE`]；开关开着时和普通的一报没区别
     ///
-    /// `safe`：整块屏上盖不了内容的那几条边（见 `qhand_proto::session` 的 `SafeArea`，和 `width` / `height`
-    /// 一样是这端的像素）。屏照整块屏建，铺满窗口时把这几条边让出来
+    /// `safe`：`width` × `height` 那块画面里仍被系统盖住的那几条边（见 `qhand_proto::session` 的 `SafeArea`，
+    /// 和 `width` / `height` 一样是这端的像素）。屏照这块画面建，铺满窗口时把这几条边让出来。三端现在报的
+    /// 画面区已经扣过系统栏，所以常态是 `None` / 四边 0
     pub fn want_size(
         &self,
         width: u32,

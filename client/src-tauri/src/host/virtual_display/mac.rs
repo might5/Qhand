@@ -1048,8 +1048,8 @@ fn usable_displays(
 /// * 本机自己的：菜单栏、程序坞、刘海（`NSScreen` 的 `visibleFrame` 之外的）。屏是"外加的一块"，
 ///   菜单栏照样在它上面，不让就压在窗口上；
 /// * 控制端的：控制端报上来的 [`SafeArea`]（见 [`super::wanted_safe`]）。控制端现在报的是**它已经扣过
-///   系统栏的画面区**（安全区在内），所以这几条边通常是 0——留着这一路是给"报整块屏、又没法自己避让"
-///   的控制端（横竖屏切换中途的挖孔、分屏里的圆角），它报多少这里就让多少。
+///   系统栏的画面区**，所以这几条边通常是 0——留着这一路是给"只能报整块屏、又没法自己避让"的控制端
+///   （横竖屏切换中途的挖孔、分屏里的圆角），它报多少这里就让多少。
 fn fill_windows(display: CGDirectDisplayID) {
     let bounds = CGDisplayBounds(display);
     if bounds.size.width < 1.0 || bounds.size.height < 1.0 {
@@ -1085,7 +1085,7 @@ fn insets(display: CGDirectDisplayID) -> (f64, f64, f64, f64) {
         .filter(|s| *s >= 1)
         .map_or(1.0, |s| f64::from(s) / 100.0);
     let safe = super::wanted_safe();
-    // 控制端的按虚拟屏的实际大小折算：报的是整块屏的像素，`frame` 是建出来的那块（可能被 fitted 收过，
+    // 控制端的按虚拟屏的实际大小折算：报的是画面区的像素，`frame` 是建出来的那块（可能被 fitted 收过，
     // 但 `fit_safe` 已经等比缩过，这里只需要像素→点）
     let to_points = |v: u16| f64::from(v) / scale;
     (
