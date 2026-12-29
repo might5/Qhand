@@ -656,6 +656,11 @@ export type SessionEvent =
    * 对方那个平台还列不出来时是空的
    */
   | { type: "apps"; list: AppEntry[] }
+  /**
+   * 一个应用的图标（回答 `appIcon` 命令）：`png` 是 base64 的 PNG，界面自己拼成 data URL。
+   * `null` 是"这个应用没有图标"（对方取不到），别再问第二遍，用名字的首字母顶着
+   */
+  | { type: "appIcon"; id: string; png: string | null }
   /** 被控端复制了文件（只有网页版会收到；桌面版直接放进本机剪贴板）：要内容时用 remoteList / remoteRead 取 */
   | { type: "clipboardFiles"; clip: number; items: FileEntry[] }
   /** 剪贴板里的文件传不了（被控端那边的、这边的）：哪个文件、为什么 */
@@ -718,6 +723,8 @@ export type Command =
   | { cmd: "apps"; sid: number }
   /** 在对方那台机器上打开一个应用：`id` 是 `AppEntry.id` 原样发回去 */
   | { cmd: "launchApp"; sid: number; id: string }
+  /** 要一个应用的图标（看到哪几个才要哪几个）：对方回 `SessionEvent` 的 appIcon */
+  | { cmd: "appIcon"; sid: number; id: string }
   | { cmd: "disconnect"; sid: number };
 
 /** 桌面版的弹出窗口（Tauri 窗口，按 label 找到它，见 src-tauri/src/popout.rs） */

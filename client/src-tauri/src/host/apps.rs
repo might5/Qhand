@@ -6,6 +6,9 @@
 //!
 //! 启动交给 LaunchServices（`open`）：已经在跑的应用会切到前台，不会起第二份。这台机器不是 macOS 时
 //! 清单是空的（Windows、Linux 还没做）。
+//!
+//! 图标也问 LaunchServices 要（[`icon`]）：控制端看到哪几个才要哪几个，一张 128×128 的 PNG。
+//! 原图常见 512 / 1024 的 PNG，一张几百 KB，传过去也没人看得见那点细节，所以先按 128 重画一遍。
 
 use qhand_proto::session::AppEntry;
 
@@ -70,6 +73,131 @@ pub fn launch(id: &str) -> bool {
         false
     }
 }
+
+/// 图标画多大（边长的像素）。控制端按 64pt 显示，Retina 上要 128 才不糊
+#[cfg(target_os = "macos")]
+const ICON_SIDE: usize = 128;
+
+/// 取一个应用的图标：128×128 的 PNG。`id` 同 [`AppEntry::id`]（Bundle Identifier，或 `.app` 的路径）。
+///
+/// 取不到（不是 macOS、路径没了、图标不是图）：`None`——控制端用名字的首字母顶着，不会再问第二遍。
+/// 取过的留在 [`ICONS`] 里：同一批应用反复看（翻回来、重连）不重复问 LaunchServices。
+pub fn icon(id: &str) -> Option<Vec<u8>> {
+    if id.is_empty() {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let cache = ICONS.get_or_init(|| std::sync::Mutex::new(Cache::default()));
+        if let Some(hit) = cache.lock().unwrap().get(id) {
+            return hit;
+        }
+        let png = render_icon(id);
+        cache.lock().unwrap().put(id, png.clone());
+        png
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+/// 画过的图标（见 [`icon`]）：最多留 [`ICON_CACHE`] 张，超了丢最早的那张
+#[cfg(target_os = "macos")]
+static ICONS: std::sync::OnceLock<std::sync::Mutex<Cache>> = std::sync::OnceLock::new();
+
+/// 留多少张：一屏加上翻几页的，十几 KB 一张，合几 MB
+#[cfg(target_os = "macos")]
+const ICON_CACHE: usize = 128;
+
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct Cache {
+    /// 取过的图标（`None` 是"问过了，没有"：也缓存，免得反复问）
+    map: std::collections::HashMap<String, Option<Vec<u8>>>,
+    /// 进来的顺序：超了从最早的开始丢
+    order: std::collections::VecDeque<String>,
+}
+
+#[cfg(target_os = "macos")]
+impl Cache {
+    fn get(&self, id: &str) -> Option<Option<Vec<u8>>> {
+        self.map.get(id).cloned()
+    }
+
+    fn put(&mut self, id: &str, png: Option<Vec<u8>>) {
+        if self.map.insert(id.to_string(), png).is_none() {
+            self.order.push_back(id.to_string());
+        }
+        while self.order.len() > ICON_CACHE {
+            if let Some(old) = self.order.pop_front() {
+                self.map.remove(&old);
+            }
+        }
+    }
+}
+
+/// 让 LaunchServices 找图标，按 [`ICON_SIDE`] 重画一遍再压成 PNG
+#[cfg(target_os = "macos")]
+fn render_icon(id: &str) -> Option<Vec<u8>> {
+    use objc2::AnyThread;
+    use objc2_app_kit::{
+        NSBitmapImageFileType, NSBitmapImageRep, NSGraphicsContext, NSImage, NSWorkspace,
+    };
+    use objc2_core_graphics::{
+        CGBitmapContextCreate, CGBitmapContextCreateImage, CGColorSpace, CGImageAlphaInfo,
+    };
+    use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString};
+
+    // `id` 是路径（没有 Bundle Identifier 的应用）就直接问这个路径，否则按 Bundle Identifier 找它的位置
+    let workspace = NSWorkspace::sharedWorkspace();
+    let path = if id.starts_with('/') {
+        NSString::from_str(id)
+    } else {
+        let bundle = NSString::from_str(id);
+        let url = workspace.URLForApplicationWithBundleIdentifier(&bundle)?;
+        url.path()?
+    };
+    let image: objc2::rc::Retained<NSImage> = workspace.iconForFile(&path);
+
+    // 画到一张 128×128 的位图上（原图的细节丢掉：传过去也看不见）
+    let side = ICON_SIDE;
+    let space = CGColorSpace::new_device_rgb()?;
+    // RGBA、每个分量 8 位、不要行间填充（bytes_per_row 给 0 由系统定）：一张 128×128 的位图
+    let ctx = unsafe {
+        CGBitmapContextCreate(
+            std::ptr::null_mut(),
+            side,
+            side,
+            8,
+            0,
+            Some(&space),
+            CGImageAlphaInfo::PremultipliedLast.0,
+        )
+    }?;
+    let graphics = NSGraphicsContext::graphicsContextWithCGContext_flipped(&ctx, false);
+    NSGraphicsContext::saveGraphicsState_class();
+    NSGraphicsContext::setCurrentContext(Some(&graphics));
+    let rect = NSRect::new(
+        NSPoint::new(0.0, 0.0),
+        NSSize::new(side as f64, side as f64),
+    );
+    image.drawInRect(rect);
+    NSGraphicsContext::restoreGraphicsState_class();
+
+    let cg_image = CGBitmapContextCreateImage(Some(&ctx))?;
+    let rep = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &cg_image);
+    let data = unsafe {
+        rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())
+    }?;
+    let png = data.to_vec();
+    // 一张 128×128 的 PNG 十几 KB；大得出奇（系统里那种整张照片当图标的）也不要，界面有首字母顶着
+    (png.len() <= MAX_ICON_PNG).then_some(png)
+}
+
+/// 图标最多这么大（字节）：比这还大的不传，界面用首字母顶着
+#[cfg(target_os = "macos")]
+const MAX_ICON_PNG: usize = 256 * 1024;
 
 /// 找 `dir` 底下的 `.app`（`depth` 层为止）。找不到、没权限：什么也没有
 fn scan(dir: &std::path::Path, depth: usize, out: &mut Vec<AppEntry>) {

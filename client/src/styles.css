@@ -6691,8 +6691,15 @@ html.os-linux .win-btn {
   background: var(--surface-3);
   color: var(--text-2);
   font-size: 10px;
+  overflow: hidden;
   font-weight: 600;
   line-height: 1;
+}
+.apps-icon img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
 }
 .apps-name {
   flex: 1 1 auto;

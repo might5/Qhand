@@ -79,6 +79,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
           : c.cmd === "privacy" ? [c.cmd, c.sid, c.on]
           : c.cmd === "view" ? [c.cmd, c.sid, plain(c.streams)]
           : c.cmd === "adaptive" ? [c.cmd, c.sid, c.on]
+          : c.cmd === "appIcon" ? [c.cmd, c.sid, c.id]
           : [c.cmd, c.sid],
         );
       },
@@ -105,6 +106,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
     view: { setSync() {}, setAudio() {}, setLayout() {}, dispose() {}, addCanvas() {} }, frames: [{ w: 16, h: 9 }],
     input: { reset() {}, setTouchStyle() {} },
     cursorSlots: new Map(), resume: null, hostKey: null, safety: null, pairing: null,
+    appIcons: new Map(), iconQueue: [], iconWaiting: new Set(), iconTimers: new Map(),
     deadCodecs: new Set(),
     onlineAt: -1, attemptAt: 0, retries: 0, dismissedTips: new Set(),
     emit() {}, syncAudio() {}, syncMic() {}, applySyncState() {}, onConnected() { calls.push("connected"); },
@@ -1075,4 +1077,30 @@ test("Windows 被控端也按这边的视口重建屏（防窥 / 补屏的虚拟
   assert.equal(guess.adaptiveHost, true);
   Object.assign(guess, { hostOs: "Linux 6.8" });
   assert.equal(guess.adaptiveHost, false, "Linux 不采纳报过去的尺寸");
+});
+
+test("应用图标按需要：一次最多四个在等，回一个再要下一个；对方说没有的不再问第二遍", () => {
+  const h = sessionHarness();
+  h.session.start();
+  h.session.sid = 7;
+  const asked = () => h.calls.filter((c) => c[0] === "appIcon").map((c) => c[2]);
+  for (const id of ["a", "b", "c", "d", "e"]) h.session.requestAppIcon(id);
+  // 大块通道就那几条：先要四个，剩下的排队（慢网络下不能一次把画面挤住）
+  assert.deepEqual(asked(), ["a", "b", "c", "d"]);
+  // 要过的、正在等的，再点一次不问（面板滚来滚去会重复触发）
+  h.session.requestAppIcon("a");
+  h.session.requestAppIcon("e");
+  assert.deepEqual(asked(), ["a", "b", "c", "d"]);
+  // 回来一个：排队里的顶上来，界面存成 data URL（省得每处都拼一遍）
+  h.event({ type: "appIcon", id: "a", png: "AAAA" });
+  assert.deepEqual(asked(), ["a", "b", "c", "d", "e"]);
+  assert.equal(h.session.appIcons.get("a"), "data:image/png;base64,AAAA");
+  // 对方说这个应用没有图标：记下来，用名字的首字母顶着，不再问
+  h.event({ type: "appIcon", id: "b", png: null });
+  assert.equal(h.session.appIcons.get("b"), null);
+  h.session.requestAppIcon("b");
+  assert.deepEqual(asked(), ["a", "b", "c", "d", "e"]);
+  // 等图标的计时器是给真会话兜底的：这儿手动收掉，别让测试进程挂着等它
+  for (const timer of (h.session as any).iconTimers.values()) clearTimeout(timer);
+  (h.session as any).iconTimers.clear();
 });

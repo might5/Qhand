@@ -878,6 +878,17 @@ impl Platform for Desktop {
             Request::LaunchApp(id) => {
                 super::apps::launch(&id);
             }
+            // 控制端要看某个应用的图标（见 apps::icon）：画图是慢活（读图标、缩放、压 PNG），
+            // 放到阻塞线程上，别挡着画面和输入。取不到也回（图标是空的）
+            Request::AppIcon(id) => {
+                let out = self.out.clone();
+                tokio::task::spawn_blocking(move || {
+                    let png = super::apps::icon(&id);
+                    if let Err(e) = out.send(&HostMsg::AppIcon { id, png }) {
+                        tracing::debug!("could not send an app icon: {e}");
+                    }
+                });
+            }
             Request::Mic(enabled) => {
                 self.mic.wanted = enabled;
                 if enabled && self.mic.lease.is_none() {

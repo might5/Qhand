@@ -100,6 +100,11 @@ export interface EncoderState {
 const BACKGROUND_FPS = 5;
 /** 一个会话最多同时看几个显示器（qhand_proto::MAX_STREAMS） */
 const MAX_STREAMS = 4;
+/**
+ * 同时在要几个图标：图标走大块通道，网络慢的时候一排几十个一起要会把画面挤住。
+ * 剩下的排队，回一个再要下一个
+ */
+const MAX_ICON_REQUESTS = 4;
 /** 一个光标形状按几种比例生成的 CSS 留着（主窗口和弹出窗口里的比例可能不一样） */
 const MADE_CURSORS = 4;
 /** 显示区域的大小停下来这么久才按新大小请求分辨率（拖动窗口边框时不要每一下都让对方重建编码器） */
@@ -383,6 +388,15 @@ export class RemoteSession {
   apps: AppEntry[] | null = null;
   /** 正在等对方回应用清单（面板上转个圈，别让人以为它没反应） */
   appsLoading = false;
+  /**
+   * 应用的图标（见 `requestAppIcon`）：`AppEntry.id` → `base64,...`。
+   * 值是 `null` 时是"对方说这个应用没有图标"：记下来，不再问第二遍
+   */
+  appIcons = new Map<string, string | null>();
+  /** 还没要的图标（一串 `AppEntry.id`）：同时在要的有上限，见 [`MAX_ICON_REQUESTS`] */
+  private iconQueue: string[] = [];
+  /** 正在等对方回的图标（发了命令还没回）：重复的请求直接跳过 */
+  private iconWaiting = new Set<string>();
   /** 对方的屏幕现在锁着没有（会话开始时一次，之后有变化再来）；没说过时为 null：按没锁处理 */
   locked: boolean | null = null;
   /** 解锁的界面状态（见 unlock.ts）：要密码、正在投递、上次失败的原因…… */
@@ -749,6 +763,10 @@ export class RemoteSession {
     // 应用清单：换了会话就重新问（对方可能装了新的，也可能换了一台机器）
     this.apps = null;
     this.appsLoading = false;
+    // 图标也一样：换了会话就重新要（对方可能换了一台机器；正在等的那些不会再有回音）
+    this.appIcons.clear();
+    this.iconQueue = [];
+    this.iconWaiting.clear();
     // 解锁：对方重新说锁没锁（见 SessionEvent 的 lock）
     this.unlockable = false;
     this.locked = null;
@@ -1159,6 +1177,14 @@ export class RemoteSession {
         this.apps = ev.list;
         this.appsLoading = false;
         break;
+      case "appIcon": {
+        // 回来一个就记一个：没有图标（null）也记，面板用名字的首字母顶着，不会再问
+        this.iconWaiting.delete(ev.id);
+        this.appIcons.set(ev.id, ev.png === null ? null : `data:image/png;base64,${ev.png}`);
+        this.pumpIcons();
+        this.emit();
+        break;
+      }
       case "clipboardFiles":
         this.remoteFiles = { clip: ev.clip, items: ev.items };
         break;
@@ -2001,6 +2027,28 @@ export class RemoteSession {
     // 已经有清单时不转圈：刷新时还留着上一份，看到的东西不该跳一下
     this.command({ cmd: "apps", sid: this.sid });
     this.emit();
+  }
+
+  /**
+   * 要一个应用的图标（面板上看到哪几个才要哪几个，见 `AppsPanel`）：要过的不再要，
+   * 对方说没有的也不再要。同时在要的最多 [`MAX_ICON_REQUESTS`] 个，剩下的排队
+   */
+  requestAppIcon(id: string) {
+    if (this.sid === null) return;
+    if (this.appIcons.has(id) || this.iconWaiting.has(id)) return;
+    if (this.iconQueue.includes(id)) return;
+    this.iconQueue.push(id);
+    this.pumpIcons();
+  }
+
+  /** 排队要图标：空出来的位置就去要下一个（回一个再要一个，别一次把大块通道占满） */
+  private pumpIcons() {
+    while (this.iconWaiting.size < MAX_ICON_REQUESTS && this.iconQueue.length > 0) {
+      const id = this.iconQueue.shift();
+      if (id === undefined || this.appIcons.has(id)) continue;
+      this.iconWaiting.add(id);
+      this.command({ cmd: "appIcon", sid: this.sid!, id });
+    }
   }
 
   /**
