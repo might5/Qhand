@@ -3,6 +3,30 @@
 格式：每个版本一节，标题写成 `## vX.Y.Z` 或 `## vX.Y.Z-rc.N`。
 发布时 `.github/workflows/release.yml` 会把与 tag 同名的那一节插到 Release 说明的最前面，所以标题必须和 tag 完全一致。
 
+## v1.0.2-rc.1 — 2026-12-29
+
+1.0.1 之后的第一个预发布版：控制端多了应用资源库（远程机器装了哪些应用、长什么样、点一下就在那边打开），macOS 被控端的虚拟屏改为按控制端的尺寸来建、把窗口搬上去铺满、会话结束后放回原位，重连时那一下画面拉升没有了；iOS 连接页改版，修掉断开后会话页退不出去的问题，品牌色换成新图标的橙色。
+
+### 变更
+
+- **应用资源库：协议**（`crates/qhand-proto/src/session.rs`）：新增 `AppEntry { id, name, path }`；`ControllerMsg::Apps`（`#[n(18)]`）要清单、`ControllerMsg::LaunchApp`（`#[n(19)]`）让被控端打开、`ControllerMsg::AppIcon`（`#[n(20)]`）单独取某个图标，均走 Control 通道；`HostMsg::Apps`（`#[n(31)]`）走 Control 回清单，`HostMsg::AppIcon { id, png }`（`#[n(32)]`）走 Bulk 回图——清单会随会话反复发送，图标是一锤子的大块数据，分两条通道才不会被大图卡住。链路层补齐 `Request::Apps` / `LaunchApp` / `AppIcon`、`Command::Apps` / `LaunchApp` / `AppIcon` 与 `SessionEvent::Apps` / `AppIcon`（PNG 走 base64，同壁纸的做法）；手机被控端不展示应用资源库，收到这三条请求直接忽略。
+- **被控端应用清单与图标（macOS）**（`client/src-tauri/src/host/apps.rs`）：扫 `/Applications`、`/System/Applications` 与 `~/Applications`（向下 3 层、最多 600 个，按名排序去重），名字取 `.app` 的文件名——`Info.plist` 里的 `CFBundleName` 常是缩写，文件名反倒认得出来；认应用的键优先 `CFBundleIdentifier`，取不到退回路径；打开交给 `/usr/bin/open`，已在运行的应用切前台，不会起第二份。图标走 `NSWorkspace` 找应用再取图，出 128×128 PNG，超过 256 KB 或取不到就回 `None`（控制端用名字首字母顶着），`ICONS` 是 128 条上限的 LRU 缓存。
+- **控制端应用页**（`client/src/components/AppsPanel.tsx`、`client/src/lib/session.ts`）：会话菜单「键盘与输入」之后新增「应用资源库」，右侧显示已读到的应用数量，只对桌面被控端显示（手机与电视没有应用清单可报）。页内带搜索框与重新读取；图标按需去要：`IntersectionObserver`（`rootMargin: 160px`）只给滚到眼前的行排队，最多 4 个并发、12 秒拿不到就放弃，重连和 `dispose()` 都会清掉队列与计时器。清单只在打开时和按刷新时各要一次，会话期间新装的应用刷新就能看到。
+- **虚拟屏按控制端的尺寸来建**（`client/src-tauri/src/host/virtual_display/`）：`ControllerMsg::Viewport` 增加可选的 `SafeArea`（`#[cbor(default)]`，老控制端与老被控端照旧可用）——控制端报的是它**真正能画**的矩形（iOS 与安卓已扣掉状态栏、home 指示条与圆角，网页端是画布框），所以安全区通常是空的；窗口布局的可用区域改成四边（左/上/右/下），取本机让出的（菜单栏、程序坞）与控制端报的较大者。修掉两个中途换尺寸才暴露的问题：填充标记此前置上就不再清，尺寸原位变化后不再重新铺；第二次填充又把已经铺好的位置记成「窗口原来在哪」，还原时窗口会停在一半。
+- **窗口搬到虚拟屏并铺满**（`client/src-tauri/src/host/layout.rs`、`host/macos.rs`）：按控制端尺寸建出来的屏，窗口不跟过去就还是散在桌面一角，控制端看到的大半是桌面底图。现在建屏稳定后（出生、拿到主屏位置、再静置一会儿——系统还在配置时就搬会被顶回来）把每个窗口移到铺满，会话结束放回原位；只动本来就在这块屏上的窗口，不把别的屏的窗口拉过来。每次移动都读回实际矩形核对：露到屏外的记 `overflows`、系统没收下的记 `refused`、被顶回来的记 `off-target`，不再把「搬到目标矩形」当成铺满。窗口按 id 而非元素句柄记录，每次重新查找——会话期间应用会退出、窗口会重建。搬窗口与还原各跑在独立线程，一个卡死的应用不会拖住监视循环。
+- **重连不再拉伸**（`client/src-tauri/src/host/capture/mod.rs`、`host/virtual_display/mod.rs`）：此前会话一上来就按这块屏**旧的**模式打开采集，等虚拟屏热切完再重开一次，中间那一帧是「按旧尺寸采、按新尺寸摆」，重连时约 0.36 秒的画面拉升就是它。新增 `wanted_pixels()` 只读控制端要的尺寸、不推进「等尺寸稳定」的状态；打开采集前先比这块屏现在的像素，还没换过去就每 40 ms 看一眼、最多等 2 秒再照旧打开（等超时只记 warn，不阻塞会话），只对本进程建的虚拟屏生效，采本机屏时不等。
+- **iOS 连接页**（`ios/Qhand/UI/ConnectView.swift`）：连接详情只留地址与延迟（打开时自动测一次，测不到显示破折号），去掉测量按钮与证书指纹；附近设备改成一台设备一张卡；修掉「添加设备后进不去会话」——表单交接的连接意图与收起动画抢跑，会话页被呈现在正在消失的表单上随后一起被拆掉，同时重置会话同步状态，避免过期的 `showingSession` 吞掉下一次会话；配对表单走同一条延迟连接路径。
+- **iOS 断开后卡在会话页**（`ios/Qhand/Session/SessionController.swift`）：会话页是 `.fullScreen` 呈现，盖住根视图期间系统会把根视图移出窗口（`root.view.window == nil`），而 `SessionPresenter.apply` 恰好在入口检查这一点，于是「把会话页收回去」的分支永远走不到——断开后停在「会话已结束」，关闭按钮无效，只能划掉应用。现在从 scene 取根视图，不再要求它还在屏上，窗口检查挪进真正需要它的呈现路径。
+- **iOS 品牌色**（`ios/Qhand/UI/Theme.swift`）：`c1/c2/c3`、`accent`、`accentText` 与首页品牌/焦点色改为新图标橙环的取色，`AccentColor` 同步为 `#F7A855`；警示色挪到琥珀，跟品牌色区分开。
+- **iOS 自签安装**（`ios/project.yml`）：去掉 `application-groups` 授权与 `QhandBroadcast` 扩展，改用个人团队的自动签名并内置默认服务器与指纹——自签安装拿不到 App Group，带上只会让装机失败；分享页在确实存在 App Group 时才给广播按钮，否则说明为什么没有。
+
+### 说明
+
+- Android `versionCode` 按 rc 序号算出 **1000201**（1×1000000 + 0×10000 + 2×100 + 1），比 1.0.1 的 1000199 大，可直接覆盖升级。
+- 该 tag 含 `-rc`，`release.yml` 按预发布处理：`prerelease=true`，Release 不标 latest。
+- 本机门禁：`tsc --noEmit` 通过、前端 189 个测试全过、`check-native-materials.mjs --strict` 与 `check-design.mjs --strict` 均 exit 0、`cargo check --release --offline`（`client/src-tauri`）通过。前端测试须用官方 Node v22.12.0 跑，Marvis 内置 Node 加载 `rolldown` 原生模块会因 Team ID 不一致报错，与代码无关。
+- 应用资源库只对桌面被控端开放：手机被控端收到请求即忽略，电视端与手机端界面不显示该入口。
+
 ## v1.0.1 — 2026-12-28
 
 1.0.1 的第一个正式版，集成 rc.1 → rc.9 的全部修正。相对 rc.9 只动 Windows 安装包自身：安装程序与卸载程序的图标此前一直是 Tauri 的内置青绿图，装好后也不会自己刷新图标缓存，用户得手工删缓存才看得到新图标。

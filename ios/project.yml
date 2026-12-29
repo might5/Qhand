@@ -10,7 +10,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.0.1"
+    MARKETING_VERSION: "1.0.2"
     CURRENT_PROJECT_VERSION: "1"
     # 自用自签：不带任何 capability（无 App Group），由 Xcode 用个人免费账号自动签名
     DEVELOPMENT_TEAM: "2GMF78XN9V"
