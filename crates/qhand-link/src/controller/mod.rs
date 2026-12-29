@@ -296,6 +296,16 @@ pub enum Command {
         sid: u32,
         on: bool,
     },
+    /// 要对方列出装了什么应用（见 `qhand_proto::session` 的"App 资源库"）。界面打开资源库时发一次，
+    /// 答案从 [`SessionEvent::Apps`] 回来
+    Apps {
+        sid: u32,
+    },
+    /// 让对方打开一个应用，`id` 是 [`SessionEvent::Apps`] 里拿到的，原样回传
+    LaunchApp {
+        sid: u32,
+        id: String,
+    },
     /// 把界面复制的文本发给被控端（网页版、Android：剪贴板由界面自己读）。走大块通道，网络慢、
     /// 前面还排着好几次没发完时丢掉这一次
     Clipboard {
@@ -350,6 +360,8 @@ impl Command {
             | Command::Viewport { sid, .. }
             | Command::Adaptive { sid, .. }
             | Command::MuteLocal { sid, .. }
+            | Command::Apps { sid }
+            | Command::LaunchApp { sid, .. }
             | Command::Clipboard { sid, .. }
             | Command::ClipboardSync { sid, .. }
             | Command::ClipboardCleared { sid }
@@ -962,6 +974,8 @@ impl ControllerService {
             ),
             Command::Adaptive { sid, on } => (sid, ControllerMsg::Adaptive { on }),
             Command::MuteLocal { sid, on } => (sid, ControllerMsg::MuteLocal { on }),
+            Command::Apps { sid } => (sid, ControllerMsg::Apps),
+            Command::LaunchApp { sid, id } => (sid, ControllerMsg::LaunchApp { id }),
             Command::Unlock {
                 sid,
                 password,
@@ -1168,6 +1182,16 @@ impl ControllerService {
     /// 关着时照默认的 1920×1080。界面上切换开关时发一次
     pub fn adaptive(&self, sid: u32, on: bool) -> Result<(), Problem> {
         self.send(sid, ControllerMsg::Adaptive { on })
+    }
+
+    /// 要对方列出装了什么应用（见 `qhand_proto::session` 的"App 资源库"）：答案从 [`SessionEvent::Apps`] 回来
+    pub fn apps(&self, sid: u32) -> Result<(), Problem> {
+        self.send(sid, ControllerMsg::Apps)
+    }
+
+    /// 让对方打开一个应用（`id` 见 [`SessionEvent::Apps`]）
+    pub fn launch_app(&self, sid: u32, id: impl Into<String>) -> Result<(), Problem> {
+        self.send(sid, ControllerMsg::LaunchApp { id: id.into() })
     }
 
     /// 断开会话（[`Command::Disconnect`]）

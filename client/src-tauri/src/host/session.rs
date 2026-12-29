@@ -864,6 +864,20 @@ impl Platform for Desktop {
             } => self
                 .screens
                 .want_size(w as u32, h as u32, scale, once, safe),
+            // 控制端要一份本机装了什么（见 apps）：扫磁盘是慢活，放到阻塞线程上做，别挡着画面和输入
+            Request::Apps => {
+                let out = self.out.clone();
+                tokio::task::spawn_blocking(move || {
+                    let list = super::apps::list();
+                    if let Err(e) = out.send(&HostMsg::Apps { list }) {
+                        tracing::debug!("could not send the app list: {e}");
+                    }
+                });
+            }
+            // 控制端点了一个应用：在这台机器的前台打开它（已经在跑的切过去）
+            Request::LaunchApp(id) => {
+                super::apps::launch(&id);
+            }
             Request::Mic(enabled) => {
                 self.mic.wanted = enabled;
                 if enabled && self.mic.lease.is_none() {

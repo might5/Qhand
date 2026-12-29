@@ -174,6 +174,12 @@ pub enum Request {
     /// 打开 / 关掉"采集声音时本机静音"（见 `qhand_proto::session` 的 [`ControllerMsg::MuteLocal`]）。
     /// 做不到的平台什么也不做，也不发 `HostMsg::MuteLocal`
     MuteLocal(bool),
+    /// 要一份本机上装了什么应用（见 `qhand_proto::session` 的"App 资源库"）。回 `HostMsg::Apps`：
+    /// 列不出来的平台回空的
+    Apps,
+    /// 启动本机上的一个应用（`id` 是 `qhand_proto::session::AppEntry::id`，控制端原样回传的）。
+    /// 找不到、系统不愿意：什么也不做
+    LaunchApp(String),
 }
 
 /// 一次解锁请求（[`Request::Unlock`]）

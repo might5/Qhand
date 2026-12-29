@@ -82,6 +82,8 @@ impl Place {
             | HostMsg::Privacy { .. }
             | HostMsg::MuteLocal { .. }
             | HostMsg::Wallpaper { .. }
+            // 应用列表是问了才发的一份全量，按顺序发（不要 Latest：连着问几次会互相盖掉）
+            | HostMsg::Apps { .. }
             | HostMsg::Files(_) => queued(None),
         }
     }

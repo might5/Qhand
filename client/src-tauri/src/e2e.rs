@@ -430,6 +430,8 @@ async fn e2e_roundtrip() {
             HostMsg::Files(_) => {}
             // 壁纸缩略图：这个测试不管（只是卡片上的画）
             HostMsg::Wallpaper { image } => println!("壁纸缩略图: {} 字节", image.len()),
+            // 应用清单（App 资源库）：这个测试问了才发，这里只报个数
+            HostMsg::Apps { list } => println!("应用资源库: {} 个", list.len()),
             HostMsg::Displays { .. } => {}
             HostMsg::MuteLocal { on } => println!("静音本机: {on}"),
             HostMsg::Mic { state, detail } => {

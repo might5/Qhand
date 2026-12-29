@@ -174,7 +174,8 @@ objc2 = "0.6"
 block2 = "0.6"
 dispatch2 = "0.3"
 objc2-foundation = { version = "0.3", default-features = false, features = [
-  "std", "NSArray", "NSDictionary", "NSError", "NSFileManager", "NSGeometry", "NSLocale", "NSObject",
+  # NSBundle：读 `.app` 的 Bundle Identifier（App 资源库，见 src/host/apps.rs）
+  "std", "NSArray", "NSBundle", "NSDictionary", "NSError", "NSFileManager", "NSGeometry", "NSLocale", "NSObject",
   "NSProcessInfo", "NSString", "NSURL", "NSValue", "NSThread",
 ] }
 # NSAlert 等：卸载时的确认对话框（src/uninstall.rs），NSApplication、NSButton 这些 Tauri 本来就打开了。

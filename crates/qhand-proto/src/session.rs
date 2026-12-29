@@ -140,6 +140,16 @@
 //!   哪一个都能关；打开它的控制端都断开了，过一会儿（给它重连的时间）自动关闭；
 //! * 重连时控制端在握手的介绍里说要不要开着（[`crate::handshake::ControllerIntro::privacy`]）：被控端一开始就
 //!   保持防窥，本机屏幕不会在重连的间隙露出来。
+//!
+//! # App 资源库
+//!
+//! 控制端可以列出被控端上装了哪些应用，点一下就让它在那台机器上打开（远程机器上找东西、开东西不用先回去找图标）：
+//!
+//! * 控制端发 [`ControllerMsg::Apps`]，被控端回 [`HostMsg::Apps`]，一次一份全的（几百个应用也就几十 KB），
+//!   控制端自己按名字、路径搜索；
+//! * 点开时控制端发 [`ControllerMsg::LaunchApp`]，`id` 用 [`AppEntry::id`]，被控端在这台机器上打开它。
+//!   打不开（找不到、系统不愿意）时被控端什么也不发：列表还在，再点一次还是这样；
+//! * 列表是被控端每次问了才扫一遍（不缓存），刚装的也能列出来。图标暂时不发，控制端用名字的首字母顶着。
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -253,6 +263,12 @@ pub enum HostMsg {
         #[n(0)]
         image: Vec<u8>,
     },
+    /// 被控端上的应用（见模块说明的"App 资源库"）：回答 [`ControllerMsg::Apps`]，每次问都发一份全的
+    #[n(31)]
+    Apps {
+        #[n(0)]
+        list: Vec<AppEntry>,
+    },
 }
 
 open_enum! {
@@ -297,6 +313,21 @@ open_enum! {
 }
 
 /// 一端的直连候选地址和证书（见模块说明的"直连"）
+/// 被控端上的一个应用（见模块说明的"App 资源库"）
+#[derive(Encode, Decode, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppEntry {
+    /// 认这个应用的键，启动时回传：macOS 是 Bundle Identifier（没有的话是 `.app` 的路径）。
+    /// 控制端不解释它，只原样发回去
+    #[n(0)]
+    pub id: String,
+    /// 显示用的名字（`CFBundleDisplayName` / `CFBundleName`，都没有就用 `.app` 的文件名）
+    #[n(1)]
+    pub name: String,
+    /// 在磁盘上的位置（控制端排序、搜索时也用得上）
+    #[n(2)]
+    pub path: String,
+}
+
 #[derive(Encode, Decode, Debug, Clone, PartialEq, Eq)]
 pub struct DirectOffer {
     /// 第几轮（被控端发起，从 1 开始；控制端回答时照抄）
@@ -370,7 +401,8 @@ impl HostMsg {
             | HostMsg::PathReport(_)
             | HostMsg::Mic { .. }
             | HostMsg::Privacy { .. }
-            | HostMsg::MuteLocal { .. } => SessionLane::Control,
+            | HostMsg::MuteLocal { .. }
+            | HostMsg::Apps { .. } => SessionLane::Control,
         }
     }
 }
@@ -898,6 +930,17 @@ pub enum ControllerMsg {
         #[n(0)]
         on: bool,
     },
+    /// 要一份被控端上的应用列表（见模块说明的"App 资源库"）。被控端回 [`HostMsg::Apps`]；
+    /// 这个平台还列不出来（Windows / Linux 还没做）就回空的，控制端显示"什么都没有"
+    #[n(18)]
+    Apps,
+    /// 让被控端启动一个应用，`id` 是 [`AppEntry::id`] 原样回传。被控端找不到就不启动，也不回执
+    /// （下一次 [`ControllerMsg::Apps`] 还能看到它）
+    #[n(19)]
+    LaunchApp {
+        #[n(0)]
+        id: String,
+    },
 }
 
 impl ControllerMsg {
@@ -918,7 +961,9 @@ impl ControllerMsg {
             | Self::Unlock { .. }
             | Self::Viewport { .. }
             | Self::Adaptive { .. }
-            | Self::MuteLocal { .. } => SessionLane::Control,
+            | Self::MuteLocal { .. }
+            | Self::Apps
+            | Self::LaunchApp { .. } => SessionLane::Control,
         }
     }
 }
