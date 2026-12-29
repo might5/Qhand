@@ -180,6 +180,8 @@ pub enum Request {
     /// 启动本机上的一个应用（`id` 是 `qhand_proto::session::AppEntry::id`，控制端原样回传的）。
     /// 找不到、系统不愿意：什么也不做
     LaunchApp(String),
+    /// 要一个应用的图标（`id` 同上）。回 `HostMsg::AppIcon`：取不到时图标是空的，也会回
+    AppIcon(String),
 }
 
 /// 一次解锁请求（[`Request::Unlock`]）

@@ -280,6 +280,7 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
         ControllerMsg::Adaptive { on } => Request::Adaptive(on),
         ControllerMsg::Apps => Request::Apps,
         ControllerMsg::LaunchApp { id } => Request::LaunchApp(id),
+        ControllerMsg::AppIcon { id } => Request::AppIcon(id),
         ControllerMsg::MuteLocal { on } => Request::MuteLocal(on),
         ControllerMsg::Unlock { password, submit } => {
             Request::Unlock(UnlockRequest { password, submit })

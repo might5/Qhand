@@ -243,6 +243,13 @@ pub enum SessionEvent {
     Apps {
         list: Vec<qhand_proto::session::AppEntry>,
     },
+    /// 一个应用的图标（回答 [`crate::controller::Controller::app_icon`]）：`id` 原样带回，
+    /// `png` 是 128×128 的 PNG（按 base64 给，见 `SessionEvent::Wallpaper` 的说明）。
+    /// 没有图标时是 `null`：界面用名字的首字母顶着，别当没回再问一遍
+    AppIcon {
+        id: String,
+        png: Option<String>,
+    },
     /// 会话开始了。`codecs` / `actions` 里只有本机认识的；本机不认识的平台（对方的版本更新）报成 `linux`。
     /// `current`：第 0 路画面是哪个显示器；`shown`：每一路画面是哪个显示器（见 [`SessionEvent::Displays`]）；
     /// `max_streams`：对方最多能同时发几路画面（同时看几个显示器，至少 1）
@@ -756,6 +763,13 @@ pub(super) async fn run(
                 HostMsg::Notice(None) => debug!(sid, "skipping a notice from a newer host"),
                 HostMsg::Apps { list } => {
                     let _ = out.event(SessionEvent::Apps { list });
+                }
+                HostMsg::AppIcon { id, png } => {
+                    // 图标也是按 base64 给界面（理由同壁纸）
+                    let _ = out.event(SessionEvent::AppIcon {
+                        id,
+                        png: png.map(|png| base64::prelude::BASE64_STANDARD.encode(png)),
+                    });
                 }
                 HostMsg::Wallpaper { image } => {
                     // 界面按 base64 收：JSON 里传字节数组又大又慢

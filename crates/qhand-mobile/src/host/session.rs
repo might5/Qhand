@@ -218,6 +218,9 @@ impl Platform for Phone {
             Request::MuteLocal(_) => {}
             // 手机的桌面（屏幕）大小由系统定，不跟着控制端变：自适应分辨率只在被控端是电脑时有用
             Request::Viewport { .. } => {}
+            // 手机的桌面应用由系统管：控制端在手机被控时不显示"应用"这一页（见 SessionView），
+            // 不会问清单、不会要图标、也不会让这边开应用。真收到了就当没听见
+            Request::Apps | Request::LaunchApp(_) | Request::AppIcon(_) => {}
             // 手机被控端不解锁屏幕：回"不支持"，别让控制端一直等
             Request::Unlock(_) => self.out.send(&HostMsg::Notice(Some(Notice::UnlockResult {
                 ok: false,

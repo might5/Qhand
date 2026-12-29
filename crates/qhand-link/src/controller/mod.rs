@@ -306,6 +306,12 @@ pub enum Command {
         sid: u32,
         id: String,
     },
+    /// 要一个应用的图标（见 `qhand_proto::session` 的"App 资源库"），`id` 同上：答案从
+    /// [`SessionEvent::AppIcon`] 回来。界面看到哪几个才要哪几个
+    AppIcon {
+        sid: u32,
+        id: String,
+    },
     /// 把界面复制的文本发给被控端（网页版、Android：剪贴板由界面自己读）。走大块通道，网络慢、
     /// 前面还排着好几次没发完时丢掉这一次
     Clipboard {
@@ -362,6 +368,7 @@ impl Command {
             | Command::MuteLocal { sid, .. }
             | Command::Apps { sid }
             | Command::LaunchApp { sid, .. }
+            | Command::AppIcon { sid, .. }
             | Command::Clipboard { sid, .. }
             | Command::ClipboardSync { sid, .. }
             | Command::ClipboardCleared { sid }
@@ -976,6 +983,7 @@ impl ControllerService {
             Command::MuteLocal { sid, on } => (sid, ControllerMsg::MuteLocal { on }),
             Command::Apps { sid } => (sid, ControllerMsg::Apps),
             Command::LaunchApp { sid, id } => (sid, ControllerMsg::LaunchApp { id }),
+            Command::AppIcon { sid, id } => (sid, ControllerMsg::AppIcon { id }),
             Command::Unlock {
                 sid,
                 password,
@@ -1192,6 +1200,11 @@ impl ControllerService {
     /// 让对方打开一个应用（`id` 见 [`SessionEvent::Apps`]）
     pub fn launch_app(&self, sid: u32, id: impl Into<String>) -> Result<(), Problem> {
         self.send(sid, ControllerMsg::LaunchApp { id: id.into() })
+    }
+
+    /// 要一个应用的图标（`id` 见 [`SessionEvent::Apps`]）：答案从 [`SessionEvent::AppIcon`] 回来
+    pub fn app_icon(&self, sid: u32, id: impl Into<String>) -> Result<(), Problem> {
+        self.send(sid, ControllerMsg::AppIcon { id: id.into() })
     }
 
     /// 断开会话（[`Command::Disconnect`]）

@@ -149,7 +149,10 @@
 //!   控制端自己按名字、路径搜索；
 //! * 点开时控制端发 [`ControllerMsg::LaunchApp`]，`id` 用 [`AppEntry::id`]，被控端在这台机器上打开它。
 //!   打不开（找不到、系统不愿意）时被控端什么也不发：列表还在，再点一次还是这样；
-//! * 列表是被控端每次问了才扫一遍（不缓存），刚装的也能列出来。图标暂时不发，控制端用名字的首字母顶着。
+//! * 列表是被控端每次问了才扫一遍（不缓存），刚装的也能列出来。
+//! * 图标不跟着列表发（几百个图标乘几十 KB，一次好几 MB，白占带宽），看到哪个才要哪个：控制端发
+//!   [`ControllerMsg::AppIcon`]，被控端回 [`HostMsg::AppIcon`]，一张 128×128 的 PNG（十几 KB，走大块通道）。
+//!   取不到图标时回空的，控制端拿名字的首字母顶着，也不会再问第二遍。
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -268,6 +271,16 @@ pub enum HostMsg {
     Apps {
         #[n(0)]
         list: Vec<AppEntry>,
+    },
+    /// 一个应用的图标（见模块说明的"App 资源库"）：回答 [`ControllerMsg::AppIcon`]，`id` 原样回传。
+    /// `png` 是 128×128 的 PNG（走大块通道）；这个应用没有图标、这个平台还取不出来时为 `None`，
+    /// 控制端就用名字的首字母顶着、不再问
+    #[n(32)]
+    AppIcon {
+        #[n(0)]
+        id: String,
+        #[n(1)]
+        png: Option<Vec<u8>>,
     },
 }
 
@@ -388,7 +401,9 @@ impl HostMsg {
             HostMsg::Files(Some(m)) => m.lane(),
             HostMsg::CursorImage { .. }
             | HostMsg::Clipboard { .. }
-            | HostMsg::Wallpaper { .. } => SessionLane::Bulk,
+            | HostMsg::Wallpaper { .. }
+            // 图标是一张图（十几 KB，比控制通道单条的上限大），走大块通道
+            | HostMsg::AppIcon { .. } => SessionLane::Bulk,
             HostMsg::Files(None) => SessionLane::Control,
             HostMsg::Hello(_)
             | HostMsg::Displays { .. }
@@ -941,6 +956,13 @@ pub enum ControllerMsg {
         #[n(0)]
         id: String,
     },
+    /// 要一个应用的图标（见模块说明的"App 资源库"）：`id` 是 [`AppEntry::id`] 原样回传，
+    /// 被控端回 [`HostMsg::AppIcon`]。没有图标时回空的（不会不回）
+    #[n(20)]
+    AppIcon {
+        #[n(0)]
+        id: String,
+    },
 }
 
 impl ControllerMsg {
@@ -963,7 +985,8 @@ impl ControllerMsg {
             | Self::Adaptive { .. }
             | Self::MuteLocal { .. }
             | Self::Apps
-            | Self::LaunchApp { .. } => SessionLane::Control,
+            | Self::LaunchApp { .. }
+            | Self::AppIcon { .. } => SessionLane::Control,
         }
     }
 }
