@@ -312,6 +312,19 @@ final class AppModel {
         connectingLan = nil
     }
 
+    #if DEBUG
+    /// 开发用：不连接也把会话页摆出来（`-QhandDockPreview 1`），用来截图核对 Dock 摆在哪
+    ///
+    /// 没有画面（phase 还是 idle），但 Dock、过场、安全区、画面让位都是真的那一套布局，
+    /// 量 Dock 与首页标签栏对不对得齐就靠它 —— 不用真连一台被控端，也就不会去搬谁的窗口
+    func previewSessionForLayout() {
+        let s = RemoteSession(app: self, code: "000000", resume: nil, hostKey: nil, pairing: nil)
+        session = s
+        showingSession = true
+        DispatchQueue.main.async { [self] in SessionPresenter.sync(self) }
+    }
+    #endif
+
     /// 链接：`qhand://connect/123456?pairing=654321`（分享控制码时可以发这样的链接，点一下就连）
     func open(_ url: URL) {
         guard url.scheme == "qhand", url.host == "connect" || url.host == "c" else { return }

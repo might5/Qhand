@@ -174,17 +174,14 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private let keyField = KeyField()
     private let keyboard = KeyboardState()
     private let game = GameLayerView()
-    private let menuButton = FloatingMenuButton()
-    /// 悬浮球的浮层（球旁边那一列按钮和二级面板），点球才加进来，收起就整个拿掉
+    /// 悬浮球的位置与半径（浮层贴着 Dock 右端那颗合并按钮展开）
     private let orbAnchor = OrbAnchor()
-    /// 悬浮菜单浮层。**进会话就建好、一直活着**（关着时透明 + `isHidden`）：点球只是把它亮出来。
-    /// 以前是点球时才 `UIHostingController(...)` 现建，SwiftUI 树 + 液态玻璃首帧渲染都要现做，
-    /// 那一段就是「菜单弹出来要等一下、不跟手」的主要来源。
+    /// 功能面板浮层（原来点悬浮球才开的那张卡片）。**进会话就建好、一直活着**：关着时透明，
+    /// 打开只是把它亮出来 —— 现建 SwiftUI 树 + 液态玻璃首帧渲染那一下就是「菜单出来要等一下」的来源。
+    /// 现在的入口是 Dock 右端那颗合并按钮（Mac 长按 / 其它设备短按）
     private var orbHost: UIHostingController<OrbToolbar>?
     /// 浮层现在是不是开着：`orbHost` 常驻之后，开没开不能再拿它判断
     private var orbOpen = false
-    /// 进菜单之前药丸是不是展开着：是的话菜单收起后还原（菜单面板和药丸同时出现会叠在一起）
-    private var pillBeforeMenu = false
     private var overlayHost: UIHostingController<SessionOverlay>!
     /// 底部 Dock（快捷键 + 应用资源库）。**占着画面下方一条**，不是浮在上面的悬浮层：
     /// 它占掉的高度在 `availableRect()` 里从画面可用区扣掉，被控端那块屏按新比例走
@@ -192,6 +189,11 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     /// Dock 那块的位置容器：`UIHostingController` 的根视图背景默认不透明、还会自己吃手势，
     /// 套一层透明的壳，只把 Dock 自己的范围交给它
     private let dockContainer = DockPassView()
+    /// 横屏左侧那条「只报数」的玻璃条（时间 / 电量 / 帧率 / 延时）：位置、厚度、长度全跟右侧 Dock
+    /// 对称。竖屏不显示 —— 竖屏有系统状态栏，不用自己画
+    private var statusRailHost: UIHostingController<SessionStatusRail>!
+    private let statusRailContainer = DockPassView()
+    /// 帧率 / 延时胶囊：画面上自己一层（能拖、能钉在状态栏那一行）
     /// 当前 Dock 总厚度（竖屏是高度、横屏是宽度），`0` 表示 Dock 关着
     private var dockHeight: CGFloat = 0
     /// Dock 与屏幕边缘、Dock 与画面之间那条缝，横竖屏共用同一个值 —— 位置规则统一
@@ -310,8 +312,8 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .fullScreen
         // 会话页是全屏呈现的，模态呈现时默认沿用「是谁呈现的」那套外观 —— 关掉它，
-        // 上面 `prefersStatusBarHidden` / `preferredStatusBarStyle` 才会由本控制器说了算
-        // （这个属性是可读写的，只能赋值，不能像上面那两条一样 override）
+        // 上面的 `preferredStatusBarStyle` 才会由本控制器说了算
+        // （这个属性是可读写的，只能赋值，不能像它一样 override）
         modalPresentationCapturesStatusBarAppearance = true
         // 报给被控端的分辨率，取这界面里画面真正摆着的那块（见 `availableRect()`）
         session.viewportSource = { [weak self] in
@@ -323,12 +325,6 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     required init?(coder: NSCoder) { fatalError() }
 
-    /// 状态栏显示系统原生内容（时间、信号、电量）
-    ///
-    /// 以前会话页把状态栏整个藏掉，头顶就成了一条黑边 —— 用户看不见时间 / 电量，也不知道
-    /// 现在有没有网。现在按系统原样显示：`false` + 深色内容（会话页背景是深的，白字才看得清）。
-    /// 状态栏占的那块由 `availableRect()` 让开（顶部安全区里已经有它的高度），画面不会被它压住。
-    override var prefersStatusBarHidden: Bool { false }
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
     override var prefersHomeIndicatorAutoHidden: Bool { true }
     override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { .all }
@@ -415,26 +411,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         keyField.inputAccessoryView = accessory.view
         view.addSubview(keyField)
 
-        menuButton.onTap = { [weak self] in self?.toggleOrb() }
-        menuButton.onDragEnd = { [weak self] in self?.closeOrb() }
-        // 双击浮标开键盘（设置里那一项，和 Android `Settings.doubleTapKeyboard` 同一项）：
-        // 这一项关着 → 单击**立刻**开菜单（零等待）；开着 → 单击挂起一个很短的判定窗口，窗口内再点一下算双击开 / 收键盘
-        menuButton.doubleTapKeyboard = { [weak self] in self?.app.settings.doubleTapKeyboard ?? false }
-        menuButton.onDoubleTap = { [weak self] in
-            guard let self else { return }
-            if self.orbOpen { self.closeOrb() }
-            self.toggleKeyboard()
-        }
-        // 球上的实时数字：帧率 / 延时直接取会话里现成的统计（被控端每秒推的 stats），不另算一套；
-        // 没连上或还没有统计就回 nil，球保持圆形不展开
-        menuButton.metrics = { [weak self] in
-            guard let s = self?.session, s.phase == .live, let st = s.stats else { return nil }
-            return OrbMetrics(fps: st.fps, rttMs: st.rttMs)
-        }
-        view.addSubview(menuButton)
-        // 球的玻璃底（和悬浮菜单卡片同一套）：需要父控制器接管 UIHostingController
-        menuButton.installGlass(in: self)
-        // 浮层现在就建好（透明、隐藏）：点球那一下不用再等 SwiftUI 建树和玻璃首帧
+        // 功能面板现在就建好（透明）：打开时不用再等 SwiftUI 建树和玻璃首帧
         installOrb()
 
         // 会话里需要人点一下的提示（例如对方发来文件、点「保存到文件」）用系统 `.alert`：
@@ -467,16 +444,24 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         // Dock 永远横排贴底：横屏也只转按钮方向，位置不动
         dockState.vertical = false
         dockHost = UIHostingController(rootView: SessionDock(
+            app: app,
             session: session,
             actions: DockActions(
                 keyboard: { [weak self] in self?.setKeyboard(true) },
                 fit: { [weak self] in self?.fitScreen() },
+                // 「窗口满屏」：和 ⌘⇧F、设置页那个开关同一条路（写回连接默认 + 立刻告诉对方）
+                fill: { [weak self] in self?.toggleFillWindows() },
                 // 旋转是 iPhone 专有动作（iPad 跟随系统横竖屏），拿不到就传 nil，Dock 自己去灰
                 rotate: UIDevice.current.userInterfaceIdiom == .phone ? { [weak self] in self?.rotate() } : nil,
                 files: { [weak self] in self?.pickFiles() },
                 rebuild: { [weak self] in self?.rebuildCapture() },
                 minimize: { [weak self] in self?.app.showingSession = false },
-                nextDisplay: { [weak self] in self?.cycleDisplay() }
+                nextDisplay: { [weak self] in self?.cycleDisplay() },
+                // 功能面板（原来点悬浮球开的那张卡片）：由 Dock 右端那颗合并按钮开合
+                feature: { [weak self] open in
+                    guard let self else { return }
+                    if open { self.openOrb() } else { self.closeOrb() }
+                }
             ),
             onPanel: { [weak self] open in self?.dockPanelChanged(open) },
             host: dockState
@@ -487,6 +472,17 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         addChild(dockHost)
         dockContainer.addSubview(dockHost.view)
         dockHost.didMove(toParent: self)
+
+        // 横屏左侧那条只报数的玻璃条：跟 Dock 一样套一层透明壳（玻璃之外的空白放给画面）
+        statusRailContainer.backgroundColor = .clear
+        statusRailContainer.isHidden = true
+        view.addSubview(statusRailContainer)
+        statusRailHost = UIHostingController(rootView: SessionStatusRail(session: session, host: dockState))
+        statusRailHost.view.backgroundColor = .clear
+        statusRailHost.safeAreaRegions = []
+        addChild(statusRailHost)
+        statusRailContainer.addSubview(statusRailHost.view)
+        statusRailHost.didMove(toParent: self)
 
         turnHost = UIHostingController(rootView: TurnOverlay(state: turnUI))
         turnHost.view.backgroundColor = .clear
@@ -539,6 +535,12 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         NotificationCenter.default.addObserver(self, selector: #selector(resignActive), name: UIApplication.willResignActiveNotification, object: nil)
         GCMouse.mice().forEach(setupMouse)
 
+        // 横屏两个方向互翻（挖孔从左换到右）时窗口尺寸不变、安全区左右又对称（68 / 68），
+        // UIKit 不会再走一遍 layout —— Dock 就留在原来那一侧，正好压在挖孔上。
+        // 这里跟一手设备方向：一变就再要一次布局，Dock / 状态条按新的挖孔侧归位。
+        UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+        NotificationCenter.default.addObserver(self, selector: #selector(deviceTurned), name: UIDevice.orientationDidChangeNotification, object: nil)
+
         observe { [weak self] in self?.sessionChanged() }
         observe { [weak self] in self?.gameChanged() }
         // 设置改了（操作方式、本机光标…）：当前这次连线立刻按新的来
@@ -554,6 +556,24 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         if UserDefaults.standard.bool(forKey: "QhandNoTips") { app.settings.tipsShown = true }
         if UserDefaults.standard.bool(forKey: "QhandSelfTest") { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.selfTest() } }
         if UserDefaults.standard.bool(forKey: "QhandOpenMenu") { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.openOrb() } }
+        // 开发用：-QhandRotate landscapeLeft/landscapeRight/portrait 直接把界面摆到指定方向
+        // （DeviceHub 的旋转菜单在自动化里有时不生效，靠这条摆到要验证的方向）
+        if let o = UserDefaults.standard.string(forKey: "QhandRotate") {
+            let mask: UIInterfaceOrientationMask = o == "landscapeLeft" ? .landscapeLeft
+                : o == "landscapeRight" ? .landscapeRight
+                : o == "portrait" ? .portrait : .landscape
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                guard let self else { return }
+                AppDelegate.orientationLock = mask
+                self.setNeedsUpdateOfSupportedInterfaceOrientations()
+                self.view.window?.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in }
+                DispatchQueue.main.async {
+                    AppDelegate.orientationLock = .all
+                    self.setNeedsUpdateOfSupportedInterfaceOrientations()
+                }
+                Log.info("debug rotate -> \(o)")
+            }
+        }
         if UserDefaults.standard.bool(forKey: "QhandGame") { app.games.setEnabled(session.code, true) }
         if UserDefaults.standard.bool(forKey: "QhandKeyboard") { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.setKeyboard(true) } }
         if UserDefaults.standard.bool(forKey: "QhandEditGame") {
@@ -743,12 +763,8 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         // 等画面时（live 但一帧都没来）这层只剩一个转圈，却在球的上面，会把悬浮球整块吃掉：
         // 表现为点球没反应、也开不出菜单取消连接。这层没有可点的东西，直接让触摸穿透。
         overlayHost.view.isUserInteractionEnabled = !live
-        menuButton.isHidden = !live
         if !live {
             closeOrb()
-            // 掉线了数据就没了：别留一个空药丸
-            pillBeforeMenu = false
-            menuButton.setExpanded(false, animated: false)
         }
     }
 
@@ -773,18 +789,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         turnVeil.frame = b
         game.frame = availableRect()
         game.setNeedsLayout()
-        // 球的可用区：左右按手机物理屏幕边缘算（只留 3pt），上下仍避开状态栏与底部手势条。
-        // Dock 在哪一侧就从哪一侧让开 —— 竖屏让底部高度，横屏让右侧宽度，球不会停在 Dock 上
-        var ballArea = b
-        ballArea.origin.y = view.safeAreaInsets.top
-        // Dock 现在横竖屏都在底部，球就从底部让开那一条（不再按横屏让右侧让）
-        ballArea.size.height = max(b.height - view.safeAreaInsets.top - view.safeAreaInsets.bottom
-                                   - dockReserve, 1)
-        menuButton.layoutIn(ballArea)
-        if let orb = orbHost {
-            orb.view.frame = b
-            syncOrbAnchor()
-        }
+        if let orb = orbHost { orb.view.frame = b }
         // 提示条：位置跟着安全区，尺寸按「限宽之后」量。
         // 以前高度取 intrinsicContentSize —— 那是内容**不限宽**时的高度。被手机宽度压窄之后文本要换行、
         // 行数变多、真实高度比它高，下面那截落在 hosting view 的 frame 外面，UIKit 不往 frame 外传触摸：
@@ -804,15 +809,24 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         bannerHost.view.frame = CGRect(x: (b.width - w) / 2, y: insets.top + 8, width: w, height: h)
         layoutDock(b)
         layoutVideo()
+        // 浮层贴的是 Dock 右端那颗合并按钮：要等 Dock 摆完才知道它在哪，所以锚点放在这里刷
+        if orbHost != nil { syncOrbAnchor() }
+        // 胶囊能拖到任意位置（包括压到状态栏那一行），所以给它的范围是整块屏幕
         dumpLayout(b)
         // 方向真的翻过来了（不是键盘、不只是尺寸变了）才播一遍过场
         turnIfNeeded(b.width > b.height)
     }
 
+    /// 设备方向变了（横屏两个方向互翻也算）：界面方向这帧未必已经落地，下一帧再要一次布局
+    @objc private func deviceTurned() {
+        DispatchQueue.main.async { [weak self] in self?.view.setNeedsLayout() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.view.setNeedsLayout() }
+    }
+
     private func dumpLayout(_ b: CGRect) {
         let insets = view.safeAreaInsets
-        let line = String(format: "land=%d insets=(%.1f,%.1f,%.1f,%.1f) bounds=(%.1f,%.1f,%.1f,%.1f) dock=(%.1f,%.1f,%.1f,%.1f) avail=(%.1f,%.1f,%.1f,%.1f) game=(%.1f,%.1f,%.1f,%.1f) video=(%.1f,%.1f,%.1f,%.1f) vidsz=%@\n",
-            landscape ? 1 : 0, insets.top, insets.left, insets.bottom, insets.right,
+        let line = String(format: "land=%d iso=%@ insets=(%.1f,%.1f,%.1f,%.1f) bounds=(%.1f,%.1f,%.1f,%.1f) dock=(%.1f,%.1f,%.1f,%.1f) avail=(%.1f,%.1f,%.1f,%.1f) game=(%.1f,%.1f,%.1f,%.1f) video=(%.1f,%.1f,%.1f,%.1f) vidsz=%@\n",
+            landscape ? 1 : 0, islandOnLeft ? "L" : "R", insets.top, insets.left, insets.bottom, insets.right,
             b.minX, b.minY, b.width, b.height,
             dockContainer.frame.minX, dockContainer.frame.minY, dockContainer.frame.width, dockContainer.frame.height,
             availableRect().minX, availableRect().minY, availableRect().width, availableRect().height,
@@ -840,6 +854,15 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     ///
     /// 位置由 `availableRect()` 反推 —— 画面让出 `dockReserve` 之后的底边就是 Dock 的上沿，
     /// 这样 Dock 永远挨着画面，不会出现「画面缩小了、下面却空一条」。
+    /// 横屏时灵动岛（物理挖孔）在屏幕哪一侧
+    ///
+    /// 挖孔贴在设备原来那条顶边上，横屏后落在某一侧的垂直中段。界面朝右转（`.landscapeRight`）
+    /// 时原来那条顶边转到屏幕左侧，挖孔就落在左边；朝左转则落在右边
+    private var islandOnLeft: Bool {
+        guard let o = view.window?.windowScene?.interfaceOrientation else { return true }
+        return o == .landscapeRight
+    }
+
     private func layoutDock(_ b: CGRect) {
         // 键盘弹起来时 Dock 收掉：屏幕上能站人的地方只剩键盘上面那一块，Dock 留在原位会被键盘
         // 整个盖住（等于白占一块布局），抬到键盘上方又会压住刚让上来的输入框。打字时就用系统
@@ -850,26 +873,120 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             return
         }
         dockContainer.isHidden = false
-        // Dock 永远横排、永远贴屏幕底部正中间 —— 横屏也一样。
-        // 以前横屏把 Dock 转成竖条贴右边，理由是「转屏就是整块屏幕转 90°」；
-        // 但手机横过来之后用户的眼睛还是横着看，右侧那根竖条既不好点、位置也跟竖屏对不上。
-        // 现在横竖屏共用同一套规则：底部居中、离两边都留白、离 Home 条一道缝。
-        dockState.vertical = false
+        // 朝向跟着屏幕转：竖屏 Dock 是贴底的一条横排，横屏就按「整块屏转了 90°」处理 ——
+        // 同一条 Dock 跟着转成贴**右侧**的竖排。位置也照转：竖屏离屏幕底 21pt，
+        // 转过来就是离屏幕右 21pt；竖屏长度是「短边扣两边各 21pt」（402 → 360），
+        // 转过来还是这个长度，竖着居中。所以横屏看到的是**一模一样的那条 Dock**，
+        // 只是跟着屏幕躺倒了，不是另一套尺寸、也不是另一个位置
+        dockState.vertical = landscape
+        // 横屏时灵动岛（物理挖孔）占住某一侧：功能 Dock 一律让到另一侧，否则挖孔压住按钮
+        dockState.dockOnLeft = landscape && !islandOnLeft
         let insets = view.safeAreaInsets
+        // 那条只报数的状态条恒在 Dock 的另一侧（= 挖孔那一侧），竖屏自己收起来
+        layoutStatusRail(b, insets: insets)
+        // 离贴边那一侧的距离：竖屏是离底，横屏是离右，横竖屏同一个数（见 `dockBottomGap`）
+        let gap = dockBottomGap(insets)
+        if landscape {
+            // 竖条的厚度（= 竖屏时的高度）：Dock 条 + 面板展开时向左长出去的那一块。
+            // 面板浮在画面上，`dockReserve` 不随面板变
+            let thick = dockReserve + (dockPanelOpen ? SessionDock.panelBlockWidth : 0)
+            dockHeight = thick
+            // 长度：跟竖屏那条一样长，两端各留 `dockSideGap`，中间那道 12pt 的内缩由容器补齐；
+            // 屏高比它短时（矮屏机型）才收，别溢出屏幕
+            let barLen = min(b.width, b.height) - 2 * (gap - SessionDock.glassInsetSide)
+            let len = min(max(barLen, 240), b.height)
+            // 贴边那一侧的内缩是 `SessionDock.glassInsetBottom`（竖排时贴在玻璃的贴边侧），
+            // 容器比目标位置再往外 6pt，玻璃贴边沿才正好落在 21pt
+            let x: CGFloat
+            if dockState.dockOnLeft {
+                // 挖孔在右 → Dock 贴左
+                x = b.minX + (gap - SessionDock.glassInsetBottom)
+            } else {
+                let right = b.maxX - (gap - SessionDock.glassInsetBottom)
+                x = max(right - thick, b.minX)
+            }
+            dockContainer.frame = CGRect(x: x,
+                                         y: b.midY - len / 2,
+                                         width: thick, height: len)
+            dockHost.view.frame = dockContainer.bounds
+            return
+        }
         // 玻璃自己那一块（Dock 条 + 面板）。面板展开时容器朝上长一块，玻璃跟着长，
         // 但**画面不参与**：多出来的这块浮在画面上（`dockReserve` 不随面板变）
         let panelBlock = SessionDock.panelBlockHeight
         let glass = dockReserve + (dockPanelOpen ? panelBlock : 0)
         dockHeight = glass
-        // 宽度：不铺满整屏，居中一块 —— 左右各留一道 `dockEdge`（跟画面那套让位同一个数），
-        // 再按 0.80 收一次，收出参考图那种「浮在底部的一颗胶囊」的比例
-        let side = max(insets.left, dockEdge) + max(insets.right, dockEdge)
-        let room = max(b.width - side, 1)
-        let w = min(max(room * 0.80, 240), b.width)
-        let bottom = b.maxY - max(insets.bottom, homeBarFallback)
+        // 宽度：左右边界跟首页那条标签栏**对齐** —— 从胶囊左沿到搜索钮右沿那一整块，
+        // 两边各 `dockSideGap`（iPhone 18 Pro 竖屏量出来：胶囊左沿 21pt、搜索钮右沿 21.3pt）。
+        // 玻璃自己还往里缩一圈（`SessionDock.glassInsetSide`），容器要往外补回来：
+        // 不补的话算出来的是**容器**的 21pt，玻璃实际落在 33pt，看着就是窄一圈、没对齐
+        //
+        // **横屏不换位置、也不拉长**：Dock 的长度按**屏幕短边**算（竖屏 402pt → 360pt 宽），
+        // 横屏短边还是 402pt，算出来还是 360pt 宽，水平居中、底边还是 21pt —— 屏幕只是转了
+        // 90°，Dock 站在原地没动。以前按 `b.width` 算，横屏一过就拉成 832pt 长条，
+        // 键位全挤到左边、右边空一大截，等于换了个 Dock
+        let side = 2 * (dockSideGap - SessionDock.glassInsetSide)
+        let barWidth = min(b.width, b.height) - side
+        let w = min(max(barWidth, 240), b.width)
+        // 底边跟首页那条系统标签栏对齐（见 `dockBottomGap`）：容器底边要比目标位置**再往下** 6pt，
+        // 玻璃底部那道内缩（`SessionDock.glassInsetBottom`）补掉之后，玻璃底边才正好落在 21pt
+        let bottom = b.maxY - (dockBottomGap(insets) - SessionDock.glassInsetBottom)
         dockContainer.frame = CGRect(x: b.midX - w / 2, y: max(bottom - glass, b.minY), width: w, height: glass)
         dockHost.view.frame = dockContainer.bounds
     }
+
+    /// 横屏左侧那条「只报数」的玻璃条：**与右侧 Dock 完全对称**
+    ///
+    /// 同样距边 21、同样厚 44、同样长（短边扣两端各 21 → 360）、同样垂直居中，左右各一条，
+    /// 远程画面正好夹在中间。竖屏不显示 —— 竖屏有系统状态栏，不用自己画。
+    ///
+    /// 条里固定的那道断口由 `SessionStatusRail` 自己留着（横屏时灵动岛恒在侧边垂直中段，
+    /// 中间常年空出来就能躲开左右两个方向），这边只管把它摆成与右侧 Dock 对称的那一条。
+    private func layoutStatusRail(_ b: CGRect, insets: UIEdgeInsets) {
+        // 与 Dock 同进同退：Dock 收起、键盘弹起来的时候也收掉，别单独留一条在空中
+        guard landscape, DockStore.shown, !dockContainer.isHidden else {
+            statusRailContainer.isHidden = true
+            return
+        }
+        statusRailContainer.isHidden = false
+        let gap = dockBottomGap(insets)
+        // 长度跟 Dock 竖条一模一样：短边扣两端各 21，再把玻璃那道 12pt 内缩补回来
+        let barLen = min(b.width, b.height) - 2 * (gap - SessionStatusRail.glassInsetSide)
+        let len = min(max(barLen, 240), b.height)
+        // 玻璃那一侧的边沿落在灵动岛边沿那条 11pt 线上（不按 Dock 的 21pt），
+        // 厚度也用相机区的 36.67 —— 玻璃与挖孔同宽、同一列，中间那段断口正好让给挖孔。
+        // 容器再把 `SessionStatusRail` 自己那道 12pt 内缩补回来。
+        // 状态条恒在功能 Dock 的另一侧，也就是恒在挖孔那一侧
+        let thick = SessionStatusRail.glassThickness + SessionStatusRail.glassInsetSide
+        let inset = SessionStatusRail.islandInset - SessionStatusRail.glassInsetSide
+        let x = dockState.dockOnLeft ? b.maxX - thick - inset : b.minX + inset
+        statusRailContainer.frame = CGRect(x: x,
+                                          y: b.midY - len / 2,
+                                          width: thick, height: len)
+        statusRailHost?.view.frame = statusRailContainer.bounds
+    }
+
+    /// Dock 条左右留白：**与首页那条标签栏左右对齐，已定稿**
+    ///
+    /// 首页量出来是左边 21pt（胶囊左沿）、右边 21.3pt（搜索钮右沿）——整块从胶囊左沿到搜索钮右沿，
+    /// Dock 的左右边界就落在这一对线上（竖屏 402pt 宽 → Dock 360pt）
+    private let dockSideGap: CGFloat = 21
+
+    /// Dock 条底边距屏幕底的距离：**横竖屏同一个位置，已定稿，别再动**
+    ///
+    /// 首页的标签栏（远程 / 附近）是系统 `TabView` 画的浮动胶囊，量下来底边距屏幕底 20.7pt、
+    /// 胶囊高 62pt（iPhone 18 Pro，安全区 34pt）——也就是系统把安全区往上收了 13pt。
+    /// 所以竖屏是「安全区 34 - 13 = 21」。
+    ///
+    /// **横屏也取 21，不按横屏安全区（只有 21pt，减 13 就剩 8）再降**：屏幕只是转了 90°，
+    /// 底边这条线的位置没变，转个方向 Dock 就往下沉 13pt 属于「换了一套位置」。
+    /// 取两者较大的那个：机型安全区比 34 还大时（真机分屏、iPad）仍按系统的让位走
+    private func dockBottomGap(_ insets: UIEdgeInsets) -> CGFloat {
+        max(dockBottomGapBase, insets.bottom - 13)
+    }
+
+    /// 底边基准：首页系统标签栏实测落点（20.7pt，取整 21），横竖屏共用
+    private let dockBottomGapBase: CGFloat = 21
 
     /// Dock 里的面板开合了：面板**浮在画面上**，画面尺寸、比例一律不动
     ///
@@ -906,9 +1023,37 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         // 横竖屏同一套：上边让开状态栏/灵动岛，下边依次让开 Home 条 + Dock + 一道 `edge` 的缝，
         // 左右让开安全区 —— 转屏只是宽高互换，规则不变
         let top = max(insets.top, dockEdge) + systemGap
-        let bottom = max(insets.bottom, homeBarFallback)
-        // 横竖屏同一套：上边让开状态栏/灵动岛，下边让开 Home 条 + Dock 那一条 + 一道缝，
-        // 左右让开安全区。Dock 现在横竖屏都在底部，所以底下这一笔横屏也要扣
+        // 底下这一笔跟 Dock 一起走：Dock 显示时按它的底距算（和首页标签栏同一个位置，见 `dockBottomGap`），
+        // 再由下面减掉 Dock 那一条和一道缝，画面下沿就永远贴着 Dock 上沿；Dock 收起来时只让开 Home 条
+        let bottom = DockStore.shown && !dockContainer.isHidden
+            ? dockBottomGap(insets)
+            : max(insets.bottom, homeBarFallback)
+        // 横屏：整块屏转了 90°，可用区也照竖屏**原样转置**一份 ——
+        // 竖屏让开顶部那段（灵动岛 + 一道呼吸位，70pt）转过来是让开左边，
+        // 竖屏让开底部那段（Dock 21 + 78 + 12 = 111pt）转过来是让开右边，
+        // 竖屏左右贴边（安全区 0）转过来是上下贴边。所以横屏画面 = 竖屏画面的转置，
+        // 宽高、比例、留白全都对得上。
+        //
+        // 这里**不能再减 `insets.right`**：那段右侧安全区（62pt）本来就落在 Dock 那 111pt 里，
+        // 两边一加就是双扣 —— 画面会被削成 639pt 宽，跟竖屏转置过来的 693pt 差 54pt，
+        // 横屏看着就是「画面小了一圈、右边还空一大条」
+        if landscape {
+            // Dock 换到左边时这一整套镜像：让位那条改到左边，右边只让安全区。
+            // 这里自己算侧别、不读 `dockState` —— `game.frame` 比 `layoutDock` 先摆，
+            // 读状态会慢一帧，转屏那一帧画面就被 Dock 压住一截
+            let dockOnLeft = landscape && !islandOnLeft
+            let dockShown = DockStore.shown && !dockContainer.isHidden
+            let reserve = dockBottomGap(insets) + dockReserve + edge
+            let left = dockShown && dockOnLeft ? reserve : edgeInset(insets.left)
+            let right = dockShown && !dockOnLeft
+                ? reserve
+                : max(insets.right, homeBarFallback)
+            return CGRect(x: r.minX + left,
+                          y: r.minY,
+                          width: max(r.width - left - right, 1),
+                          height: max(r.height, 1))
+        }
+        // 竖屏：上边让开状态栏/灵动岛，下边让开 Home 条 + Dock 那一条 + 一道缝，左右让开安全区
         return CGRect(x: r.minX + insets.left,
                       y: r.minY + top,
                       width: max(r.width - insets.left - insets.right, 1),
@@ -1598,11 +1743,37 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         if !hardwareKeys(presses, false) { super.pressesCancelled(presses, with: event) }
     }
 
+    /// 外接键盘的 ⌘⇧F 是不是还按着（按住时系统会连发，切一次就够）
+    private var fillChordHeld = false
+
+    /// ⌘⇧F：开了就关、关了开。写回设置里「连接默认」那一项（`AppSettings.fillRemote`，和设置页那个开关
+    /// 同一个），再按新的意思告诉对方一次——正连着的这台立刻跟着变（见 `RemoteSession.setFillWindows`）
+    private func toggleFillWindows() {
+        let on = !session.fillWindows
+        app.settings.fillRemote = on
+        session.setFillWindows(on)
+    }
+
     /// 外接键盘：按物理键发（游戏要按下 / 松开）；长按 Esc 放开锁定的鼠标
     private func hardwareKeys(_ presses: Set<UIPress>, _ down: Bool) -> Bool {
         guard session.phase == .live, !session.viewOnly else { return false }
         var handled = false
         for p in presses {
+            // ⌘⇧F：切换「让对方窗口铺满」（控制端的连接默认，见 `toggleFillWindows`）。外接键盘的键一律发给对方，
+            // 只有这一个组合留在本机：要不要铺满是本机的意思，不该当成按键打到对面去
+            if let key = p.key, key.modifierFlags.contains(.command), key.modifierFlags.contains(.shift),
+               KeyMap.code(hid: key.keyCode.rawValue) == "KeyF" {
+                handled = true
+                if down {
+                    if !fillChordHeld {
+                        fillChordHeld = true
+                        toggleFillWindows()
+                    }
+                } else {
+                    fillChordHeld = false
+                }
+                continue
+            }
             guard let key = p.key, let code = KeyMap.code(hid: key.keyCode.rawValue) else { continue }
             handled = true
             if down {
@@ -1724,22 +1895,15 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         session.phase == .live && !session.os.isPhone ? .hidden() : nil
     }
 
-    // ───────────────────────────── 悬浮球 ─────────────────────────────
-
-    /// 点球：开着就收起，没开就展开到球旁边（球一直贴在画面边上的原位置）
-    private func toggleOrb() {
-        if orbOpen {
-            // 点球收起：面板 / 下拉开着时先关它，和点空白、桌面端 Esc、Android 返回键同一顺序
-            if DismissStack.shared.dismissTop() { return }
-            closeOrb()
-        } else { openOrb() }
-    }
+    // ───────────────────────────── 功能面板 ─────────────────────────────
 
     /// 菜单里那些动作：浮层常驻，所以 actions 只在进会话时取一次，里面引用 self 全走 weak
     private var orbActions: SessionMenuActions {
         SessionMenuActions(
             keyboard: { [weak self] in self?.orbThen { self?.setKeyboard(true) } },
             fit: { [weak self] in self?.orbThen { self?.fitScreen() } },
+            // 窗口满屏是一颗开关，不收起面板：开着时面板里那一行要能立刻显示新状态
+            fillWindows: { [weak self] in self?.toggleFillWindows() },
             rotate: UIDevice.current.userInterfaceIdiom == .phone ? { [weak self] in self?.orbThen { self?.rotate() } } : nil,
             files: { [weak self] in self?.orbThen { self?.pickFiles() } },
             tips: { [weak self] in self?.orbThen { self?.showTips() } },
@@ -1750,8 +1914,8 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         )
     }
 
-    /// 建浮层（进会话就调一次，之后一直用这一个）：建好先藏起来，点球才亮出来。
-    /// 这样点球那一下不再现建 SwiftUI 树、不再等液态玻璃首帧渲染
+    /// 建浮层（进会话就调一次，之后一直用这一个）：建好先藏起来，点按钮才亮出来。
+    /// 这样打开那一下不再现建 SwiftUI 树、不再等液态玻璃首帧渲染
     private func installOrb() {
         guard orbHost == nil else { return }
         let host = UIHostingController(rootView: OrbToolbar(app: app, session: session,
@@ -1761,12 +1925,12 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         addChild(host)
         host.view.frame = view.bounds
         host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        // 只做透明、不做 `isHidden`：隐藏的 host 不会排版渲染，等点球时还是要现算一遍首帧。
+        // 只做透明、不做 `isHidden`：隐藏的 host 不会排版渲染，等打开时还是要现算一遍首帧。
         // 透明视图不接收触摸（UIKit 命中测试跳过 alpha≈0 的视图），也不会挡住下面的画面
         host.view.alpha = 0
         host.view.isUserInteractionEnabled = false
-        // 垫在球下面：球永远在最上层，开着菜单也点得到
-        view.insertSubview(host.view, belowSubview: menuButton)
+        // 垫在 Dock 下面：面板浮在画面上、但不挡 Dock —— 开着面板照样能点 Dock 上的键
+        view.insertSubview(host.view, belowSubview: dockContainer)
         host.didMove(toParent: self)
         orbHost = host
         syncOrbAnchor()
@@ -1778,20 +1942,15 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         installOrb()
         guard let host = orbHost else { return }
         orbOpen = true
-        menuButton.open = true
-        // 菜单面板要占球内侧那一块地方，药丸先收回圆球（不收动画，免得球在动画里挪位置、卡片跟着飘）；
-        // 记一下，菜单收起后还回去
-        pillBeforeMenu = menuButton.expanded
-        menuButton.setExpanded(false, animated: false)
-        // 每次打开都回主菜单第一页，并按球现在的位置重排（拖过球、转过屏都跟得上）
+        dockState.featureOpen = true
+        // 每次打开都回主菜单第一页，并按合并按钮现在的位置重排（转屏、Dock 换边都跟得上）
         orbAnchor.opens &+= 1
         host.view.frame = view.bounds
         syncOrbAnchor()
-        view.bringSubviewToFront(menuButton)
         host.view.isUserInteractionEnabled = true
         if host.view.alpha < 1 {
             host.view.alpha = 0
-            // 只留一点点淡入：玻璃自己的 morph 已经给了「从球里长出来」的观感，
+            // 只留一点点淡入：玻璃自己的 morph 已经给了「从按钮里长出来」的观感，
             // 再叠一段长动画就是用户说的「菜单要等一下才出来、不跟手」
             UIView.animate(withDuration: 0.09) { host.view.alpha = 1 }
         }
@@ -1800,34 +1959,46 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private func closeOrb() {
         guard let host = orbHost, orbOpen else { return }
         orbOpen = false
-        menuButton.open = false
+        dockState.featureOpen = false
         host.view.isUserInteractionEnabled = false
-        // 浮层不销毁，只隐身：下次点球直接亮出来
+        // 浮层不销毁，只隐身：下次点直接亮出来
         UIView.animate(withDuration: 0.1, animations: { host.view.alpha = 0 })
         // 收起后键盘焦点回到画面（外接键盘接着能用）
         if !keyField.isFirstResponder { becomeFirstResponder() }
-        // 菜单收起，药丸还原（进菜单前本来就是药丸的话）
-        if pillBeforeMenu, session.phase == .live {
-            pillBeforeMenu = false
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
-                self?.menuButton.setExpanded(true)
-            }
-        } else {
-            pillBeforeMenu = false
-        }
     }
 
-    /// 把球现在的落点告诉浮层：浮层贴着球（同一侧、隔开一点点）展开。
-    /// 位置取圆球本身的坐标 —— 药丸展开着、收缩动画进行中，`frame` 都不是圆球的位置
+    /// 把 Dock 右端那颗合并按钮的中心告诉浮层：浮层贴着它展开（竖屏往上、横屏往左）。
+    ///
+    /// 这颗按钮是整条 Dock 最外侧那一颗，位置由 Dock 玻璃的内缩 + Dock 条自己的 padding 决定，
+    /// 所以这里按 `layoutDock` 算出来的容器 frame 反推 —— 转屏、Dock 换边、面板开合都跟着走
     private func syncOrbAnchor() {
-        let c = menuButton.ballCenter
+        let f = dockContainer.frame
         let insets = view.safeAreaInsets
+        let half: CGFloat = 15
+        let c: CGPoint
+        if landscape {
+            // 玻璃贴边侧内缩 `glassInsetSide`、Dock 条贴边侧 5；玻璃底部内缩 `glassInsetBottom`、底部 10。
+            // Dock 换到左边时这一整套左右镜像
+            c = CGPoint(x: dockState.dockOnLeft
+                        ? f.maxX - SessionDock.glassInsetSide - 5 - half
+                        : f.minX + SessionDock.glassInsetSide + 5 + half,
+                        y: f.maxY - SessionDock.glassInsetBottom - 10 - half)
+        } else {
+            // 玻璃右侧内缩 `glassInsetBottom`、Dock 条 trailing 10；玻璃底部内缩 `glassInsetSide`、底部 5
+            c = CGPoint(x: f.maxX - SessionDock.glassInsetBottom - 10 - half,
+                        y: f.maxY - SessionDock.glassInsetSide - 5 - half)
+        }
         func put(_ kp: ReferenceWritableKeyPath<OrbAnchor, CGFloat>, _ v: CGFloat) {
             if abs(orbAnchor[keyPath: kp] - v) > 0.5 { orbAnchor[keyPath: kp] = v }
         }
         put(\.x, c.x)
         put(\.y, c.y)
-        put(\.radius, FloatingMenuButton.size / 2)
+        put(\.radius, half)
+        // 面板不许压到 Dock 玻璃：竖屏给玻璃顶边的 y，横屏给玻璃左边的 x（`SessionDock.body` 的 padding
+        // 让玻璃在容器里内缩，竖屏顶边不缩、横屏左边不缩，所以直接取容器对应边）
+        put(\.dockOuter, landscape ? (dockState.dockOnLeft ? f.maxX : f.minX) : f.minY)
+        if orbAnchor.dockVertical != landscape { orbAnchor.dockVertical = landscape }
+        if orbAnchor.dockOnLeft != dockState.dockOnLeft { orbAnchor.dockOnLeft = dockState.dockOnLeft }
         put(\.top, insets.top)
         put(\.bottom, insets.bottom)
         // 横屏刘海那一侧的安全区（竖屏时左右都是 0）：状态条左右端按它让开
@@ -1970,461 +2141,6 @@ final class FilePickerDelegate: NSObject, UIDocumentPickerDelegate {
     let picked: ([URL]) -> Void
     init(_ f: @escaping ([URL]) -> Void) { picked = f }
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) { picked(urls) }
-}
-
-/// 悬浮球上要显示的实时数字：帧率 / 延时。
-/// 数据直接取会话里现成的 `RemoteSession.stats`（被控端每秒推一次的那条 `stats`），不另算一套统计。
-struct OrbMetrics {
-    var fps: Double
-    /// 延时的口径就是会话统计里的 rttMs（直连 UDP 时可能没有）
-    var rttMs: Double?
-    /// 帧率掉到这以下、延时超过这个值，数字转 warn 色：
-    /// 60 帧的串流跌到 24 帧以下肉眼已经能看出卡，延时过了 150ms 拖窗口会明显发飘
-    static let lowFps: Double = 24
-    static let highRtt: Double = 150
-}
-
-/// 可以随意拖动的小圆钮：拖到哪停在哪（不再被吸到左右边），点开是菜单。
-///
-/// 两种形态，共用同一块玻璃（`OrbBallSurface` 是 Capsule，宽 = 高时画出来就是一个圆）：
-/// * **圆态**（默认）：只有一个图标，点击开菜单、拖动换位置——和以前一模一样；
-/// * **药丸态**：长按球展开，球朝屏幕内侧水平延展，露出「分隔 + 帧率 · 延时」（如 `60 fps · 18 ms`），
-///   数字 0.5s 刷一次。药丸上点图标那一端仍然是开菜单，点数字那一端收回圆球；照样能拖，拖动就是同一套逻辑。
-///   没连上 / 还没有统计（`metrics` 回 nil）时长按不展开，展开过程中掉数据也会自己缩回圆球。
-final class FloatingMenuButton: UIView {
-    var onTap: () -> Void = {}
-    /// 拖完松手：浮层跟着收起（球换了位置，浮层还留在原处看着乱）
-    var onDragEnd: (() -> Void)?
-    /// 双击浮标开键盘这项是否开着（设置里那一项，和 Android `Settings.doubleTapKeyboard` 同一项）
-    var doubleTapKeyboard: () -> Bool = { false }
-    /// 双击：直接开 / 收键盘
-    var onDoubleTap: (() -> Void)?
-    /// 双击窗口：从 0.3s 收到 0.24s —— 开着这一项时单击要等这么一小会儿才开菜单（给双击留判定时间），
-    /// 窗口再短就分不清「双击」和「连点两下」，再长就是之前那个「按了没反应」的手感
-    private static let doubleTapWindow: TimeInterval = 0.24
-    /// 上一拍按下的时间（窗口内再点一下才算双击）
-    private var lastTapAt: CFTimeInterval = 0
-    /// 挂起中的单击：双击成立就取消它（这就是「开着设置时单击稍等」的那一拍）
-    private var pendingTap: DispatchWorkItem?
-    /// 药丸态要显示的数字：nil = 没连上 / 还没有统计（此时不长成药丸）
-    var metrics: (() -> OrbMetrics?)? {
-        didSet { refreshValues() }
-    }
-    /// 浮层正开着：图标换成叉，再点一下收起
-    var open = false {
-        didSet {
-            guard open != oldValue else { return }
-            updateIcon()
-        }
-    }
-    private let icon = UIImageView(image: UIImage(systemName: "circle.grid.2x2.fill"))
-    /// 图标 / 分隔 / 数字都装在里面：药丸展开、收缩时靠这层裁掉还在球外的半截，
-    /// 球本身的阴影在 layer 上，不受这层 clipsToBounds 影响
-    private let content = UIView()
-    /// 药丸上的数值（数字等宽：跳数时宽度不抖）
-    private let valueLabel = UILabel()
-    /// 图标与数值之间那条分隔线（和菜单卡片里的一样细）
-    private let divider = UIView()
-    /// 球的玻璃底：SwiftUI 那块 `OrbBallSurface`（和悬浮菜单卡片同一套玻璃），塞进球里当背景
-    private var glassHost: UIHostingController<OrbBallSurface>?
-    /// 横向比例：老版本只记了「在左还是在右」，第一次跑到新版本时按那个换算出位置
-    private var xFraction: CGFloat = {
-        if let x = UserDefaults.standard.object(forKey: "menu.x") as? CGFloat { return x }
-        let right = UserDefaults.standard.object(forKey: "menu.right") as? Bool ?? true
-        return right ? 0.97 : 0.03
-    }()
-    private var yFraction = UserDefaults.standard.object(forKey: "menu.y") as? CGFloat ?? 0.42
-    private var area: CGRect = .zero
-    private var dragging = false
-    private var grab = CGPoint.zero
-    /// 药丸态：true = 已经往内侧延展（frame 比圆球宽）
-    private(set) var expanded = false
-    /// 延展方向：球在右半屏就朝左长，在左半屏就朝右长（都朝屏幕内侧）
-    private var anchorRight = false
-    /// 药丸总宽：图标 46 那一截 + 分隔 + 数字
-    private var pillWidth: CGFloat = 0
-    /// 数值刷新定时器：只在药丸展开时跑
-    private var ticker: Timer?
-    static let size: CGFloat = 46
-    /// 左右两侧留出的最小空隙：贴住物理屏幕边缘，只留 3pt，手指够得到的位置球都能去
-    static let edgeInset: CGFloat = 3
-    /// 药丸内部尺寸：图标外侧留白（和圆态一样 13）、图标 20×20、间距 8、分隔线 1、数字右侧留白 12
-    private static let sideInset: CGFloat = 13
-    private static let iconBox: CGFloat = 20
-    private static let gap: CGFloat = 8
-    private static let textTrailing: CGFloat = 12
-    private static let textFont = UIFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
-
-    /// 球心横向可移动的行程（已扣掉球直径与两侧空隙）
-    private func xSpan(in a: CGRect) -> CGFloat {
-        max(a.width - Self.size - Self.edgeInset * 2, 1)
-    }
-
-    init() {
-        super.init(frame: CGRect(x: 0, y: 0, width: Self.size, height: Self.size))
-        // 底色不再自己画：深色实底 + 白描边 + 0.9 半透明那套在明亮画面上比菜单卡片闷，
-        // 现在交给玻璃层 OrbBallSurface（跟主栏 / 二级面板同一块玻璃、同一档染色、同一套系统透明度）
-        backgroundColor = .clear
-        // 不给玻璃加外投影：Liquid Glass 的层级感由系统渲染（玻璃会自己从下方内容取光），
-        // 手写一层黑板阴影既违反「不手绘玻璃光影」，也会在明亮画面上糊出一圈脏边
-        content.clipsToBounds = true
-        content.isUserInteractionEnabled = false
-        addSubview(content)
-        icon.tintColor = .white
-        icon.contentMode = .scaleAspectFit
-        // 玻璃底变透之后，白色图标压在明亮画面上会糊：跟菜单行图标同款那一层很淡的投影，把图标托出来
-        icon.layer.shadowColor = UIColor.black.cgColor
-        icon.layer.shadowOpacity = 0.38
-        icon.layer.shadowRadius = 1.2
-        icon.layer.shadowOffset = CGSize(width: 0, height: 0.5)
-        content.addSubview(icon)
-        divider.isHidden = true
-        divider.backgroundColor = UIColor.white.withAlphaComponent(0.22)
-        divider.layer.cornerRadius = 0.5
-        content.addSubview(divider)
-        valueLabel.isHidden = true
-        valueLabel.font = Self.textFont
-        valueLabel.textColor = .white
-        valueLabel.numberOfLines = 1
-        valueLabel.lineBreakMode = .byClipping
-        // 数字也压在画面上，同样给一层很淡的投影保证可读
-        valueLabel.layer.shadowColor = UIColor.black.cgColor
-        valueLabel.layer.shadowOpacity = 0.45
-        valueLabel.layer.shadowRadius = 1.2
-        valueLabel.layer.shadowOffset = CGSize(width: 0, height: 0.5)
-        content.addSubview(valueLabel)
-        accessibilityLabel = L.t("menu_more")
-        isAccessibilityElement = true
-        accessibilityTraits = .button
-        // 长按球：圆态延展成药丸看数字，药丸上再长按收回。
-        // 手势一旦识别，UIKit 会取消这次触摸（cancelsTouchesInView），所以不会顺带开菜单；
-        // 想在球上拖动就照旧拖（拖过 10pt 长按即失效），点击路径完全没动
-        let press = UILongPressGestureRecognizer(target: self, action: #selector(longPress(_:)))
-        press.minimumPressDuration = 0.4
-        addGestureRecognizer(press)
-    }
-
-    // ── 无障碍：手势的等价动作（HIG — Accessibility：自定义手势必须提供可访问的替代操作） ──
-    //
-    // 这颗球原本只能靠手势用：拖拽换位、0.4s 长按展开药丸、双击开收键盘。
-    // VoiceOver 用户拖不动也长按不了，所以这里把三件事各补一个自定义动作，
-    // 从转子的「动作」里就能全部完成，功能不再依赖手势。
-
-    override var accessibilityCustomActions: [UIAccessibilityCustomAction]? {
-        get {
-            var actions: [UIAccessibilityCustomAction] = [
-                UIAccessibilityCustomAction(name: L.t(expanded ? "a11y_orb_collapse" : "a11y_orb_expand")) { [weak self] _ in
-                    guard let self else { return false }
-                    self.setExpanded(!self.expanded)
-                    return true
-                },
-            ]
-            // 换位：贴到左上 / 右上（横向拉满到两侧、纵向回到上沿），读屏用户也能挪开挡住的画面
-            actions.append(UIAccessibilityCustomAction(name: L.t("a11y_orb_move_top_left")) { [weak self] _ in
-                self?.move(toX: 0, y: 0)
-                return true
-            })
-            actions.append(UIAccessibilityCustomAction(name: L.t("a11y_orb_move_top_right")) { [weak self] _ in
-                self?.move(toX: 1, y: 0)
-                return true
-            })
-            // 双击开收键盘这一项只有开了设置才有，动作也跟着出现
-            if let onDoubleTap, doubleTapKeyboard() {
-                actions.append(UIAccessibilityCustomAction(name: L.t("a11y_orb_keyboard")) { _ in
-                    onDoubleTap()
-                    return true
-                })
-            }
-            return actions
-        }
-        set { super.accessibilityCustomActions = newValue }
-    }
-
-    /// 用比例把球挪到指定位置：和手指拖出来的结果写同一份记录，重启后位置一样
-    private func move(toX x: CGFloat, y: CGFloat) {
-        xFraction = min(max(x, 0), 1)
-        yFraction = min(max(y, 0), 1)
-        UserDefaults.standard.set(xFraction, forKey: "menu.x")
-        UserDefaults.standard.set(yFraction, forKey: "menu.y")
-        applyFrame(animated: true)
-        onDragEnd?()
-        UIAccessibility.post(notification: .layoutChanged, argument: self)
-    }
-
-    /// 挂上玻璃底。UIHostingController 需要父控制器才能正确接管生命周期，
-    /// 球是被 `view.addSubview` 直接放上去的，拿不到 next responder 链，所以由外面显式传进来
-    func installGlass(in parent: UIViewController) {
-        guard glassHost == nil else { return }
-        let host = UIHostingController(rootView: OrbBallSurface())
-        host.view.backgroundColor = .clear
-        host.view.isUserInteractionEnabled = false
-        host.safeAreaRegions = []
-        parent.addChild(host)
-        insertSubview(host.view, at: 0)
-        host.didMove(toParent: parent)
-        host.view.frame = bounds
-        glassHost = host
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    // ───────────────────────────── 两种形态 ─────────────────────────────
-
-    /// 外部（会话页）切换形态：菜单展开时收回、收起后恢复
-    func setExpanded(_ on: Bool, animated: Bool = true) {
-        if on { expand() } else { collapse(animated: animated) }
-    }
-
-    /// 圆态 → 药丸：先按当前数字量出宽度，再把 frame 朝屏幕内侧长出去
-    func expand() {
-        guard !expanded, let m = metrics?() else { return }
-        expanded = true
-        updateText(m)
-        pillWidth = Self.textWidth(valueLabel.attributedText) + Self.pillChrome
-        valueLabel.isHidden = false
-        divider.isHidden = false
-        applyFrame(animated: true)
-        startTicker()
-        UIImpactFeedbackGenerator(style: .soft).impactOccurred()
-    }
-
-    /// 药丸 → 圆态
-    private func collapse(animated: Bool = true) {
-        guard expanded else { return }
-        expanded = false
-        stopTicker()
-        // 文字立刻撤掉：不然收缩过程中数字会被挤在半截球里
-        valueLabel.isHidden = true
-        divider.isHidden = true
-        applyFrame(animated: animated)
-    }
-
-    /// 图标的宽度 + 两侧留白 + 间距 + 分隔线 + 数字右侧留白：药丸比圆球多出来的那一截
-    private static var pillChrome: CGFloat {
-        sideInset + iconBox + gap * 2 + 1 + textTrailing
-    }
-
-    private static func textWidth(_ s: NSAttributedString?) -> CGFloat {
-        guard let s, s.length > 0 else { return 0 }
-        return ceil(s.size().width)
-    }
-
-    @objc private func longPress(_ g: UILongPressGestureRecognizer) {
-        guard g.state == .began else { return }
-        setExpanded(!expanded)
-    }
-
-    /// 取一次数字刷到药丸上；没有数据（未连接 / 还没有统计）就缩回圆球
-    private func refreshValues() {
-        guard expanded else { return }
-        guard let m = metrics?() else {
-            collapse()
-            return
-        }
-        if updateText(m) { applyFrame(animated: true) }
-    }
-
-    /// 把数字写上去；位数变了（99 → 100 fps 之类）返回 true，让药丸宽度跟着补一下
-    @discardableResult
-    private func updateText(_ m: OrbMetrics) -> Bool {
-        let fps = max(m.fps, 0)
-        let low = fps < OrbMetrics.lowFps
-        let rtt = m.rttMs.map { max($0, 0) }
-        let high = (rtt ?? 0) > OrbMetrics.highRtt
-        let normal = UIColor.white.withAlphaComponent(0.95)
-        let warn = UIColor(Theme.warn)
-        let s = NSMutableAttributedString()
-        s.append(NSAttributedString(string: "\(Int(fps.rounded())) fps", attributes: [.foregroundColor: low ? warn : normal]))
-        // 没有 rtt（直连 UDP 之类）就只显示帧率，不编一个假的延时出来
-        if let rtt {
-            s.append(NSAttributedString(string: " · ", attributes: [.foregroundColor: UIColor.white.withAlphaComponent(0.45)]))
-            s.append(NSAttributedString(string: "\(Int(rtt.rounded())) ms", attributes: [.foregroundColor: high ? warn : normal]))
-        }
-        // 字体写进富文本里：量宽度和画出来的必须同一套字体，否则药丸会宽窄对不上
-        s.addAttribute(.font, value: Self.textFont, range: NSRange(location: 0, length: s.length))
-        if let old = valueLabel.attributedText, s.isEqual(to: old) { return false }
-        valueLabel.attributedText = s
-        let w = Self.textWidth(s) + Self.pillChrome
-        guard expanded, abs(w - pillWidth) > 0.5 else { return false }
-        pillWidth = w
-        return true
-    }
-
-    private func startTicker() {
-        stopTicker()
-        // 约 0.5s 一下：被控端的统计本来就是每秒一条，再快也只是把同一条刷两遍
-        let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in self?.refreshValues() }
-        RunLoop.main.add(t, forMode: .common)
-        ticker = t
-    }
-
-    private func stopTicker() {
-        ticker?.invalidate()
-        ticker = nil
-    }
-
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        // 会话页关掉（摘出窗口）就别留着定时器，也别留一个药丸在内存里
-        if window == nil { collapse(animated: false) }
-    }
-
-    private func updateIcon() {
-        let conf = UIImage.SymbolConfiguration(pointSize: open ? 15 : 17, weight: open ? .bold : .regular)
-        icon.image = UIImage(systemName: open ? "xmark" : "circle.grid.2x2.fill", withConfiguration: conf)
-    }
-
-    // ───────────────────────────── 布局 ─────────────────────────────
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        let h = bounds.height
-        content.frame = bounds
-        glassHost?.view.frame = bounds
-        if expanded {
-            // 图标留在球原来那一端（朝屏幕外），数字占新增出来的那一截（朝屏幕内）
-            let x = anchorRight ? bounds.width - Self.sideInset - Self.iconBox : Self.sideInset
-            icon.frame = CGRect(x: x, y: (h - Self.iconBox) / 2, width: Self.iconBox, height: Self.iconBox)
-            let divX = anchorRight ? x - Self.gap - 1 : x + Self.iconBox + Self.gap
-            divider.frame = CGRect(x: divX, y: (h - 14) / 2, width: 1, height: 14)
-            let textW = max(bounds.width - (Self.pillChrome), 0)
-            let textX = anchorRight ? divX - Self.gap - textW : divX + 1 + Self.gap
-            valueLabel.textAlignment = anchorRight ? .right : .left
-            valueLabel.frame = CGRect(x: textX, y: 0, width: textW, height: h)
-        } else {
-            icon.frame = bounds.insetBy(dx: 13, dy: 13)
-        }
-        // 玻璃层跟着球一起变形：圆态是正圆，延展成药丸时同一块玻璃跟着拉长，不再有第二种渲染
-    }
-
-    /// 圆球（不含延展部分）的左上角：位置比例记的始终是圆球本身，药丸怎么长都不影响还原
-    private var ballOrigin: CGPoint {
-        let spanY = max(area.height - Self.size, 1)
-        return CGPoint(x: area.minX + Self.edgeInset + xSpan(in: area) * min(max(xFraction, 0), 1),
-                       y: area.minY + spanY * min(max(yFraction, 0), 1))
-    }
-
-    /// 圆球本身的位置（药丸态、药丸收缩动画进行中都一样准）：浮层按这个点贴着球展开。
-    /// 不能拿 `frame` 算 —— 药丸态下 `frame` 是整条药丸的框，球贴在它的一端
-    var ballCenter: CGPoint {
-        let o = ballOrigin
-        return CGPoint(x: o.x + Self.size / 2, y: o.y + Self.size / 2)
-    }
-
-    /// 真正摆 frame 的地方：按记录的比例定住圆球，药丸再从圆球朝屏幕内侧长出去
-    private func applyFrame(animated: Bool) {
-        // 还没量到可用区（view 刚建、第一次 layout 之前）：等 viewDidLayoutSubviews 再来摆
-        guard area.width > 0 else { return }
-        let origin = ballOrigin
-        anchorRight = origin.x + Self.size / 2 > area.midX
-        let w = expanded ? max(pillWidth, Self.size) : Self.size
-        let x = expanded && anchorRight ? origin.x + Self.size - w : origin.x
-        let target = CGRect(x: x, y: origin.y, width: w, height: Self.size)
-        guard animated else {
-            frame = target
-            return
-        }
-        UIView.animate(withDuration: 0.26, delay: 0, usingSpringWithDamping: 0.82, initialSpringVelocity: 0,
-                       options: [.allowUserInteraction, .beginFromCurrentState]) {
-            self.frame = target
-            self.layoutIfNeeded()   // 图标 / 数字 / 玻璃一起跟着变宽，别让它们瞬间跳
-        }
-    }
-
-    func layoutIn(_ a: CGRect) {
-        area = a
-        guard !dragging else { return }
-        applyFrame(animated: false)
-    }
-
-    // ───────────────────────────── 触摸 ─────────────────────────────
-
-    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        grab = touches.first?.location(in: self) ?? .zero
-        dragging = false
-        UIView.animate(withDuration: 0.12) { self.transform = CGAffineTransform(scaleX: 0.92, y: 0.92) }
-    }
-
-    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let t = touches.first, let sv = superview else { return }
-        let p = t.location(in: sv)
-        if !dragging, hypot(p.x - center.x, p.y - center.y) < 10 { return }
-        dragging = true
-        // 一拖动就不算点按：把还没落地的那一次单击撤掉（别拖完球又冒出个菜单）
-        pendingTap?.cancel()
-        pendingTap = nil
-        // 拖动时就跟手，但左右各留 edgeInset、上下夹在画面内（别被拖到屏幕边缘拿不回来）
-        let spanY = max(area.height - Self.size, 0)
-        let minX = area.minX + Self.edgeInset
-        let maxX = max(minX, area.maxX - frame.width - Self.edgeInset)
-        frame.origin = CGPoint(x: min(max(p.x - grab.x, minX), maxX),
-                               y: min(max(p.y - grab.y, area.minY), area.minY + spanY))
-    }
-
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        UIView.animate(withDuration: 0.12) { self.transform = .identity }
-        if dragging {
-            // 停在哪就记在哪：比例存下来，转屏 / 重进会话都还原到同一个相对位置
-            let ball = ballRect
-            xFraction = (ball.minX - area.minX - Self.edgeInset) / xSpan(in: area)
-            yFraction = (ball.minY - area.minY) / max(area.height - Self.size, 1)
-            UserDefaults.standard.set(xFraction, forKey: "menu.x")
-            UserDefaults.standard.set(yFraction, forKey: "menu.y")
-            // 老键继续写：退回旧版本时球还在原来那侧
-            UserDefaults.standard.set(ball.midX > area.midX, forKey: "menu.right")
-            dragging = false
-            // 拖到另一半屏去了就掉头：药丸改朝新的内侧长
-            applyFrame(animated: false)
-            onDragEnd?()
-        } else if expanded, !iconHit(touches.first) {
-            // 药丸态点数字那一端：收回圆球（开菜单仍走图标那一端）
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            collapse()
-        } else if doubleTapKeyboard(), onDoubleTap != nil {
-            // 双击开键盘这一项开着：单击**先挂起**，等 0.24s 窗口过去再开菜单 —— 这一小段就是留给双击的判定时间；
-            // 窗口内再点一下 = 双击，撤掉挂起的单击，直接开 / 收键盘（菜单不会先闪一下）
-            let now = CACurrentMediaTime()
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            if now - lastTapAt < Self.doubleTapWindow {
-                lastTapAt = 0
-                pendingTap?.cancel()
-                pendingTap = nil
-                onDoubleTap?()
-            } else {
-                lastTapAt = now
-                let work = DispatchWorkItem { [weak self] in
-                    self?.pendingTap = nil
-                    self?.onTap()
-                }
-                pendingTap?.cancel()
-                pendingTap = work
-                DispatchQueue.main.asyncAfter(deadline: .now() + Self.doubleTapWindow, execute: work)
-            }
-        } else {
-            // 这一项关着：没有双击要分辨，单击**立刻**开菜单
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            onTap()
-        }
-    }
-
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        dragging = false
-        transform = .identity
-        applyFrame(animated: false)
-    }
-
-    /// 当前圆球那 46×46 的位置（药丸态下 frame 比它宽）
-    private var ballRect: CGRect {
-        guard expanded else { return frame }
-        let x = anchorRight ? frame.maxX - Self.size : frame.minX
-        return CGRect(x: x, y: frame.minY, width: Self.size, height: Self.size)
-    }
-
-    /// 点到的是不是图标那一端（命中区比图标本身放宽一圈，手指好点）
-    private func iconHit(_ touch: UITouch?) -> Bool {
-        guard let p = touch?.location(in: self) else { return false }
-        return icon.frame.insetBy(dx: -Self.gap, dy: -Self.gap).contains(p)
-    }
 }
 
 /// 把远程画面（UIKit）全屏推出来、收回去（AppModel.showingSession 改了就调用）

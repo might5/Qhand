@@ -78,6 +78,11 @@ struct RootView: View {
                 default: break
                 }
                 if UserDefaults.standard.bool(forKey: "QhandHostSelfTest") { DebugHost.start() }
+                // 开发用：不连接也把会话页摆出来，只看 Dock 摆在哪（截图核对布局用）
+                if UserDefaults.standard.bool(forKey: "QhandDockPreview") {
+                    try? await Task.sleep(for: .seconds(1.5))
+                    app.previewSessionForLayout()
+                }
                 if let code = UserDefaults.standard.string(forKey: "QhandConnect") {
                     try? await Task.sleep(for: .seconds(1.5))
                     app.connect(code: code, pairing: UserDefaults.standard.string(forKey: "QhandPairing"))

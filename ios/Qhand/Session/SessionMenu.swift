@@ -5,6 +5,9 @@ import UIKit
 struct SessionMenuActions {
     var keyboard: () -> Void
     var fit: () -> Void
+    /// 「让对方窗口铺满」开 → 关、关 → 开：和 ⌘⇧F、设置页那个开关同一条路
+    /// （控制器里的 `toggleFillWindows`，会写回连接默认并立刻告诉对方）
+    var fillWindows: () -> Void
     var rotate: (() -> Void)?
     var files: () -> Void
     var tips: () -> Void

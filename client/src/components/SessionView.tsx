@@ -12,7 +12,6 @@ import { store, useSession, useSessionTitle, useStore, type TouchMode } from "..
 import { useTouchable } from "../lib/touchable";
 import {
   IconAppleMode,
-  IconApps,
   IconChevron,
   IconInfo,
   IconClose,
@@ -42,7 +41,6 @@ import {
 import { SETTINGS_MENU } from "../lib/menu";
 import { FloatingBall } from "./FloatingBall";
 import { QualityPanel, fmtKbps } from "./QualityPanel";
-import { AppsPanel } from "./AppsPanel";
 import { useLiveStats } from "./ServerPanel";
 import { UnlockDialog, UnlockStatus } from "./UnlockDialog";
 
@@ -236,6 +234,23 @@ export function SessionView({ s }: { s: RemoteSession }) {
   }, [toolsSignal, currentView, s.id, page, openPanel]);
   // 专注模式：面板默认收着，点悬浮球才出来（见下面的 FloatingBall）
   const compact = useStore((st) => st.chrome === "compact");
+  // ⌘⇧F / Ctrl+Shift+F：不进设置面板也能切换「让对方窗口铺满」（连接默认那一项，见 lib/conn-defaults.ts）。
+  // 远程画面有焦点时键盘一律归对方（见 lib/input.ts 的 keydown 里那句 stopPropagation），所以在捕获阶段
+  // 先把这个组合接住，不发给对方：它是本机的意思，不是对方的活。切完写回「连接默认」，正连着这台立刻生效
+  useEffect(() => {
+    const onFillKey = (e: KeyboardEvent) => {
+      if (!mod(e) || !e.shiftKey || e.altKey) return;
+      if (e.key.toLowerCase() !== "f") return;
+      if (currentView !== s.id) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const on = !s.fillWindows;
+      s.setFillWindows(on);
+      setToast(t(on ? "session.fillWindowsOn" : "session.fillWindowsOff"));
+    };
+    window.addEventListener("keydown", onFillKey, true);
+    return () => window.removeEventListener("keydown", onFillKey, true);
+  }, [s, currentView]);
   /** 手指点过屏幕的会话里，菜单里还有触摸方式（见 lib/touchable.ts），手机被控端也要留着这个入口 */
   const touchable = useTouchable();
   // 全屏、专注模式：标题栏没有了，画面上唯一常驻的入口是那颗悬浮球（见下面的 FloatingBall）
@@ -754,7 +769,6 @@ type MenuPage =
   | "mouse"
   | "keyboard"
   | "audio"
-  | "apps"
   | "sessions";
 
 type ToolsMenuProps = {
@@ -866,7 +880,6 @@ export function ToolsMenu({
     mouse: t("session.mouseTouch"),
     keyboard: t("session.keyboardInput"),
     audio: t("session.audioSync"),
-    apps: t("apps.title"),
     sessions: t("session.switchSession"),
   };
 
@@ -951,15 +964,6 @@ export function ToolsMenu({
               value={s.clipboardSync ? t("session.clipSync") : undefined}
               onClick={() => go("keyboard")}
             />
-            {/* 应用资源库：对方是电脑才有意义（手机、电视上没有"装了什么应用"这回事，也不报这份清单） */}
-            {s.hostPlatform !== "android" && s.hostPlatform !== "ios" && (
-              <MenuLink
-                icon={<IconApps size={17} />}
-                label={t("apps.title")}
-                value={s.apps === null ? undefined : String(s.apps.length)}
-                onClick={() => go("apps")}
-              />
-            )}
             {/* 防窥模式不再进二级页：这一行本身就是开关，右边点了就切；状态和开不了的原因在悬停提示里 */}
             {s.privacyState !== null && (
               <label className={`dd-item toggle ${privacyUsable(s) ? "" : "disabled"}`} title={privacyHint(s)}>
@@ -1039,7 +1043,6 @@ export function ToolsMenu({
               <KeyItems s={s} touchable={touchable} onClose={onClose} typeClipboard={typeClipboard} />
             )}
             {page === "audio" && <AudioItems s={s} />}
-            {page === "apps" && <AppsPanel s={s} />}
             {page === "sessions" && (
               <div className="tm-list">
                 <SessionsItems current={s} onClose={onClose} />

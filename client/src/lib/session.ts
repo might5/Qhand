@@ -41,7 +41,6 @@ import {
   type SystemAction,
   type FileEntry,
   type FileError,
-  type AppEntry,
 } from "./api";
 import { download as downloadFiles, LocalFiles } from "./files";
 import * as media from "./media";
@@ -55,7 +54,7 @@ import { bestCodec, codecUsable } from "./codec";
 import type { MediaView } from "./console";
 import { RECOVERS, type SessionNotice } from "./messages";
 import { CODEC_LABEL } from "./presets";
-import { loadConnDefaults } from "./conn-defaults";
+import { loadConnDefaults, saveConnDefaults } from "./conn-defaults";
 import { store } from "./store";
 import {
   DONE_MS,
@@ -101,15 +100,6 @@ const BACKGROUND_FPS = 5;
 /** 一个会话最多同时看几个显示器（qhand_proto::MAX_STREAMS） */
 const MAX_STREAMS = 4;
 /**
- * 同时在要几个图标：图标走大块通道，网络慢的时候一排几十个一起要会把画面挤住。
- * 剩下的排队，回一个再要下一个
- */
-const MAX_ICON_REQUESTS = 4;
-/**
- * 等一个图标最多等多久：对面是旧版本（不认识这个命令）、应用刚被卸掉、链路半死的时候
- * 不会回音，占着的位置一直不放，后面一整页就再也要不到图标了。超时就当没有
- */
-const ICON_GIVE_UP_MS = 12_000;
 /** 一个光标形状按几种比例生成的 CSS 留着（主窗口和弹出窗口里的比例可能不一样） */
 const MADE_CURSORS = 4;
 /** 显示区域的大小停下来这么久才按新大小请求分辨率（拖动窗口边框时不要每一下都让对方重建编码器） */
@@ -363,6 +353,12 @@ export class RemoteSession {
   /** 要防窥模式（开关）：重连时在连接选项里带上，对方就一直保持防窥。跟着对方说的状态变 */
   privacyWanted = loadConnDefaults().privacy;
   /**
+   * 这次连接要不要让对方把它的窗口铺满那块屏（见 lib/conn-defaults.ts 的 `fillWindows`）：
+   * 起点是「连接默认」，连上时说一次（见 `pushFillWindows`）；会话里按快捷键（⌘⇧F / Ctrl+Shift+F，
+   * 见 components/SessionView.tsx）或者改设置里那一项，就地生效并写回「连接默认」
+   */
+  fillWindows = loadConnDefaults().fillWindows;
+  /**
    * 这次连接一开始就要求防窥（见 [PRIVACY_OPEN_MS]）：连接过场要一直盖到对方的防窥真的开起来。
    * 连上之后用户自己点开关的不算——那时候画面早就出来了，没有什么要遮的
    */
@@ -386,24 +382,6 @@ export class RemoteSession {
    * 对方版本旧、没说过时为 false：不显示解锁入口
    */
   unlockable = false;
-  /**
-   * 对方装了哪些应用（见 `refreshApps`）：还没问过时为 null。问一次是一份全的，
-   * 对方那个平台还列不出来时是空数组
-   */
-  apps: AppEntry[] | null = null;
-  /** 正在等对方回应用清单（面板上转个圈，别让人以为它没反应） */
-  appsLoading = false;
-  /**
-   * 应用的图标（见 `requestAppIcon`）：`AppEntry.id` → `base64,...`。
-   * 值是 `null` 时是"对方说这个应用没有图标"：记下来，不再问第二遍
-   */
-  appIcons = new Map<string, string | null>();
-  /** 还没要的图标（一串 `AppEntry.id`）：同时在要的有上限，见 [`MAX_ICON_REQUESTS`] */
-  private iconQueue: string[] = [];
-  /** 正在等对方回的图标（发了命令还没回）：重复的请求直接跳过 */
-  private iconWaiting = new Set<string>();
-  /** 每个在等的图标一个放弃的闹钟（见 [`ICON_GIVE_UP_MS`]） */
-  private iconTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** 对方的屏幕现在锁着没有（会话开始时一次，之后有变化再来）；没说过时为 null：按没锁处理 */
   locked: boolean | null = null;
   /** 解锁的界面状态（见 unlock.ts）：要密码、正在投递、上次失败的原因…… */
@@ -767,11 +745,6 @@ export class RemoteSession {
     this.privacyWaitTimer = undefined;
     // "采集时本机静音"：对方在 hello 之后重新说
     this.muteLocal = null;
-    // 应用清单：换了会话就重新问（对方可能装了新的，也可能换了一台机器）
-    this.apps = null;
-    this.appsLoading = false;
-    // 图标也一样：换了会话就重新要（对方可能换了一台机器；正在等的那些不会再有回音）
-    this.dropIcons();
     // 解锁：对方重新说锁没锁（见 SessionEvent 的 lock）
     this.unlockable = false;
     this.locked = null;
@@ -1056,7 +1029,6 @@ export class RemoteSession {
     window.removeEventListener("pointerup", this.flushViewport, true);
     window.removeEventListener("mouseup", this.flushViewport, true);
     window.removeEventListener("blur", this.flushViewport);
-    this.dropIcons();
     this.input.dispose();
     this.view.dispose();
     clearTimeout(this.viewTimer);
@@ -1178,21 +1150,6 @@ export class RemoteSession {
         // 开关跟着对方说的变：别的控制端改过、它自己菜单里改过，都以对方的为准
         this.muteLocal = ev.on;
         break;
-      case "apps":
-        // 问一次给一份全的：直接换掉，不做增量（应用是装上、卸掉，没有"改了一半"）
-        this.apps = ev.list;
-        this.appsLoading = false;
-        break;
-      case "appIcon": {
-        // 回来一个就记一个：没有图标（null）也记，面板用名字的首字母顶着，不会再问
-        this.iconWaiting.delete(ev.id);
-        clearTimeout(this.iconTimers.get(ev.id));
-        this.iconTimers.delete(ev.id);
-        this.appIcons.set(ev.id, ev.png === null ? null : `data:image/png;base64,${ev.png}`);
-        this.pumpIcons();
-        this.emit();
-        break;
-      }
       case "clipboardFiles":
         this.remoteFiles = { clip: ev.clip, items: ev.items };
         break;
@@ -2025,67 +1982,6 @@ export class RemoteSession {
     this.emit();
   }
 
-  /**
-   * 问对方它装了哪些应用（面板打开时问一次，之后下拉、点刷新再问）：清单每次都现扫，
-   * 刚在对方那台机器上装的东西下一次就能看到
-   */
-  refreshApps() {
-    if (this.sid === null || this.appsLoading) return;
-    this.appsLoading = true;
-    // 已经有清单时不转圈：刷新时还留着上一份，看到的东西不该跳一下
-    this.command({ cmd: "apps", sid: this.sid });
-    this.emit();
-  }
-
-  /**
-   * 要一个应用的图标（面板上看到哪几个才要哪几个，见 `AppsPanel`）：要过的不再要，
-   * 对方说没有的也不再要。同时在要的最多 [`MAX_ICON_REQUESTS`] 个，剩下的排队
-   */
-  requestAppIcon(id: string) {
-    if (this.sid === null) return;
-    if (this.appIcons.has(id) || this.iconWaiting.has(id)) return;
-    if (this.iconQueue.includes(id)) return;
-    this.iconQueue.push(id);
-    this.pumpIcons();
-  }
-
-  /** 排队要图标：空出来的位置就去要下一个（回一个再要一个，别一次把大块通道占满） */
-  private pumpIcons() {
-    while (this.iconWaiting.size < MAX_ICON_REQUESTS && this.iconQueue.length > 0) {
-      const id = this.iconQueue.shift();
-      if (id === undefined || this.appIcons.has(id)) continue;
-      this.iconWaiting.add(id);
-      clearTimeout(this.iconTimers.get(id));
-      this.iconTimers.set(id, window.setTimeout(() => {
-        this.iconTimers.delete(id);
-        if (!this.iconWaiting.delete(id)) return;
-        // 等不到就当没有：和对方说"没有"一样记下来，别让这一个占着名额、也别再问第二遍
-        this.appIcons.set(id, null);
-        this.pumpIcons();
-        this.emit();
-      }, ICON_GIVE_UP_MS));
-      this.command({ cmd: "appIcon", sid: this.sid!, id });
-    }
-  }
-
-  /** 换会话、关掉的时候把还在等的图标放下（那些回音不会再来） */
-  private dropIcons() {
-    for (const timer of this.iconTimers.values()) clearTimeout(timer);
-    this.iconTimers.clear();
-    this.appIcons.clear();
-    this.iconQueue = [];
-    this.iconWaiting.clear();
-  }
-
-  /**
-   * 在对方那台机器上打开一个应用（`AppEntry.id` 原样发回去）：已经在跑的应用会被切到前台，
-   * 不会起第二份。开起来没有这边看不到——对方不回答这件事
-   */
-  launchApp(id: string) {
-    if (this.sid === null) return;
-    this.command({ cmd: "launchApp", sid: this.sid, id });
-  }
-
   /** 正在把本机麦克风发给对方 */
   get micLive(): boolean {
     return this.micCapturing && this.micState === "ready";
@@ -2233,7 +2129,18 @@ export class RemoteSession {
    */
   pushFillWindows() {
     if (this.sid === null) return;
-    this.command({ cmd: "fillWindows", sid: this.sid, on: loadConnDefaults().fillWindows });
+    this.command({ cmd: "fillWindows", sid: this.sid, on: this.fillWindows });
+  }
+
+  /**
+   * 改「让对方窗口铺满」，会话里按 ⌘⇧F / Ctrl+Shift+F 走这里（见 components/SessionView.tsx）：
+   * 写回「连接默认」（下次连接照新的来），正连着的这一台立刻按新的意思告诉被控端——
+   * 铺满过的窗口在被控端那边会自己还回原位（见 client/src-tauri/src/host/virtual_display）
+   */
+  setFillWindows(on: boolean) {
+    this.fillWindows = on;
+    saveConnDefaults({ fillWindows: on });
+    if (this.sid !== null) this.command({ cmd: "fillWindows", sid: this.sid, on });
   }
 
   /**

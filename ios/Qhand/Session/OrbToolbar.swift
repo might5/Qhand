@@ -192,6 +192,11 @@ struct OrbToolbar: View {
                 }
             }
 
+            // 快捷操作：几颗「替对方按一下」的系统键 + 一颗「窗口满屏」开关。
+            // 这些组合键以前只能靠外接键盘按出来（⌃↑ / ⌃⌘Q / ⇧⌘5 …），或者自己去 Dock 的自定义面板里
+            // 挑出来加上；面板里一行一个说法，点一下就是一次按键
+            if !session.viewOnly, systemKeys { quickOps }
+
             // 低频项（原来折在自绘的「更多」展开里）：系统 List 直接平铺成一个分区
             if moreVisible {
                 Section {
@@ -210,6 +215,60 @@ struct OrbToolbar: View {
                         .menuRowInk(.red)
                 }
             }
+        }
+    }
+
+    /// 对方的系统上有没有这几颗「系统级」组合键可发：mac 与 Windows / Linux 各有一套，手机被控端没有
+    private var systemKeys: Bool {
+        switch session.os {
+        case .mac, .windows, .linux: return true
+        default: return false
+        }
+    }
+
+    /// 快捷操作那一节：窗口满屏（开关）+ 调度中心 / 锁屏 / 截屏 / 强制退出（一次按键）
+    @ViewBuilder
+    private var quickOps: some View {
+        Section {
+            Toggle(isOn: Binding(get: { session.fillWindows }, set: { _ in actions.fillWindows() })) {
+                Label(L.t("menu_fill_windows"), systemImage: "arrow.up.left.and.arrow.down.right")
+                    .menuRowInk(rowInk)
+            }
+            // 调度中心是 mac 的叫法，Windows / Linux 上同一个位置是「任务视图」
+            quickKey(session.os == .mac ? L.t("menu_mission") : L.t("menu_task_view"),
+                     "rectangle.3.group", missionCodes)
+            if session.os == .mac {
+                quickKey(L.t("action_lockScreen"), "lock", ["ControlLeft", "MetaLeft", "KeyQ"])
+                quickKey(L.t("action_screenshot"), "camera.viewfinder", ["MetaLeft", "ShiftLeft", "Digit5"])
+                quickKey(L.t("menu_force_quit"), "xmark.octagon", ["MetaLeft", "AltLeft", "Escape"])
+            } else {
+                quickKey(L.t("action_lockScreen"), "lock", ["MetaLeft", "KeyL"])
+                quickKey(L.t("action_screenshot"), "camera.viewfinder", ["PrintScreen"])
+                quickKey(L.t("menu_task_manager"), "gauge", ["ControlLeft", "ShiftLeft", "Escape"])
+            }
+        } header: {
+            Text(L.t("menu_quick_ops"))
+        } footer: {
+            Text(L.t("menu_quick_ops_desc"))
+        }
+    }
+
+    /// 调度中心 / 任务视图的键位：mac 是 ⌃↑，Windows / Linux 是 Win+Tab
+    private var missionCodes: [String] {
+        session.os == .mac ? ["ControlLeft", "ArrowUp"] : ["MetaLeft", "Tab"]
+    }
+
+    /// 面板里「替对方按一下」的一行：发一组 HID 键（和 Dock 上那颗 `DockAction.mission` 同一套），
+    /// 发完收起面板 —— 屏幕上要能看到对方的反应，面板挡在那儿就什么也看不见
+    private func quickKey(_ title: String, _ icon: String, _ codes: [String]) -> some View {
+        Button {
+            let k = DockKey(codes: codes)
+            session.input(k.press + k.release, now: true)
+            DockHaptic.tap()
+            actions.close()
+        } label: {
+            Label(title, systemImage: icon)
+                .menuRowInk(rowInk)
         }
     }
 
@@ -556,19 +615,9 @@ struct OrbToolbar: View {
         session.setQuality(q)
     }
 
-    // 键盘与输入：双击浮标开关键盘 → 剪贴板 → 快捷键（对方给的系统操作 + 按系统预设的组合）
+    // 键盘与输入：剪贴板 → 快捷键（对方给的系统操作 + 按系统预设的组合）
     private var keyboard: some View {
         list {
-            Section {
-                Toggle(isOn: Binding(get: { app.settings.doubleTapKeyboard },
-                                     set: { app.settings.doubleTapKeyboard = $0 })) {
-                    Label(L.t("double_tap_keyboard"), systemImage: "hand.tap")
-                        .menuRowInk(rowInk)
-                }
-            } footer: {
-                Text(L.t("double_tap_keyboard_desc"))
-            }
-
             Section {
                 Button {
                     guard let text = UIPasteboard.general.string, !text.isEmpty else {
@@ -663,7 +712,10 @@ struct OrbToolbar: View {
 
     private let cardMax: CGFloat = 360
     private let minCard: CGFloat = 232
-    private let gap: CGFloat = 8
+    /// 向上展开时的最大高度：入口现在挂在屏幕底部的 Dock 上，不限高的话卡片会一路铺到屏幕顶，
+    /// 一张面板盖掉大半个画面。封在 520pt，二级页里面自己滚
+    private let cardMaxHeight: CGFloat = 520
+    private let gap: CGFloat = 12
     private let margin: CGFloat = 8
 
     private struct Spot {
@@ -696,7 +748,16 @@ struct OrbToolbar: View {
                                        : (roomRight > roomLeft)
         let sideRoom = preferRight ? roomRight : roomLeft
         let w = min(cardWidth(geo), max(minCard, sideRoom))
-        let x = max(minX, preferRight ? (ball.maxX + gap) : (ball.minX - gap - w))
+        var x = max(minX, preferRight ? (ball.maxX + gap) : (ball.minX - gap - w))
+        // 横屏 Dock 是贴右的竖条：面板向左展开时右边沿不许越过玻璃左边（要留出一道 gap）
+        if anchor.dockVertical {
+            if anchor.dockOnLeft {
+                // Dock 贴左：面板朝右展开，左边沿不许越过玻璃右边
+                x = min(maxRight - w, max(x, anchor.dockOuter + gap))
+            } else {
+                x = max(minX, min(x, anchor.dockOuter - gap - w))
+            }
+        }
         let riding = x < ball.maxX + gap && x + w > ball.minX - gap
         let down = H - bottom - margin - ball.maxY
         let up = ball.minY - top - margin
@@ -704,9 +765,15 @@ struct OrbToolbar: View {
             let y = riding ? ball.maxY + gap : max(ball.minY, top + margin)
             return Spot(x: x, y: y, room: max(180, H - bottom - margin - y), width: w, up: false)
         }
-        let limit = riding ? ball.minY - gap : ball.maxY
-        let y = top + margin
-        return Spot(x: x, y: y, room: max(180, limit - y), width: w, up: true)
+        // 上方展开：**贴着按钮上沿往上长**，高度按 `cardMaxHeight` 封顶
+        // （原来是「从屏幕顶 margin 开始铺到按钮上方」，球在屏幕中下部时卡片会顶到最上面、
+        //  高度能占掉整屏；现在入口固定在 Dock 上，改成贴按钮、限高，二级页在里面滚）
+        // 竖屏 Dock 贴着屏幕底：面板底边取「按钮上沿」和「Dock 玻璃顶边」里更高的那条，
+        // 再留一道 gap —— 只按按钮框算会压进玻璃 2pt，看着就是面板跟 Dock 叠在一起
+        var limit = riding ? ball.minY - gap : ball.maxY
+        if !anchor.dockVertical { limit = min(limit, anchor.dockOuter - gap) }
+        let room = min(max(180, limit - (top + margin)), cardMaxHeight)
+        return Spot(x: x, y: limit - room, room: room, width: w, up: true)
     }
 }
 
@@ -726,6 +793,13 @@ final class OrbAnchor: ObservableObject {
     /// 横屏时的左右安全区（刘海 / 圆角那一侧）：浮层整体 `.ignoresSafeArea()`，胶囊两端要按它让开
     @Published var leading: CGFloat = 0
     @Published var trailing: CGFloat = 0
+    /// Dock 玻璃靠画面那一侧的边界：竖屏是玻璃顶边的 y、横屏是玻璃左边的 x。
+    /// 面板贴 Dock 展开时不许越过这条线 —— 以前按按钮框算，面板底部会压进 Dock 玻璃 2pt（看着就是叠在一起）
+    @Published var dockOuter: CGFloat = 0
+    /// Dock 现在是不是竖排（横屏时贴着某一侧竖着）：决定 `dockOuter` 是横坐标还是纵坐标
+    @Published var dockVertical = false
+    /// 横屏时 Dock 是不是贴左边（灵动岛在右）：面板要改朝右边展开
+    @Published var dockOnLeft = false
     /// 第几次被打开：浮层现在常驻（进会话就建好、关着时透明），靠这个数每次打开都回到主菜单第一页
     @Published var opens = 0
 }

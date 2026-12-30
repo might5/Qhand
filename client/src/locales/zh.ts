@@ -85,6 +85,7 @@ export default {
   "shortcut.nextTab": "切换到下一个 / 上一个标签",
   "shortcut.reopen": "重新打开刚关闭的连接",
   "shortcut.nthTab": "切换到第 1~9 个标签",
+  "shortcut.fillWindows": "让对方窗口铺满（开 / 关）",
 
   // 设置面板（画面中央的浮层，见 components/SettingsPanel.tsx）
   "settings.title": "设置",
@@ -544,6 +545,8 @@ export default {
   "session.privacyOn": "防窥模式（对方的显示器黑屏）",
   "session.mouse": "鼠标：{mode}",
   "session.mouseLocked": "鼠标已锁定在画面上，长按 Esc 放开",
+  "session.fillWindowsOn": "已让对方把窗口铺满（以后连上也这样）",
+  "session.fillWindowsOff": "已让对方把窗口还回原位（以后连上也这样）",
   "session.clickToLock": "点击画面锁定鼠标",
   "mouse.title": "鼠标",
   "mouse.auto": "自动",
@@ -653,15 +656,6 @@ export default {
   "privacy.unavailable": "对方电脑用不了：需要为所有用户安装 Qhand，并在安装时装上虚拟显示器驱动",
   "privacy.notAllowed": "对方电脑的设置不允许防窥模式（config.toml 里的 privacy_mode）",
   "privacy.note": "对方电脑前的人可以断开它的网络或者重启它来结束防窥模式",
-  "apps.title": "应用",
-  "apps.hint": "对方电脑上装的应用：点一下就在那台机器上打开（已经在跑的切到前台）",
-  "apps.search": "搜索应用",
-  "apps.empty": "没有找到应用",
-  "apps.emptyAll": "对方没有报上来任何应用",
-  "apps.loading": "正在读取对方装了哪些应用…",
-  "apps.refresh": "重新读取",
-  "apps.launch": "在对方电脑上打开",
-  "apps.row": "{name} · {path}",
 
   "muteLocal.toggle": "采集时对方静音",
   "muteLocal.hint": "开着时，对方在把声音发给你的期间不出声（扬声器、耳机都静音）。关掉的话它自己也听得见。对方是 macOS 14.2 以上才有这一项",

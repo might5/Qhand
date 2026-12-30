@@ -46,12 +46,6 @@ final class RemoteSession {
     private(set) var hello: HostHello?
     private(set) var displays: [DisplayInfo] = []
     private(set) var currentDisplay = 0
-    /// 对方的 App 资源库（Dock 上的资源库打开时去要）：nil = 还没要过，空数组 = 对方一个应用也没报
-    private(set) var apps: [AppEntry]?
-    /// 已经拿到的应用图标（按 `AppEntry.id` 索引）。按需取：滚到哪格才要哪几个
-    private(set) var appIcons: [String: UIImage] = [:]
-    /// 刚要过图标的 id（对方回空 png 的也记一笔，免得滚动时反复问同一个）
-    @ObservationIgnored private var iconAsked: Set<String> = []
     private(set) var encoder: EncoderInfo?
     private(set) var stats: Stats?
     /// 被控端的提示，按类别（capture / audio / permissions / other）各保留一条
@@ -539,19 +533,6 @@ final class RemoteSession {
             let st = Stats(fps: e.dbl("fps") ?? 0, kbps: e.dbl("kbps") ?? 0, rttMs: e.dbl("rttMs"), width: e.int("width") ?? 0,
                            height: e.int("height") ?? 0, direct: e.bool("direct"))
             main { self.stats = st }
-        case "apps":
-            // 对方的应用列表（Dock 上那个资源库点开才要）：`list` 里每项 {id, name, path}
-            let list = AppEntry.parseList(e.arr("list"))
-            main { self.apps = list }
-        case "appIcon":
-            // 单张应用图标（base64 的 PNG）。取不到的会回 png = null，这边就不放图，界面显示首字母
-            guard let id = e.str("id") else { return }
-            var img: UIImage?
-            if let png = e.str("png"), let data = Data(base64Encoded: png) { img = UIImage(data: data) }
-            main {
-                self.iconAsked.insert(id)
-                if let img { self.appIcons[id] = img }
-            }
         case "notice":
             guard let o = e.obj("notice") else { return }
             let n = Notice(kind: o.str("kind") ?? "", detail: o.str("detail"), screen: o.bool("screen"), input: o.bool("input"),
@@ -781,26 +762,6 @@ final class RemoteSession {
         let on = app?.settings.adaptiveRes ?? true
         Log.info("adaptive resolution: \(on ? "on" : "off")")
         command { Commands.adaptive($0, on) }
-    }
-
-    // ───────────────────────────── App 资源库 ─────────────────────────────
-
-    /// 要一份对方的应用列表（Dock 上的资源库点开时）。已经有一份了就不重复要，`force` 才会重来
-    func refreshApps(force: Bool = false) {
-        if apps != nil, !force { return }
-        command { Commands.apps($0) }
-    }
-
-    /// 要一个应用的图标：滚到哪格才要哪格，同一个只问一次
-    func requestAppIcon(_ id: String) {
-        guard appIcons[id] == nil, iconAsked.insert(id).inserted else { return }
-        command { Commands.appIcon($0, id) }
-    }
-
-    /// 让被控端启动一个应用（点 Dock 资源库里的某一格）
-    func launchApp(_ a: AppEntry) {
-        command { Commands.launchApp($0, a.id) }
-        app?.show(L.t("app_launching", a.name))
     }
 
     // ───────────────────────────── 命令 ─────────────────────────────

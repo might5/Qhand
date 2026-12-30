@@ -57,6 +57,8 @@ export function ControlGroup() {
         <Keys keys={[keys("mod", "tab")]}>{t("shortcut.nextTab")}</Keys>
         <Keys keys={[keys("mod", "1~9")]}>{t("shortcut.nthTab")}</Keys>
         <Keys keys={[keys("mod", "shift", "t")]}>{t("shortcut.reopen")}</Keys>
+        {/* 会话里的那一个（见 components/SessionView.tsx）：不进设置也能切「让对方窗口铺满」 */}
+        <Keys keys={[keys("mod", "shift", "f")]}>{t("shortcut.fillWindows")}</Keys>
       </div>
     </Group>
   );

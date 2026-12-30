@@ -129,22 +129,6 @@ enum Commands {
         if once { c["once"] = true }
         return c
     }
-    // ── App 资源库（`qhand_proto::session` 的 `ControllerMsg::Apps` / `LaunchApp` / `AppIcon`）──
-
-    /// 要一份对方的应用列表：回复事件 `apps`，带 `list: [{id, name, path}]`
-    static func apps(_ sid: UInt32) -> JSON { cmd("apps", sid) }
-    /// 让被控端启动一个应用（`id` 原样用列表里给的）
-    static func launchApp(_ sid: UInt32, _ id: String) -> JSON {
-        var c = cmd("launchApp", sid)
-        c["id"] = id
-        return c
-    }
-    /// 要一个应用的图标：回复事件 `appIcon`，带 `id` 和 `png`（base64，取不到时是 null）
-    static func appIcon(_ sid: UInt32, _ id: String) -> JSON {
-        var c = cmd("appIcon", sid)
-        c["id"] = id
-        return c
-    }
     /// 打开 / 关掉对方的自适应分辨率（`qhand_proto::session` 的 `ControllerMsg::Adaptive`）：开着时本机报的
     /// 屏幕尺寸才决定对方补屏那块虚拟显示器的大小
     static func adaptive(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("adaptive", sid); c["on"] = on; return c }

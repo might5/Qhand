@@ -37,11 +37,14 @@ enum DebugHost {
             frames.append(buf)
         }
         var phase = 0.0
+        // 默认不发声（模拟器音量跟着 Mac 走，自测时太吵）；要测音频再加 -QhandHostSelfTestAudio 1
+        let sound = UserDefaults.standard.bool(forKey: "QhandHostSelfTestAudio")
         timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { _ in
             n += 1
             let buf = frames[n % frames.count]
             let now = CMClockGetTime(CMClockGetHostTimeClock())
             r.pushVideo(buf, pts: now)
+            guard sound else { return }
             // 33 ms 的 440 Hz（44.1 kHz，检查重采样）
             let frames = 1470
             var pcm = [Int16](repeating: 0, count: frames * 2)
