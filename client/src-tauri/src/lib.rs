@@ -1188,6 +1188,21 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
             // 同上：先按原来的设置重建菜单，改好了再刷新
             state.hub.send_modify(|_| {});
         }
+        // 连接时铺不铺满窗口：写进配置（下次连接照它来），本机正连着的话这一次也马上照新的意思做
+        #[cfg(target_os = "macos")]
+        "fill_windows" => {
+            let state = app.state::<AppState>();
+            let on = !host::virtual_display::fill_default();
+            match crate::config::save_fill_windows(on) {
+                Ok(()) => {
+                    host::virtual_display::set_fill_default(on);
+                    host::virtual_display::set_fill(on);
+                }
+                Err(e) => warn!("can't change filling windows: {e:#}"),
+            }
+            // 勾选项被点击时系统会自动翻转勾选状态：先按原来的设置重建菜单，改好了再刷新
+            state.hub.send_modify(|_| {});
+        }
         "new_pairing" | "forget_paired" => {
             let cmd = if id == "new_pairing" {
                 PairingCmd::NewCode
@@ -1877,6 +1892,8 @@ fn apply_setting(app: &AppHandle, key: &str, value: &serde_json::Value) {
         }
         #[cfg(target_os = "macos")]
         "pause_awdl" => awdl::set(app, on),
+        // 连接时铺不铺满窗口：下一块屏建出来就按这个来，正在连着的会话不动（会话里要改走 `FillWindows`）
+        "fill_windows" => host::virtual_display::set_fill_default(on),
         // 防窥模式在启动被控端时读一遍：这里只要文件改了，下次启动生效
         "privacy_mode" => {}
         "autostart" => apply_autostart(app, on),

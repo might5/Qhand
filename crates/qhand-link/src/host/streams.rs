@@ -281,6 +281,7 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
         ControllerMsg::Apps => Request::Apps,
         ControllerMsg::LaunchApp { id } => Request::LaunchApp(id),
         ControllerMsg::AppIcon { id } => Request::AppIcon(id),
+        ControllerMsg::FillWindows { on } => Request::FillWindows(on),
         ControllerMsg::MuteLocal { on } => Request::MuteLocal(on),
         ControllerMsg::Unlock { password, submit } => {
             Request::Unlock(UnlockRequest { password, submit })

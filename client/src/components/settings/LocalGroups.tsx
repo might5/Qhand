@@ -362,6 +362,16 @@ export function HostGroup() {
         disabled={!s}
         onChange={(on) => void changeSetting("auto_unlock", on)}
       />
+      {/* 连上之后把窗口铺满虚拟屏：窗口搬运只有 macOS 有（见 host/virtual_display 的 fill_windows） */}
+      {OS === "mac" && (
+        <Toggle
+          label={t("settings.fillWindows")}
+          hint={t("settings.fillWindowsHint")}
+          checked={s?.fill_windows ?? true}
+          disabled={!s}
+          onChange={(on) => void changeSetting("fill_windows", on)}
+        />
+      )}
       {OS === "mac" && (
         <Toggle
           label={t("settings.pauseAwdl")}

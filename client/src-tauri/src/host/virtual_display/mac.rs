@@ -1066,6 +1066,24 @@ fn fill_windows(display: CGDirectDisplayID) {
     layout::fill_later(area.with_edges(l, t, r, b));
 }
 
+/// 控制端刚在这次会话里切了「铺满窗口」（见 `qhand_proto::session` 的 `FillWindows`）：马上照新的意思做一次
+///
+/// 关掉时要把已经铺满的还回原位——否则窗口留在被拉伸的状态，控制端关了开关也不见窗口回来。
+/// 铺满过的窗口原位记在 `crate::host::layout` 里，`restore_later` 一并搬回去；没铺过时它是空操作
+pub(super) fn apply_fill(on: bool) {
+    if !on {
+        layout::restore_later();
+        // 屏还在、还没撤：把这一轮的铺满记成做过了，免得管理线程按"尺寸变了要回铺"又搬一次。
+        // 这里只认屏上的结果，管理线程那边下一次尺寸变化会自己复位
+        return;
+    }
+    let Some(display) = current() else {
+        // 还没建屏（会话刚连上、屏还在配置）：管理线程到时会按开关自己铺，这里不用做
+        return;
+    };
+    fill_windows(display);
+}
+
 /// 铺满时四条边各让出多少（点）：本机的菜单栏、程序坞、刘海和控制端的安全区，每条边取大的那个。
 ///
 /// 控制端报的是像素，先按缩放换算成点（和虚拟屏建的时候用的是同一个 `scale`，见 [`Shape::fixed_hidpi`]）：
@@ -1463,8 +1481,11 @@ fn run() {
                 && !f.quiet(now)
                 && now.duration_since(f.born) >= FILL_SETTLE
             {
+                // 关着（见 `super::fill_wanted`）：这一位照样记上，不然每轮都要问一次；屏换了尺寸会重新置 false
                 f.filled = true;
-                fill_windows(f.display.id);
+                if super::fill_wanted() {
+                    fill_windows(f.display.id);
+                }
             }
             let mut done = None;
             if let Some((slot, since)) = &f.main_slot {

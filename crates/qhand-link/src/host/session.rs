@@ -182,6 +182,9 @@ pub enum Request {
     LaunchApp(String),
     /// 要一个应用的图标（`id` 同上）。回 `HostMsg::AppIcon`：取不到时图标是空的，也会回
     AppIcon(String),
+    /// 在这次会话里把本机的窗口铺满虚拟屏（`true`）/ 还回原位（`false`，见
+    /// `qhand_proto::session` 的 [`ControllerMsg::FillWindows`]）。只影响这一次会话，设置不动
+    FillWindows(bool),
 }
 
 /// 一次解锁请求（[`Request::Unlock`]）

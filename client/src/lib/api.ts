@@ -312,6 +312,8 @@ export interface SettingsSnapshot {
   auto_unlock: boolean;
   /** 远程控制时暂停隔空投送（macOS） */
   pause_awdl: boolean;
+  /** 连上之后把本机窗口铺满远程那块屏（见 config.rs 的 fill_windows） */
+  fill_windows: boolean;
   /** 允许控制端打开防窥模式 */
   privacy_mode: boolean;
   /** 局域网发现（qhand_proto::discovery::LanDiscovery）：关掉就一个字节都不发 */

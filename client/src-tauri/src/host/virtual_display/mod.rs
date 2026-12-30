@@ -52,6 +52,7 @@ mod plan;
 mod topology;
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -355,6 +356,52 @@ pub fn wanted_pixels() -> Option<(u32, u32)> {
         .map(|(w, h, _)| (w, h))
 }
 
+/// 设置里「连上之后把窗口铺满虚拟屏」的默认值（`config.toml` 的 `fill_windows`，见 `crate::config`）。
+///
+/// 放在这里而不是每次去读配置文件：铺满发生在管理线程和后台线程上，读文件太慢，也容易和写配置撞上。
+/// 设置里改了就调 [`set_fill_default`]
+static FILL_DEFAULT: AtomicBool = AtomicBool::new(true);
+
+/// 控制端在**这次会话**里自己切的「铺满窗口」（见 `qhand_proto::session` 的 `FillWindows`）：
+/// 0 没切过（照 [`FILL_DEFAULT`]）、1 开、2 关。会话开始、结束时清回 0，下次连接又听设置里的
+static FILL_SAID: AtomicU8 = AtomicU8::new(0);
+
+/// 设置里「连接时铺满窗口」的默认值变了（见 `crate::config::Settings::fill_windows`）
+pub fn set_fill_default(on: bool) {
+    FILL_DEFAULT.store(on, Ordering::Relaxed);
+}
+
+/// 设置里「连接时铺满窗口」现在开着没有：托盘菜单拿它画勾（[`set_fill_default`] 存下来的那份，
+/// 不读 `config::settings()`——那是进程启动时的快照，改过就不对了）
+pub fn fill_default() -> bool {
+    FILL_DEFAULT.load(Ordering::Relaxed)
+}
+
+/// 这次会话要不要把窗口铺满（见 [`FILL_DEFAULT`]、[`FILL_SAID`]）
+pub(super) fn fill_wanted() -> bool {
+    match FILL_SAID.load(Ordering::Relaxed) {
+        1 => true,
+        2 => false,
+        _ => FILL_DEFAULT.load(Ordering::Relaxed),
+    }
+}
+
+/// 控制端在这次会话里切了「铺满窗口」：马上照新的意思做一次（铺满过的窗口还回原位）
+///
+/// 只覆盖这一次会话，不改设置；会话结束、新的会话开始又回到设置里的默认（见 [`want_fill_for_new_session`]）
+pub fn set_fill(on: bool) {
+    FILL_SAID.store(if on { 1 } else { 2 }, Ordering::Relaxed);
+    #[cfg(target_os = "macos")]
+    mac::apply_fill(on);
+    #[cfg(not(target_os = "macos"))]
+    let _ = on;
+}
+
+/// 新会话开始：控制端上一次自己切的作废，回到设置里的默认
+pub(super) fn forget_fill_choice() {
+    FILL_SAID.store(0, Ordering::Relaxed);
+}
+
 /// 自适应分辨率现在该建多大的桌面（像素）；`None`：没有控制端开着自适应、或者它没报过，照默认的 1920×1080
 ///
 /// 控制端报的尺寸要稳定 [`SIZE_SETTLE`] 才算数：拖动窗口时尺寸一直在变，等它停下来再重建。
@@ -515,6 +562,8 @@ pub fn join(session_id: u64) -> Lease {
     let usable = false;
     #[cfg(target_os = "macos")]
     let privacy = curtain::usable();
+    // 新会话：控制端上一次自己切的「铺满窗口」作废，回到设置里的默认（见 [`fill_wanted`]）
+    forget_fill_choice();
     let mut w = HUB.wants.lock().unwrap();
     w.sessions.insert(session_id);
     // 自适应分辨率照第一个连上来的控制端建（见 [`wanted_size`]）：连上来的顺序就是这里的顺序

@@ -257,6 +257,23 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
     // 局域网发现：三档子菜单（关闭 / 只发现别人 / 完整）。点一下写进 config.toml，
     // 发现和局域网入口马上跟着换（和设置面板里那一条走同一条路，见 crate::lan::set_mode）
     menu.append(&lan_menu(app)?)?;
+    // 连上之后把本机窗口铺满远程那块屏（macOS 才有窗口搬运，见 `host::layout`）：勾掉就不动窗口。
+    // 点一下写进 config.toml，下次连接照这个来（同一次会话里被控端还能自己切，见 `FillWindows`）
+    #[cfg(target_os = "macos")]
+    {
+        let on = crate::host::virtual_display::fill_default();
+        menu.append(&CheckMenuItem::with_id(
+            app,
+            "fill_windows",
+            tr!(
+                "连接时铺满窗口",
+                "Fill windows when connecting"
+            ),
+            true,
+            on,
+            None::<&str>,
+        )?)?;
+    }
     menu.append(&PredefinedMenuItem::separator(app)?)?;
     // 设置：和原生菜单的「设置…」（Cmd+,）是同一个面板，点这一项直接打开发那个浮层，
     // 不用先进控制台再找齿轮

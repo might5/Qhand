@@ -811,6 +811,9 @@ impl Platform for Desktop {
                     tokio::task::spawn_blocking(move || super::set_mute_local_from_session(on));
                 }
             }
+            // 控制端在这次会话里切「铺满窗口」：马上照新的意思搬 / 还回去（见 `virtual_display`）。
+            // 搬窗口要逐个问系统，那是另一条线程上的事，这里只喊一声
+            Request::FillWindows(on) => virtual_display::set_fill(on),
             Request::Settings(s) => {
                 self.settings = s;
                 for (stream, p) in self.pipelines.iter().enumerate() {

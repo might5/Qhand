@@ -288,6 +288,8 @@ impl HostService {
         let prevent_sleep = cfg!(target_os = "macos").then(power::prevent_sleep);
         // 远程解锁：Linux 判断不了锁没锁（见 [`unlock`]），菜单里也就没有这一项
         let auto_unlock = unlock::supported().then(unlock::auto_unlock);
+        // 连接时铺不铺满窗口（见 `layout`）：虚拟屏那边一次问一次，别去读配置文件
+        virtual_display::set_fill_default(config::settings().fill_windows);
         // 采集时本机静音只有 macOS 做得到（Core Audio 的进程 tap，见 [`audio`]）
         let mute_local = cfg!(target_os = "macos").then(|| {
             let on = cfg!(target_os = "macos") && config::settings().mute_local_audio;

@@ -261,6 +261,13 @@ struct SettingsView: View {
                         labeled("privacy_toggle", "privacy_on_desc")
                     }
                     .disabled(app.session?.privacyState.map { !$0.usable } ?? false)
+                    // 让对方把它的窗口铺满那块虚拟屏：只对这次连接有效，对方的默认在它自己的设置里
+                    if let session = app.session, !session.viewOnly {
+                        Toggle(isOn: Binding(get: { session.fillWindows },
+                                             set: { session.setFillWindows($0) })) {
+                            labeled("fill_windows_toggle", "fill_windows_desc")
+                        }
+                    }
                     // 对方是 macOS 14.2 以上才有这一项（它自己会说）：没有就不显示这一行
                     if let muteLocal = app.session?.muteLocal {
                         Toggle(isOn: Binding(get: { muteLocal }, set: { app.session?.setMuteLocal($0) })) {

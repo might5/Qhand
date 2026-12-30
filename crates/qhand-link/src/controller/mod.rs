@@ -312,6 +312,12 @@ pub enum Command {
         sid: u32,
         id: String,
     },
+    /// 在当前这次会话里把对方的窗口铺满虚拟屏（`on`）/ 还回原位（`!on`），见
+    /// [`qhand_proto::session::ControllerMsg::FillWindows`]。只覆盖这次会话，不改对方的设置
+    FillWindows {
+        sid: u32,
+        on: bool,
+    },
     /// 把界面复制的文本发给被控端（网页版、Android：剪贴板由界面自己读）。走大块通道，网络慢、
     /// 前面还排着好几次没发完时丢掉这一次
     Clipboard {
@@ -369,6 +375,7 @@ impl Command {
             | Command::Apps { sid }
             | Command::LaunchApp { sid, .. }
             | Command::AppIcon { sid, .. }
+            | Command::FillWindows { sid, .. }
             | Command::Clipboard { sid, .. }
             | Command::ClipboardSync { sid, .. }
             | Command::ClipboardCleared { sid }
@@ -984,6 +991,7 @@ impl ControllerService {
             Command::Apps { sid } => (sid, ControllerMsg::Apps),
             Command::LaunchApp { sid, id } => (sid, ControllerMsg::LaunchApp { id }),
             Command::AppIcon { sid, id } => (sid, ControllerMsg::AppIcon { id }),
+            Command::FillWindows { sid, on } => (sid, ControllerMsg::FillWindows { on }),
             Command::Unlock {
                 sid,
                 password,
@@ -1205,6 +1213,12 @@ impl ControllerService {
     /// 要一个应用的图标（`id` 见 [`SessionEvent::Apps`]）：答案从 [`SessionEvent::AppIcon`] 回来
     pub fn app_icon(&self, sid: u32, id: impl Into<String>) -> Result<(), Problem> {
         self.send(sid, ControllerMsg::AppIcon { id: id.into() })
+    }
+
+    /// 在当前这次会话里把对方的窗口铺满虚拟屏（`on`）/ 还回原位（`!on`，见 `qhand_proto::session` 的
+    /// [`ControllerMsg::FillWindows`]）。只影响这次会话，对方的设置不动
+    pub fn fill_windows(&self, sid: u32, on: bool) -> Result<(), Problem> {
+        self.send(sid, ControllerMsg::FillWindows { on })
     }
 
     /// 断开会话（[`Command::Disconnect`]）

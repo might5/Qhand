@@ -162,6 +162,8 @@ const en: Record<MsgKey, Msg> = {
   "settings.lockOnEndHint": "Lock this computer once the remote session is over",
   "settings.preventSleep": "Don't sleep while being controlled",
   "settings.preventSleepHint": "This computer stays awake while someone is controlling it",
+  "settings.fillWindows": "Fill windows when connecting",
+  "settings.fillWindowsHint": "Once connected, this Mac's windows are stretched across the remote screen so you see one full desktop; their original positions are restored when the session ends. Turn it off to leave windows where they are",
   "settings.muteLocal": "Mute this computer while controlled",
   "settings.muteLocalHint": "Once audio is captured, this computer's speakers stay quiet to avoid echo",
   "settings.autoUnlock": "Allow remote unlock",

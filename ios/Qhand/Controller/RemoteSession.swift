@@ -91,6 +91,8 @@ final class RemoteSession {
     /// 对方"采集声音时本机静音"开着没有（对方是 macOS 14.2 以上才有这一项，Hello 之后说一次、有变化再说）。
     /// nil：对方没有这一项（不是 Mac、系统太旧、版本旧），界面上不显示这个开关
     private(set) var muteLocal: Bool?
+    /// 这次连接要不要让对方把窗口铺满（见 `setFillWindows`）。对方的默认在被控端的设置里，这里只覆盖这一次
+    private(set) var fillWindows = true
     /// 对方的屏幕锁着没有（会话开始时一次，之后有变化再来；对方版本旧、不会说的时候为 nil，按"没锁"处理）
     private(set) var locked: Bool?
     /// 对方开着"允许远程解锁本机屏幕"
@@ -1000,6 +1002,16 @@ final class RemoteSession {
         guard !viewOnly, muteLocal != nil, handle != 0, sid >= 0, !closed else { return }
         muteLocal = on
         command { Commands.muteLocal($0, on) }
+    }
+
+    // ── 铺满窗口 ──
+
+    /// 让对方把窗口铺满它的虚拟屏（`true`）/ 还回原位（`false`）：只影响这次连接，对方的设置不动。
+    /// 铺满过的窗口在断开、或者关掉时自己还回去
+    func setFillWindows(_ on: Bool) {
+        guard !viewOnly, handle != 0, sid >= 0, !closed else { return }
+        fillWindows = on
+        command { Commands.fillWindows($0, on) }
     }
 
     // ── 解锁屏幕 ──

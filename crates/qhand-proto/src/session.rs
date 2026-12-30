@@ -963,6 +963,15 @@ pub enum ControllerMsg {
         #[n(0)]
         id: String,
     },
+    /// 控制端要在当前这次会话里把被控端的窗口铺满虚拟屏，还是保持原样（见 `client` 的 `host::layout`）。
+    ///
+    /// 连接时的默认行为在被控端的设置里（`fill_windows`），这条只覆盖当前会话：连上之后随时可以再切。
+    /// 铺满过的窗口在关掉、或者会话结束时还回原位
+    #[n(21)]
+    FillWindows {
+        #[n(0)]
+        on: bool,
+    },
 }
 
 impl ControllerMsg {
@@ -986,7 +995,8 @@ impl ControllerMsg {
             | Self::MuteLocal { .. }
             | Self::Apps
             | Self::LaunchApp { .. }
-            | Self::AppIcon { .. } => SessionLane::Control,
+            | Self::AppIcon { .. }
+            | Self::FillWindows { .. } => SessionLane::Control,
         }
     }
 }

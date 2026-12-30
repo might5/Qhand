@@ -167,6 +167,8 @@ export default {
   "settings.lockOnEndHint": "远程会话结束后锁上这台电脑的屏幕",
   "settings.preventSleep": "被控时不自动睡眠",
   "settings.preventSleepHint": "正在被别人控制时，这台电脑不进入睡眠",
+  "settings.fillWindows": "连接时铺满窗口",
+  "settings.fillWindowsHint": "连上之后，把本机窗口铺满远程那块屏，远程看到的就是一整块桌面；窗口原位记着，断开时还回去。大屏上嫌它多余就关掉，窗口留在原处不动",
   "settings.muteLocal": "被控时本机静音",
   "settings.muteLocalHint": "采集了声音之后，这台电脑的扬声器不出声，免得回声",
   "settings.autoUnlock": "允许远程解锁",

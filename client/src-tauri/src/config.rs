@@ -128,6 +128,10 @@ pub struct Settings {
     /// （[`save_pause_awdl`]，马上生效，不用重新启动）
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub pause_awdl: bool,
+    /// 连上之后把窗口铺满虚拟屏（`fill_windows`，macOS 被控端，见 `host::layout`）：默认开着，远程看到的
+    /// 就是整块桌面。大屏（或本机窗口本来就摆得好）嫌它多余时关掉，窗口就留在原处。模板里没有它：
+    /// 托盘菜单、控制台里切换时写入（[`save_fill_windows`]），下一次连接生效
+    pub fill_windows: bool,
     /// 采集声音时本机静音（`mute_local_audio`，macOS 被控端，见 `host::audio`）：控制端在听的时候，
     /// 被控端的扬声器/耳机不出声。模板里没有它：默认开着，在菜单栏图标的菜单里切换时写入
     /// （[`save_mute_local_audio`]，下一次采集生效）
@@ -162,6 +166,7 @@ impl Default for Settings {
             prevent_sleep: false,
             auto_unlock: false,
             pause_awdl: false,
+            fill_windows: true,
             mute_local_audio: true,
             update_channel: crate::update::Channel::Stable,
             check_updates: true,
@@ -276,6 +281,8 @@ pub struct SettingsSnapshot {
     pub auto_unlock: bool,
     /// 远程控制时暂停隔空投送（macOS）
     pub pause_awdl: bool,
+    /// 连上之后把窗口铺满虚拟屏
+    pub fill_windows: bool,
     /// 允许控制端打开防窥模式
     pub privacy_mode: bool,
     /// 开机自动启动（macOS 上是登录时自动启动的记录）
@@ -298,6 +305,7 @@ impl SettingsSnapshot {
             mute_local_audio: s.mute_local_audio,
             auto_unlock: s.auto_unlock,
             pause_awdl: s.pause_awdl,
+            fill_windows: s.fill_windows,
             privacy_mode: s.privacy_mode,
             autostart: s.autostart,
             update_channel: s.update_channel.code(),
@@ -337,6 +345,7 @@ pub fn save_one(key: &str, value: &serde_json::Value) -> Result<bool> {
         "mute_local_audio" if same(now.mute_local_audio) => return Ok(false),
         "auto_unlock" if same(now.auto_unlock) => return Ok(false),
         "pause_awdl" if same(now.pause_awdl) => return Ok(false),
+        "fill_windows" if same(now.fill_windows) => return Ok(false),
         "privacy_mode" if same(now.privacy_mode) => return Ok(false),
         "autostart" if same(now.autostart) => return Ok(false),
         "check_updates" if same(now.check_updates) => return Ok(false),
@@ -352,6 +361,7 @@ pub fn save_one(key: &str, value: &serde_json::Value) -> Result<bool> {
             "mute_local_audio" => put_mute_local_audio(doc, bool_of(key, value)?),
             "auto_unlock" => put_auto_unlock(doc, bool_of(key, value)?),
             "pause_awdl" => put_pause_awdl(doc, bool_of(key, value)?),
+            "fill_windows" => put_fill_windows(doc, bool_of(key, value)?),
             "privacy_mode" => {
                 put_setting(
                     doc,
@@ -436,6 +446,9 @@ fn parse(text: &str) -> Result<Settings> {
     }
     if let Some(v) = doc.get("pause_awdl").and_then(|v| v.as_bool()) {
         s.pause_awdl = v;
+    }
+    if let Some(v) = doc.get("fill_windows").and_then(|v| v.as_bool()) {
+        s.fill_windows = v;
     }
     if let Some(v) = doc.get("mute_local_audio").and_then(|v| v.as_bool()) {
         s.mute_local_audio = v;
@@ -1343,6 +1356,27 @@ fn pause_awdl_note() -> String {
     tr!(
         "# 远程控制时暂停隔空投送（macOS）：用 Wi-Fi 联网、被远程控制或者控制别的电脑时暂停 AWDL（隔空投送、隔空播放、随航、通用控制等用的 Wi-Fi 直连），远程控制不再周期性地卡顿，结束后恢复。要装一个小组件，在菜单栏图标的菜单\"远程控制时暂停隔空投送\"里打开、关掉时记下\n",
         "# Pause AirDrop during remote control (macOS): while on Wi-Fi and being controlled or controlling another computer, pause AWDL (the Wi-Fi peer-to-peer link of AirDrop, AirPlay, Sidecar, Universal Control and the like) so remote control doesn't stutter now and then; it resumes afterwards. Needs a small helper; saved when you switch \"Pause AirDrop during remote control\" in the menu bar icon's menu\n"
+    )
+}
+
+/// 写入 `fill_windows`（见 [`Settings::fill_windows`]）：下次连接生效
+pub fn save_fill_windows(on: bool) -> Result<()> {
+    edit(|doc| {
+        put_fill_windows(doc, on);
+        Ok(())
+    })
+}
+
+/// 写入 `fill_windows`（模板里没有：默认铺满。加上时带一段说明）
+fn put_fill_windows(doc: &mut DocumentMut, on: bool) {
+    put_setting(doc, "fill_windows", toml_edit::value(on), fill_windows_note);
+}
+
+/// `fill_windows` 前面的说明
+fn fill_windows_note() -> String {
+    tr!(
+        "把本机窗口铺满远程那块屏：远程看到的就是一整块桌面。窗口原来的位置记着，断开时还回去。嫌它多余（大屏上窗口本来就摆得开）就改成 false，窗口留在原处不动。",
+        "Fill this Mac's windows into the remote screen. Their original positions are remembered and restored when the session ends. Set it to false to leave windows where they are."
     )
 }
 
