@@ -3,6 +3,24 @@
 格式：每个版本一节，标题写成 `## vX.Y.Z` 或 `## vX.Y.Z-rc.N`。
 发布时 `.github/workflows/release.yml` 会把与 tag 同名的那一节插到 Release 说明的最前面，所以标题必须和 tag 完全一致。
 
+## v1.0.2-rc.3 — 2026-12-30
+
+rc.2 之后的补丁，只有一件事：**连上之后要不要把本机窗口铺满虚拟屏，现在可以关**。以前是一律铺满——远程看到整块桌面是方便，但本机接了大屏、窗口本来就摆得开时，铺满反而把人家摆好的位置全打乱，断开才还回去。现在被控端的 `config.toml` 多一个 `fill_windows`（默认还开着，行为和以前一样），托盘菜单、控制台设置面板都能切；控制端在这次会话里也能自己切，新会话回到设置里的默认。
+
+### 变更
+
+- **被控端配置新增 `fill_windows`**（`client/src-tauri/src/config.rs`）：默认 `true`，即"连上就铺满"，和以前一样；改成 `false` 之后连上不动窗口，窗口留在原处。写进 `config.toml` 时带一段中英说明（`save_fill_windows`、`fill_windows_note`），走的是 `prevent_sleep` / `pause_awdl` 那一套。
+- **铺满发生在屏稳下来那一刻，开关当场问一次**（`host/virtual_display/mod.rs`、`mac.rs`）：新增 `FILL_DEFAULT`（设置里的默认）与 `FILL_SAID`（控制端这次会话自己切的），`fill_wanted()` 合起来算；管理线程到"该铺了"那一步才问，关着就只把 `filled` 记上、不搬窗口。原来的行为、时机、让出的边（菜单栏 / 程序坞 / 刘海 / 控制端安全区）一点没变。
+- **托盘菜单加「连接时铺满窗口」**（`client/src-tauri/src/tray.rs`、`lib.rs`）：勾选状态取自运行中的那份默认值（`fill_default()`，不读 `config::settings()`——那是进程启动时的快照）。勾掉时除了写配置，还顺手把**当前这次会话**已经铺满的窗口还回原位，点了就能看见效果，不用等下次连接。
+- **控制台设置面板同一项**（`client/src/components/settings/LocalGroups.tsx`、`lib/api.ts`、`locales`）：被控行为里加「连接时铺满窗口」，和托盘菜单写的是同一个键（`apply_setting` 里同步 `set_fill_default`），只在 macOS 上显示（窗口搬运只有 macOS 有）。
+- **协议新增 `ControllerMsg::FillWindows`**（`crates/qhand-proto/src/session.rs`，`#[n(21)]`，走 Control 通道）：控制端在当前会话里切「铺满 / 不铺满」，被控端收到就照新的意思做一次——开就重新铺，关就 `layout::restore_later()` 把窗口还回去。链路层补齐 `Command::FillWindows`（JSON `fillWindows`，给 iOS / Android / 网页版用）、`Request::FillWindows` 与各平台的处理（`qhand-mobile` 的 Android 被控端没有窗口可搬，忽略）。新会话开始时 `FILL_SAID` 清回 0，回到设置里的默认。
+- **iOS 设置页加「让对方窗口铺满」**（`ios/Qhand/Core/Protocol.swift`、`Controller/RemoteSession.swift`、`UI/SettingsView.swift`、`Shared/L10n.swift`）：只覆盖当前这次连接（下次连接照被控端自己的设置），文案里写清了怎么改默认。
+
+### 说明
+
+- 铺满过的窗口原位仍记在 `host::layout` 里，断开、或者会话中关掉开关时都还回去；`fill_later` 的 `Filled::adopt` 保证重复铺满时"原位"始终是最早那一份，不会记成铺满后的位置。
+- 大屏上嫌多余：托盘菜单里勾掉「连接时铺满窗口」即可（或在控制台设置里关），以后连接都不再动窗口。
+
 ## v1.0.2-rc.2 — 2026-12-30
 
 rc.1 之后的第二个预发布版，主体是 iOS 控制端的会话界面：底部 Dock 重做成**屏幕底部正中的悬浮胶囊**（功能键当主体、系统快捷键收进自定义面板、应用库在 Dock 里就地展开，横屏也一样居中在底部），画面摆进一层看不见的固定窗口、可用区四边对称地算、键盘弹起不再把画面缩小，画面周围那几块留白改成跟着画面平均色走。Mac 被控端的应用清单改为只报 Dock 上的应用；iOS 打包脚本修掉广播扩展已删除后仍要签名的死结。
