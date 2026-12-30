@@ -5,7 +5,7 @@
 
 ## v1.0.2-rc.4 — 2026-12-30
 
-rc.3 把「连上要不要把窗口铺满」做在了被控端（`config.toml` 加本机托盘菜单），口径不对：这件事该由**控制端**决定——控制端在设置里选「连接默认」，连上之后告诉对方要不要铺。这一版把它整条挪过去，被控端只负责照做。
+这一版两件事。一是 rc.3 把「连上要不要把窗口铺满」做在了被控端（`config.toml` 加本机托盘菜单），口径不对：这件事该由**控制端**决定——控制端在设置里选「连接默认」，连上之后告诉对方要不要铺。整条挪过去，被控端只负责照做。二是 iOS 会话界面的一轮打磨：Dock 功能键精简后扩到 19 个、加号里点一下就加、按下有触感，横屏那两颗状态药丸跟着挖孔换侧，同时把三端的「资源库」拿掉。
 
 ### 变更
 
@@ -18,6 +18,25 @@ rc.3 把「连上要不要把窗口铺满」做在了被控端（`config.toml` �
 - **被控端不再提供开关**（`client/src-tauri/src/tray.rs`、`lib.rs`、`client/src/components/settings/LocalGroups.tsx`）：撤掉托盘菜单里的「连接时铺满窗口」和控制台「被控行为」里那一项，免得两处都能设、口径打岔。
 - **`config.toml` 的 `fill_windows` 降级为兜底默认**（`config.rs`、`host/virtual_display/mod.rs`）：只在对面没说时生效（控制端版本旧、或者不是 Qhand）。`FILL_SAID` 的语义从"控制端这次会话自己切的"改成"控制端连上时按它的连接默认说的"，`fill_wanted()` 仍然是它优先、兜底在后。
 - **文案与注释同步**（`ios/Shared/L10n.swift`、`client/src/locales`、Android 的 `strings.xml`、`crates/qhand-proto/src/session.rs` 的 `FillWindows` 注释）：都写明这是控制端的「连接默认」，被控端的 `fill_windows` 只是兜底。
+
+### iOS 会话界面
+
+- **Dock 功能键精简后扩到 19 个**（`ios/Qhand/Session/SessionDock.swift` 的 `DockAction`）：`keyboard, sound, mic, avSync, fit, fitNow, adaptive, hidpi, fill, mission, lock, screenshot, forceQuit, unlock, rotate, display, files, rebuild, minimize`。替对方按系统组合键的那几项（调度中心 / 任务视图、锁屏、截屏、强制退出 / 任务管理器）在 Dock 上一律走 `keyCodes(os:)`，mac 与 Windows / Linux 各一套；手机当被控端时用不上的项在键位面板里灰着，Dock 上也不显示。
+- **「＋」里点一下就加进 Dock**（`DockPalette`、`DockStore`）：功能键、单键、组合键、实时信息都在同一张面板里，点了加、再点拿掉，改完立刻生效。`QhandDockVersion` 升到 4，迁移时无条件补 `fill` 与 `mission`——Dock 配置跨设备共用，不按当前对方系统判断，手机被控端时那颗灰着的可以手动拿掉。
+- **按钮间距与按下触感**（`stripGap`、新增 `DockHaptic`）：可滑动键位区的按钮间距 4 → 6，一排仍放得下，挨着点也不容易点错；按下即有轻触感——常驻一个 `.light` 的 `UIImpactFeedbackGenerator`，按 `prepare()` + `impactOccurred(intensity: 0.75)` 触发，挂在 `DockPressStyle` 的 `isPressed` 上，按下震、抬起不震。功能键、键位、`+`、右端面板按钮、面板里的候选格子、恢复默认、关闭叉全都有。
+- **Dock 格子放大**（`SessionDock.cell`）：28 → 32，图标 15 → 19pt、键名 11 → 13pt、加号 14 → 18pt；`barHeight` 保持 44（与首页右上那颗系统「已连接」按钮实测等高），省下来的高度全还给画面。
+- **键位面板的关闭叉和功能面板是同一颗**：30pt 圆、`xmark` 13pt semibold、同一层 `.orbGlass(Circle())`、同一条 `DockPressStyle`，点一下收面板；「恢复默认」也补了触感。
+- **帧率与延时合并成一颗格子**（`DockItem.metric`、`DockMetric.live`）：不再各占一格，两行小字 `fps` / `ms` 挤在 32×32 里；常态 `Theme.accentText`，帧率 < 24 或延时 > 150 ms 时对应数字转 `Theme.warn`。老存档里 `metric: "fps"` / `"rtt"` 都归到这一颗。
+- **横屏状态药丸只在挖孔那一侧**（`SessionStatusRail`、`SessionController.layoutStatusRail`）：两颗药丸与功能 Dock 永远分居两侧，侧别自己算 `dockOnLeft = landscape && !islandOnLeft`，不能拿左右安全区判断（iPhone Air 横屏左右安全区都是 68pt，对称）。横屏直接翻 180°、中途不经过竖屏时窗口尺寸不变，UIKit 不再走 layout，Dock 会留在原侧压住挖孔：补听 `UIDevice.orientationDidChangeNotification`，下一帧与 0.2 秒后各 `setNeedsLayout()` 一次，怎么转都不会跑到挖孔那边。
+- **药丸按 iPhone Air 的实测口径对齐**：挖孔 125.34 × 36.67pt、距边 20pt（`islandInset` 11 → 20），两颗药丸远离挖孔那一头各内缩 6pt（新增 `railEndInset`，断口与挖孔之间 12pt 呼吸位不变）。胶囊文字放大——时钟 9 → 12pt、数字 10 → 13pt、单位 6 → 10pt，格子 30 × 28；多位数用 `minimumScaleFactor` 自动缩，`100% / 1000 fps / 999 ms` 也不会撑破。
+- **模拟器自测宿主默认不出声**（`ios/Qhand/Core/DebugHost.swift`）：440 Hz 只在启动参数带 `-QhandHostSelfTestAudio 1` 时才推。
+- **调试面板不再自己弹**（`SessionDock.launchPanel`）：`QHAND_DOCK_PANEL=keys` 只在 Xcode 调试且 `OS_ACTIVITY_DT_MODE` 存在时生效——`devicectl` 启动会继承 shell 环境变量，以前真机每进一次会话就自动弹面板。
+
+### 资源库移除
+
+- **iOS**（`SessionDock.swift`、`Controller/RemoteSession.swift`、`Core/Protocol.swift`、`Shared/Model.swift`、`Shared/L10n.swift`）：撤掉 `apps` / `launchApp` / `appIcon` 三条命令与 `apps` / `appIcon` 两个事件、`AppEntry` 及其解析、Dock 里那块就地展开的应用库，右端只剩一颗功能面板按钮。
+- **桌面控制台 / 网页版**（`client/src`）：删掉 `components/AppsPanel.tsx` 与一级菜单「应用」入口，`lib/session.ts`、`lib/api.ts` 里的 `AppEntry`、图标请求队列、`launchApp` 一并清掉，两套文案与那段样式同步删除，测试 189 → 187 项。
+- **被控端不动**：Rust 侧照常上报应用清单（`client/src-tauri/src/host/apps.rs` 未改），只是客户端不再展示；以后要做回来，协议这一头还在。
 
 ### 说明
 
