@@ -244,6 +244,30 @@ struct SessionDock: View {
 
     var body: some View {
         Group {
+            // 玻璃分两种：常态是**胶囊**（圆角取半高，就是底部那颗浮着的药丸），
+            // 键位面板展开时换成圆角矩形 —— 那时玻璃长高一截，Capsule 的半径会跟着变成
+            // 半宽，整块被裁成椭圆，面板边上会缺一块
+            if panel == .keys {
+                content.orbGlass(RoundedRectangle(cornerRadius: 36, style: .continuous))
+            } else {
+                content.orbGlass(Capsule())
+            }
+        }
+        .padding(vertical
+                 ? EdgeInsets(top: 12, leading: 0, bottom: 12, trailing: 6)
+                 : EdgeInsets(top: 0, leading: 12, bottom: 6, trailing: 12))
+        .onAppear {
+            syncItems()
+            if panel == .keys { onPanel(true) }
+            if panel == .apps { session.refreshApps() }
+        }
+        .onChange(of: session.os) { _, _ in syncItems() }
+        .onChange(of: panel) { _, new in onPanel(new == .keys) }
+    }
+
+    /// 玻璃里面的东西：面板（只在键位自定义时出现）+ Dock 条本身，整体贴容器底边
+    private var content: some View {
+        Group {
             if vertical {
                 // 横屏：Dock 竖条贴右边，键位面板往**左**翻出来（同一块玻璃里向左长）
                 HStack(spacing: 0) {
@@ -274,19 +298,6 @@ struct SessionDock: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             }
         }
-        // 玻璃必须自己撑满宿主给的那块：hosting 给的高度比内容高一点时，SwiftUI 会把整摞内容
-        // 居中摆，面板和 Dock 条之间就空出一条黑缝。撑满 + 贴边，缝就没了
-        .orbGlass(RoundedRectangle(cornerRadius: 26, style: .continuous))
-        .padding(vertical
-                 ? EdgeInsets(top: 12, leading: 0, bottom: 12, trailing: 6)
-                 : EdgeInsets(top: 0, leading: 12, bottom: 6, trailing: 12))
-        .onAppear {
-            syncItems()
-            if panel == .keys { onPanel(true) }
-            if panel == .apps { session.refreshApps() }
-        }
-        .onChange(of: session.os) { _, _ in syncItems() }
-        .onChange(of: panel) { _, new in onPanel(new == .keys) }
     }
 
     // MARK: 配置同步

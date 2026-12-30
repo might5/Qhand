@@ -91,7 +91,12 @@ PLIST
   APP_ENTITLEMENTS=$ENTITLEMENTS_DIR/empty.entitlements
   EXT_ENTITLEMENTS=$ENTITLEMENTS_DIR/empty.entitlements
 fi
-codesign --force --sign - --entitlements "$EXT_ENTITLEMENTS" "$APP/PlugIns/QhandBroadcast.appex"
+# 扩展是可选的：自签那版 `project.yml` 里已经去掉了 QhandBroadcast（免费账号拿不到 App Group，
+# 带上只会让装机报 -22410），这里就该只在它确实被打出来时才签 —— 以前无条件签，工程里没这个
+# 扩展时 codesign 找不到路径，整个 iOS job 在 BUILD SUCCEEDED 之后挂在这一行
+if [ -d "$APP/PlugIns/QhandBroadcast.appex" ]; then
+  codesign --force --sign - --entitlements "$EXT_ENTITLEMENTS" "$APP/PlugIns/QhandBroadcast.appex"
+fi
 codesign --force --sign - --entitlements "$APP_ENTITLEMENTS" "$APP"
 (cd build && zip -qry Qhand.ipa Payload)
 rm -rf build/Payload

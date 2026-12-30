@@ -777,12 +777,9 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         // Dock 在哪一侧就从哪一侧让开 —— 竖屏让底部高度，横屏让右侧宽度，球不会停在 Dock 上
         var ballArea = b
         ballArea.origin.y = view.safeAreaInsets.top
-        // Dock 在哪一侧就从哪一侧让开：竖屏让底部那一条，横屏让右侧那一条，球不会停在 Dock 上
+        // Dock 现在横竖屏都在底部，球就从底部让开那一条（不再按横屏让右侧让）
         ballArea.size.height = max(b.height - view.safeAreaInsets.top - view.safeAreaInsets.bottom
-                                   - (landscape ? 0 : dockReserve), 1)
-        if landscape {
-            ballArea.size.width = max(ballArea.width - dockReserve, 1)
-        }
+                                   - dockReserve, 1)
         menuButton.layoutIn(ballArea)
         if let orb = orbHost {
             orb.view.frame = b
@@ -853,28 +850,24 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             return
         }
         dockContainer.isHidden = false
-        // Dock 的「位置」是相对用户视角定的：竖屏在画面下方，横过来之后就在画面右侧。
-        // 转屏只是把整块屏幕连同 Dock 一起转 90°，绝不把横屏的 Dock 挪到底部去
-        if dockState.vertical != landscape { dockState.vertical = landscape }
+        // Dock 永远横排、永远贴屏幕底部正中间 —— 横屏也一样。
+        // 以前横屏把 Dock 转成竖条贴右边，理由是「转屏就是整块屏幕转 90°」；
+        // 但手机横过来之后用户的眼睛还是横着看，右侧那根竖条既不好点、位置也跟竖屏对不上。
+        // 现在横竖屏共用同一套规则：底部居中、离两边都留白、离 Home 条一道缝。
+        dockState.vertical = false
         let insets = view.safeAreaInsets
-        // 玻璃自己那一条（Dock 收起时就是 Dock 条 + 边上那点缝）。
-        // 面板展开时容器朝画面里长一块，玻璃也跟着长 —— 但**画面不参与**：
-        // 多出来的这块是浮在画面上的（`dockReserve` 不随面板变，`availableRect()` 也就不变）
-        let panelBlock = landscape ? SessionDock.panelBlockWidth : SessionDock.panelBlockHeight
+        // 玻璃自己那一块（Dock 条 + 面板）。面板展开时容器朝上长一块，玻璃跟着长，
+        // 但**画面不参与**：多出来的这块浮在画面上（`dockReserve` 不随面板变）
+        let panelBlock = SessionDock.panelBlockHeight
         let glass = dockReserve + (dockPanelOpen ? panelBlock : 0)
         dockHeight = glass
-        if landscape {
-            // 横屏：竖排条贴着**右侧**。这里的「距右」用的就是竖屏那个「距底」——
-            // 竖屏 Dock 让开的是 Home 条本身，横过来之后 Home 条跑到侧边、系统不再报这个值，
-            // 所以直接拿同一个 `homeBarFallback` 顶上，横竖屏到边缘的距离才是同一个数
-            let right = b.maxX - max(insets.bottom, homeBarFallback)
-            dockContainer.frame = CGRect(x: max(right - glass, b.minX), y: b.minY, width: glass, height: b.height)
-        } else {
-            // 竖屏：贴底，只让开 Home 指示条本身（`insets.bottom`），不加呼吸位 ——
-            // 小白条位置保住了，Dock 又尽量靠边，画面还能多让出 8pt
-            let bottom = b.maxY - max(insets.bottom, homeBarFallback)
-            dockContainer.frame = CGRect(x: b.minX, y: max(bottom - glass, b.minY), width: b.width, height: glass)
-        }
+        // 宽度：不铺满整屏，居中一块 —— 左右各留一道 `dockEdge`（跟画面那套让位同一个数），
+        // 再按 0.80 收一次，收出参考图那种「浮在底部的一颗胶囊」的比例
+        let side = max(insets.left, dockEdge) + max(insets.right, dockEdge)
+        let room = max(b.width - side, 1)
+        let w = min(max(room * 0.80, 240), b.width)
+        let bottom = b.maxY - max(insets.bottom, homeBarFallback)
+        dockContainer.frame = CGRect(x: b.midX - w / 2, y: max(bottom - glass, b.minY), width: w, height: glass)
         dockHost.view.frame = dockContainer.bounds
     }
 
@@ -914,20 +907,8 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         // 左右让开安全区 —— 转屏只是宽高互换，规则不变
         let top = max(insets.top, dockEdge) + systemGap
         let bottom = max(insets.bottom, homeBarFallback)
-        if landscape {
-            // 横屏 = 竖屏整块转 90°，四条边的让位一一对应，横竖屏的「位置」才是同一个位置：
-            //   竖屏顶（状态栏/灵动岛）→ 横屏左：`max(insets.left, dockEdge) + systemGap`
-            //   竖屏底（Home 条 + Dock）→ 横屏右：`homeBarFallback` + Dock + 一道缝
-            //   竖屏左右（0）→ 横屏上下（0）
-            // 以前这里按横屏自己的 insets 各让各的，横屏 68/20、竖屏 68/34 混着用，
-            // 算出来的画面和竖屏差一截 —— 看着就是「位置不一样」
-            let lead = max(insets.left, dockEdge) + systemGap
-            let trail = max(insets.bottom, homeBarFallback)
-            return CGRect(x: r.minX + lead,
-                          y: r.minY,
-                          width: max(r.width - lead - trail - dockReserve - edge, 1),
-                          height: max(r.height, 1))
-        }
+        // 横竖屏同一套：上边让开状态栏/灵动岛，下边让开 Home 条 + Dock 那一条 + 一道缝，
+        // 左右让开安全区。Dock 现在横竖屏都在底部，所以底下这一笔横屏也要扣
         return CGRect(x: r.minX + insets.left,
                       y: r.minY + top,
                       width: max(r.width - insets.left - insets.right, 1),
