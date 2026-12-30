@@ -210,6 +210,8 @@ object Commands {
 
     /** 打开 / 关掉对方的自适应分辨率（开着时本机报的屏幕尺寸才决定对方补屏那块虚拟显示器的大小） */
     fun adaptive(sid: Int, on: Boolean): JSONObject = cmd("adaptive", sid).put("on", on)
+    /** 让对方把它的窗口铺满（true）/ 还回原位（false）：连上时按设置里的「连接默认」说一次 */
+    fun fillWindows(sid: Int, on: Boolean): JSONObject = cmd("fillWindows", sid).put("on", on)
     fun clipboard(sid: Int, text: String): JSONObject = cmd("clipboard", sid).put("text", text)
 
     /**

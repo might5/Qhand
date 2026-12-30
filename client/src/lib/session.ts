@@ -2226,6 +2226,17 @@ export class RemoteSession {
   }
 
   /**
+   * 把「连接默认」里的「让对方窗口铺满」告诉被控端（见 lib/conn-defaults.ts 的 `fillWindows`）。
+   *
+   * 这件事归控制端管：连上就照这里的意思说一次，对方照做，不看它自己配置里那份兜底默认。
+   * 会话里再改就写回「连接默认」（设置面板里那一项），下一次连接照新的来。
+   */
+  pushFillWindows() {
+    if (this.sid === null) return;
+    this.command({ cmd: "fillWindows", sid: this.sid, on: loadConnDefaults().fillWindows });
+  }
+
+  /**
    * 更新方式变了（自动 ↔ 手动，见 `store.setAdaptiveMode`）：
    * 切到自动就马上按当前窗口报一次，被控端立刻对齐；
    * 切到手动也报一次（`once`），把被控端就地冻结在当前尺寸上——此后拖窗口一律不报，
@@ -2921,6 +2932,8 @@ export class RemoteSession {
     if (this.sid === null) return;
     // 连上、断线重连之后对方可能是新起的，开关状态跟着画质一起同步一次
     this.pushAdaptive();
+    // 对方要不要把窗口铺满，也按「连接默认」说一次（见 pushFillWindows）
+    this.pushFillWindows();
     // 窗口尺寸跟着报一次（同样等画面区域摆好再发，见 `scheduleViewport`）
     this.scheduleViewport(false);
     // 记下刚请求的格式和时刻：换格式之后还会收到旧编码器的报告（见 `encoder` 事件），

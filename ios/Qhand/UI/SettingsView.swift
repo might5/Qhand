@@ -261,12 +261,11 @@ struct SettingsView: View {
                         labeled("privacy_toggle", "privacy_on_desc")
                     }
                     .disabled(app.session?.privacyState.map { !$0.usable } ?? false)
-                    // 让对方把它的窗口铺满那块虚拟屏：只对这次连接有效，对方的默认在它自己的设置里
-                    if let session = app.session, !session.viewOnly {
-                        Toggle(isOn: Binding(get: { session.fillWindows },
-                                             set: { session.setFillWindows($0) })) {
-                            labeled("fill_windows_toggle", "fill_windows_desc")
-                        }
+                    // 让对方把它的窗口铺满那块虚拟屏（「连接默认」）：每次连上照这里的意思告诉对方一次，
+                    // 改了这里正连着的这台也立刻跟着变。只有对方的窗口能搬（对方是 iOS / Android 时忽略）
+                    Toggle(isOn: Binding(get: { app.session?.fillWindows ?? app.settings.fillRemote },
+                                         set: { setFillRemote($0) })) {
+                        labeled("fill_remote_toggle", "fill_remote_desc")
                     }
                     // 对方是 macOS 14.2 以上才有这一项（它自己会说）：没有就不显示这一行
                     if let muteLocal = app.session?.muteLocal {
@@ -402,6 +401,13 @@ struct SettingsView: View {
     private func setPrivacy(_ on: Bool) {
         app.settings.privacyOn = on
         app.session?.setPrivacy(on)
+    }
+
+    /// 让对方窗口铺满（「连接默认」）：记下以后每次连接都这么来，正连着的这台也立刻按新的意思告诉对方。
+    /// 只看不控（对方是手机）时 `setFillWindows` 自己会忽略，设置仍按用户的意愿记着
+    private func setFillRemote(_ on: Bool) {
+        app.settings.fillRemote = on
+        app.session?.setFillWindows(on)
     }
 
     /// 画质滑块当前位置（kbps）：停在吸附点以外时用记下的自由码率，否则用选中档位自带的码率

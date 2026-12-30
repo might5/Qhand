@@ -128,9 +128,12 @@ pub struct Settings {
     /// （[`save_pause_awdl`]，马上生效，不用重新启动）
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub pause_awdl: bool,
-    /// 连上之后把窗口铺满虚拟屏（`fill_windows`，macOS 被控端，见 `host::layout`）：默认开着，远程看到的
-    /// 就是整块桌面。大屏（或本机窗口本来就摆得好）嫌它多余时关掉，窗口就留在原处。模板里没有它：
-    /// 托盘菜单、控制台里切换时写入（[`save_fill_windows`]），下一次连接生效
+    /// 连上之后把窗口铺满虚拟屏的**兜底默认**（`fill_windows`，macOS 被控端，见 `host::layout`）。
+    ///
+    /// 要不要铺满由控制端说了算：控制端设置里的「连接默认」有这一项，连上就告诉本机
+    /// （见 `qhand_proto::session` 的 `FillWindows`、`host::virtual_display::set_fill`）。
+    /// 这里只在对面没说时生效（控制端版本旧、或者不是 Qhand）。模板里没有它：默认铺满，
+    /// 要关就自己写 `fill_windows = false`
     pub fill_windows: bool,
     /// 采集声音时本机静音（`mute_local_audio`，macOS 被控端，见 `host::audio`）：控制端在听的时候，
     /// 被控端的扬声器/耳机不出声。模板里没有它：默认开着，在菜单栏图标的菜单里切换时写入
@@ -1359,14 +1362,6 @@ fn pause_awdl_note() -> String {
     )
 }
 
-/// 写入 `fill_windows`（见 [`Settings::fill_windows`]）：下次连接生效
-pub fn save_fill_windows(on: bool) -> Result<()> {
-    edit(|doc| {
-        put_fill_windows(doc, on);
-        Ok(())
-    })
-}
-
 /// 写入 `fill_windows`（模板里没有：默认铺满。加上时带一段说明）
 fn put_fill_windows(doc: &mut DocumentMut, on: bool) {
     put_setting(doc, "fill_windows", toml_edit::value(on), fill_windows_note);
@@ -1375,8 +1370,8 @@ fn put_fill_windows(doc: &mut DocumentMut, on: bool) {
 /// `fill_windows` 前面的说明
 fn fill_windows_note() -> String {
     tr!(
-        "把本机窗口铺满远程那块屏：远程看到的就是一整块桌面。窗口原来的位置记着，断开时还回去。嫌它多余（大屏上窗口本来就摆得开）就改成 false，窗口留在原处不动。",
-        "Fill this Mac's windows into the remote screen. Their original positions are remembered and restored when the session ends. Set it to false to leave windows where they are."
+        "对面没说要不要把本机窗口铺满时的兜底：正常由控制端设置里的「连接默认」决定（连上会告诉本机），这里只在对面没说（版本旧）时生效。铺满后窗口原来的位置记着，断开时还回去；不想让它兜底铺满就改成 false。",
+        "Fallback for when the controller doesn't say whether to fill this Mac's windows; normally the controller's connection defaults decide, and it tells this Mac when it connects. Set it to false to keep windows where they are when the controller doesn't say."
     )
 }
 

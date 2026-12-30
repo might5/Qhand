@@ -113,7 +113,8 @@ enum Commands {
     static func privacy(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("privacy", sid); c["on"] = on; return c }
     /// 对方采集声音时本机静音（对方的 Mac 才支持，见 `RemoteSession.muteLocal`）
     static func muteLocal(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("muteLocal", sid); c["on"] = on; return c }
-    /// 让对方把它的窗口铺满（`true`）/ 还回原位（`false`，见 `RemoteSession.setFillWindows`）
+    /// 让对方把它的窗口铺满（`true`）/ 还回原位（`false`，见 `RemoteSession.setFillWindows`）：
+    /// 连上时按设置里「连接默认」那一项说一次，会话里改了再说一次
     static func fillWindows(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("fillWindows", sid); c["on"] = on; return c }
     /// 本机屏幕的物理像素尺寸：对方开着自适应分辨率时，第一个连上来的控制端决定它那块虚拟屏的大小
     /// （后来连上的不跟着改，见 `qhand_proto::session` 的 `ControllerMsg::Viewport`）

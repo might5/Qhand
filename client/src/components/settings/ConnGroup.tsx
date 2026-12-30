@@ -1,4 +1,5 @@
-// 「连接默认」这一组：每次连上一台电脑时的起点——声音、麦克风、音画同步与缓冲、画质预设、防窥模式。
+// 「连接默认」这一组：每次连上一台电脑时的起点——声音、麦克风、音画同步与缓冲、画质预设、防窥模式、
+// 对方要不要把窗口铺满。
 //
 // 怎么和悬浮条分工：
 // * 这里 = 以后每次都这样（连接时按这里的值开）；
@@ -85,6 +86,15 @@ export function ConnGroup() {
         hint={t("settings.conn.privacyHint")}
         checked={conn.privacy}
         onChange={(v) => set({ privacy: v })}
+      />
+
+      {/* 让对方把它的窗口铺满那块屏：这是控制端的「连接默认」，连上就照这里的意思告诉对方
+          （见 lib/session.ts 的 pushFillWindows）。对方是 Mac 才有窗口可搬，对方那边收到的意思优先于它配置里的兜底默认 */}
+      <Toggle
+        label={t("settings.conn.fillWindows")}
+        hint={t("settings.conn.fillWindowsHint")}
+        checked={conn.fillWindows}
+        onChange={(v) => set({ fillWindows: v })}
       />
 
       {/* 画质：码率滑块，和画面里画质面板那条是同一套（见 lib/presets.ts 的 RATE_*）——

@@ -91,8 +91,9 @@ final class RemoteSession {
     /// 对方"采集声音时本机静音"开着没有（对方是 macOS 14.2 以上才有这一项，Hello 之后说一次、有变化再说）。
     /// nil：对方没有这一项（不是 Mac、系统太旧、版本旧），界面上不显示这个开关
     private(set) var muteLocal: Bool?
-    /// 这次连接要不要让对方把窗口铺满（见 `setFillWindows`）。对方的默认在被控端的设置里，这里只覆盖这一次
-    private(set) var fillWindows = true
+    /// 这次连接要不要让对方把窗口铺满（见 `setFillWindows`）。起点是设置里「连接默认」的那一项
+    /// （`AppSettings.fillRemote`），连上时告诉对方一次，对方照这个意思做
+    private(set) var fillWindows = AppSettings.load().fillRemote
     /// 对方的屏幕锁着没有（会话开始时一次，之后有变化再来；对方版本旧、不会说的时候为 nil，按"没锁"处理）
     private(set) var locked: Bool?
     /// 对方开着"允许远程解锁本机屏幕"
@@ -380,6 +381,9 @@ final class RemoteSession {
         }
         if audioOn && !background { startAudio(tell: !sentAudio) } else if sentAudio { command { Commands.audio($0, false) } }
         if background { applyBackground() }
+        // 「连接默认」里那一项：连上（含断线重连）就告诉对方一次，它照这个意思决定铺不铺自己的窗口
+        let fill = fillWindows
+        command { Commands.fillWindows($0, fill) }
         Log.info("connected to \(code) (\(grantName), \(grantOs))")
     }
 
@@ -1006,8 +1010,8 @@ final class RemoteSession {
 
     // ── 铺满窗口 ──
 
-    /// 让对方把窗口铺满它的虚拟屏（`true`）/ 还回原位（`false`）：只影响这次连接，对方的设置不动。
-    /// 铺满过的窗口在断开、或者关掉时自己还回去
+    /// 让对方把窗口铺满它的虚拟屏（`true`）/ 还回原位（`false`）：改的是设置里「连接默认」的那一项，
+    /// 同时按新的意思告诉对方一次，当前这次连接立刻跟着变。铺满过的窗口在断开、或者关掉时自己还回去
     func setFillWindows(_ on: Bool) {
         guard !viewOnly, handle != 0, sid >= 0, !closed else { return }
         fillWindows = on

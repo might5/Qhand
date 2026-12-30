@@ -708,6 +708,8 @@ export type Command =
   | { cmd: "muteLocal"; sid: number; on: boolean }
   /** 打开 / 关闭被控端的自适应分辨率（补屏的虚拟显示器按这个窗口的大小建，被控端是电脑时才有用） */
   | { cmd: "adaptive"; sid: number; on: boolean }
+  /** 让对方把它的窗口铺满 / 还回原位（「连接默认」，见 session.ts 的 pushFillWindows） */
+  | { cmd: "fillWindows"; sid: number; on: boolean }
   /**
    * 控制端窗口的尺寸（设备像素）：被控端开着自适应分辨率时按它建补屏的虚拟显示器，窗口变了就重报。
    * `scale`：本机屏幕的缩放比例（百分之一，`devicePixelRatio` × 100）：被控端按它挑 1 倍还是 HiDPI

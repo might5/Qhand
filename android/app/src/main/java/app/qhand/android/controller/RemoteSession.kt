@@ -514,6 +514,7 @@ class RemoteSession(
         // 报上去的尺寸白报，得用户手点一次「适配当前画面」才建（电视端就是这样：那边没有画面区
         // 尺寸变化可以补救，见 TvSession）。先表态再报尺寸，对方才把它这一次报的算数
         pushAdaptive()
+        pushFill()
         reportViewport(force = true)
         _phase.value = Phase.Live
     }
@@ -973,6 +974,15 @@ class RemoteSession(
         val on = app.settings.value.adaptiveRes
         Log.i(TAG, "adaptive resolution: ${if (on) "on" else "off"}")
         command { Commands.adaptive(it, on) }
+    }
+
+    /**
+     * 要不要让对方把它的窗口铺满（设置里的「连接默认」，见 [Settings.fillWindows]）。
+     * 每次连上（含重连）表态一次：对方的会话是新的，它不记得上一次说过什么
+     */
+    private fun pushFill() {
+        val on = app.settings.value.fillWindows
+        command { Commands.fillWindows(it, on) }
     }
 
     // ───────────────────────────── 命令 ─────────────────────────────

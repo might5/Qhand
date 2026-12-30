@@ -1188,21 +1188,6 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
             // 同上：先按原来的设置重建菜单，改好了再刷新
             state.hub.send_modify(|_| {});
         }
-        // 连接时铺不铺满窗口：写进配置（下次连接照它来），本机正连着的话这一次也马上照新的意思做
-        #[cfg(target_os = "macos")]
-        "fill_windows" => {
-            let state = app.state::<AppState>();
-            let on = !host::virtual_display::fill_default();
-            match crate::config::save_fill_windows(on) {
-                Ok(()) => {
-                    host::virtual_display::set_fill_default(on);
-                    host::virtual_display::set_fill(on);
-                }
-                Err(e) => warn!("can't change filling windows: {e:#}"),
-            }
-            // 勾选项被点击时系统会自动翻转勾选状态：先按原来的设置重建菜单，改好了再刷新
-            state.hub.send_modify(|_| {});
-        }
         "new_pairing" | "forget_paired" => {
             let cmd = if id == "new_pairing" {
                 PairingCmd::NewCode

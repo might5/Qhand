@@ -3,6 +3,27 @@
 格式：每个版本一节，标题写成 `## vX.Y.Z` 或 `## vX.Y.Z-rc.N`。
 发布时 `.github/workflows/release.yml` 会把与 tag 同名的那一节插到 Release 说明的最前面，所以标题必须和 tag 完全一致。
 
+## v1.0.2-rc.4 — 2026-12-30
+
+rc.3 把「连上要不要把窗口铺满」做在了被控端（`config.toml` 加本机托盘菜单），口径不对：这件事该由**控制端**决定——控制端在设置里选「连接默认」，连上之后告诉对方要不要铺。这一版把它整条挪过去，被控端只负责照做。
+
+### 变更
+
+- **「连接默认」新增「让对方窗口铺满」**（三端都加，默认打开）：
+  - iOS：设置 → 远程控制 → 让对方窗口铺满（`ios/Shared/SharedStore.swift` 的 `AppSettings.fillRemote`，`ios/Qhand/UI/SettingsView.swift` 的 `setFillRemote`）
+  - 桌面控制台 / 网页版：设置 → 连接默认 → 让对方窗口铺满（`client/src/lib/conn-defaults.ts` 的 `ConnDefaults.fillWindows`，`components/settings/ConnGroup.tsx`）
+  - Android：设置 → 视频 → 让对方窗口铺满（`android/.../data/Stores.kt` 的 `Settings.fillWindows`，`ui/phone/SettingsTab.kt`）
+- **连上就按「连接默认」告诉对方一次**（`ios/Qhand/Controller/RemoteSession.swift` 的 `onConnected`、`client/src/lib/session.ts` 的 `pushFillWindows`、`android/.../controller/RemoteSession.kt` 的 `pushFill`）：走既有的 `ControllerMsg::FillWindows`（`#n(21)`，JSON `fillWindows`）。放在"连上"而不是握手里，是因为被控端每个新会话都会忘记上一次的说法（`forget_fill_choice`），重连之后必须重新说一次。
+- **改这一项立刻作用于当前会话**：设置页里改完就调 `setFillWindows`，正连着的这台马上跟着铺满 / 还回原位，不用等下次连接。
+- **被控端不再提供开关**（`client/src-tauri/src/tray.rs`、`lib.rs`、`client/src/components/settings/LocalGroups.tsx`）：撤掉托盘菜单里的「连接时铺满窗口」和控制台「被控行为」里那一项，免得两处都能设、口径打岔。
+- **`config.toml` 的 `fill_windows` 降级为兜底默认**（`config.rs`、`host/virtual_display/mod.rs`）：只在对面没说时生效（控制端版本旧、或者不是 Qhand）。`FILL_SAID` 的语义从"控制端这次会话自己切的"改成"控制端连上时按它的连接默认说的"，`fill_wanted()` 仍然是它优先、兜底在后。
+- **文案与注释同步**（`ios/Shared/L10n.swift`、`client/src/locales`、Android 的 `strings.xml`、`crates/qhand-proto/src/session.rs` 的 `FillWindows` 注释）：都写明这是控制端的「连接默认」，被控端的 `fill_windows` 只是兜底。
+
+### 说明
+
+- 三端「连接默认」的哲学不变：这里定的是**以后每次连接**怎么来；iOS 与桌面端改完会立即下发给当前会话。
+- 被控端配置里的 `fill_windows` 还在（手改仍然有效），只是界面上不再暴露。
+
 ## v1.0.2-rc.3 — 2026-12-30
 
 rc.2 之后的补丁，只有一件事：**连上之后要不要把本机窗口铺满虚拟屏，现在可以关**。以前是一律铺满——远程看到整块桌面是方便，但本机接了大屏、窗口本来就摆得开时，铺满反而把人家摆好的位置全打乱，断开才还回去。现在被控端的 `config.toml` 多一个 `fill_windows`（默认还开着，行为和以前一样），托盘菜单、控制台设置面板都能切；控制端在这次会话里也能自己切，新会话回到设置里的默认。

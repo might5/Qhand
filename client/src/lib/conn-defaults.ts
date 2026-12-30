@@ -49,6 +49,12 @@ export interface ConnDefaults {
   fps: number;
   /** 选路偏好：自动 / 优先直连 / 仅中转（见 lib/api.ts 的 RoutePolicy） */
   route: RoutePolicy;
+  /**
+   * 连上后让对方把它的窗口铺满那块屏（对方是 Mac 才有窗口可搬，见
+   * client/src-tauri/src/host/virtual_display）：一连接就照这里的意思告诉对方，
+   * 对方按收到的意思做，不再看它自己配置里那份兜底默认
+   */
+  fillWindows: boolean;
 }
 
 /** 存本机的键 */
@@ -65,6 +71,7 @@ export const DEFAULT_CONN: ConnDefaults = {
   codec: "auto",
   fps: FPS,
   route: "auto",
+  fillWindows: true,
 };
 
 const isPreset = (v: unknown): v is PresetId => PRESETS.some((p) => p.id === v);
@@ -95,6 +102,7 @@ export function loadConnDefaults(): ConnDefaults {
       codec: isCodecChoice(p.codec) ? p.codec : DEFAULT_CONN.codec,
       fps: isFps(p.fps) ? p.fps : DEFAULT_CONN.fps,
       route: isRoute(p.route) ? p.route : DEFAULT_CONN.route,
+      fillWindows: bool(p.fillWindows, DEFAULT_CONN.fillWindows),
     };
   } catch {
     return { ...DEFAULT_CONN };

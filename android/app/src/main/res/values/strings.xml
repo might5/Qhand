@@ -225,6 +225,8 @@
     <string name="show_stats">Show stats overlay</string>
     <string name="adaptive_res">Adaptive resolution</string>
     <string name="adaptive_res_desc">When the other side is a computer, the virtual display it creates takes on the screen size of this device, so the picture needs no scaling; off keeps 1920x1080</string>
+    <string name="fill_windows">Fill the remote\'s windows</string>
+    <string name="fill_windows_desc">A connection default: every time you connect, the remote is told to stretch its windows across its screen, so you see one full desktop. Their original positions are remembered and restored when the session ends. Only macOS remotes have windows to move</string>
     <string name="hidpi">HiDPI virtual display</string>
     <string name="hidpi_desc">On builds the remote display at 2x: bigger, sharper text. Off builds it 1:1 - wider desktop, smaller text</string>
     <string name="show_stats_desc">Show the path, codec, frame rate, resolution, bitrate, decoder, latency and stalled frames above the remote screen</string>

@@ -24,6 +24,7 @@ import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Gesture
 import androidx.compose.material.icons.outlined.HighQuality
+import androidx.compose.material.icons.outlined.OpenInFull
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Key
@@ -227,6 +228,10 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                     Item(Icons.Outlined.HighQuality, stringResource(R.string.codec), codecSettingName(s.codec)) { dialog = "codec" }
                     Toggle(Icons.Outlined.AspectRatio, stringResource(R.string.adaptive_res), stringResource(R.string.adaptive_res_desc), s.adaptiveRes) { v ->
                         app.updateSettings { it.copy(adaptiveRes = v) }
+                    }
+                    // 让对方把它的窗口铺满：这是「连接默认」，每次连上都照它告诉对方（见 RemoteSession.pushFill）
+                    Toggle(Icons.Outlined.OpenInFull, stringResource(R.string.fill_windows), stringResource(R.string.fill_windows_desc), s.fillWindows) { v ->
+                        app.updateSettings { it.copy(fillWindows = v) }
                     }
                     Toggle(Icons.Outlined.HighQuality, stringResource(R.string.hidpi), stringResource(R.string.hidpi_desc), s.hidpi) { v ->
                         app.updateSettings { it.copy(hidpi = v) }

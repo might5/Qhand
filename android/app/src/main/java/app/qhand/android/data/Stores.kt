@@ -126,6 +126,12 @@ data class Settings(
      */
     val adaptiveRes: Boolean = true,
     /**
+     * 连上后让对方把它的窗口铺满那块屏（控制端的「连接默认」，见 [Commands.fillWindows]）：
+     * 每次连上都照这里的意思告诉对方一次，对方照做，不看它自己配置里那份兜底默认。
+     * 只有对方是 Mac 才有窗口可搬，别的平台忽略。默认打开；对方接了大屏、窗口本来摆得开时关掉
+     */
+    val fillWindows: Boolean = true,
+    /**
      * 补屏要不要 HiDPI（控制端的开关，默认打开，见 [app.qhand.android.ui.session.RemoteSession.reportViewport]）：
      * 打开时报本机屏幕的物理像素，对方把点数取一半建成 2 倍屏——字大又清楚，代价是帧缓冲是点数的平方。
      * 不是每块屏都吃得消（弱机、弱网、对方显示器配得乱）：关掉就报一半的像素、比例按 1 倍说，
@@ -189,6 +195,7 @@ data class Settings(
         .put("doubleTapKeyboard", doubleTapKeyboard)
         .put("localCursor", localCursor)
         .put("adaptiveRes", adaptiveRes)
+        .put("fillWindows", fillWindows)
         .put("hidpi", hidpi)
         .put("reverseWheel", reverseWheel)
         .put("wheelSpeed", wheelSpeed)
@@ -261,6 +268,7 @@ data class Settings(
                 doubleTapKeyboard = o.optBoolean("doubleTapKeyboard", d.doubleTapKeyboard),
                 localCursor = o.optBoolean("localCursor", d.localCursor),
                 adaptiveRes = o.optBoolean("adaptiveRes", d.adaptiveRes),
+                fillWindows = o.optBoolean("fillWindows", d.fillWindows),
                 hidpi = o.optBoolean("hidpi", d.hidpi),
                 reverseWheel = o.optBoolean("reverseWheel", d.reverseWheel),
                 wheelSpeed = o.optInt("wheelSpeed", d.wheelSpeed).takeIf { it in WHEEL_SPEED_MIN..WHEEL_SPEED_MAX } ?: d.wheelSpeed,

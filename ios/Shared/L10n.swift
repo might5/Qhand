@@ -274,8 +274,8 @@ enum L {
         "a11y_orb_move_top_left": "移到左上角", "a11y_orb_move_top_right": "移到右上角",
         "a11y_orb_keyboard": "开收键盘",
         // 采集时本机静音（macOS 14.2 以上的被控端）
-        "fill_windows_toggle": "让对方窗口铺满",
-        "fill_windows_desc": "开着时，对方把它的窗口铺满远程那块屏，你看到的就是一整块桌面；窗口原来的位置记着，断开时还回去。只影响这次连接。嫌大屏上铺满多余，就在对方的菜单栏图标里把「连接时铺满窗口」关掉",
+        "fill_remote_toggle": "让对方窗口铺满",
+        "fill_remote_desc": "连上就把对方的窗口铺满它那块屏，你看到的就是一整块桌面；窗口原来的位置记着，断开时还回去。这是「连接默认」：每次连上都照这里告诉对方一次。对方接了大屏、窗口本来就摆得开时关掉，窗口留在原处不动",
         "mute_local_toggle": "采集时对方静音",
         "mute_local_desc": "开着时，对方在把声音发给你的期间不出声（扬声器、耳机都静音）。关掉的话它自己也听得见。对方是 macOS 14.2 以上才有这一项",
         "view_only_host": "对方是 iPhone / iPad，只能看不能操作",
@@ -561,8 +561,8 @@ enum L {
         "a11y_orb_move_top_left": "Move to top left", "a11y_orb_move_top_right": "Move to top right",
         "a11y_orb_keyboard": "Toggle keyboard",
         // 采集时本机静音（macOS 14.2 以上的被控端）——原来只有中文表有这两条，英文界面会混出中文
-        "fill_windows_toggle": "Fill the remote's windows",
-        "fill_windows_desc": "While on, the remote stretches its windows across the remote screen, so you see one full desktop; their original positions are remembered and restored when the session ends. Affects this connection only. To keep windows where they are by default, turn off \u{201C}Fill windows when connecting\u{201D} in the remote's menu bar icon",
+        "fill_remote_toggle": "Fill the remote's windows",
+        "fill_remote_desc": "On connecting, the remote stretches its windows across the remote screen, so you see one full desktop; their original positions are remembered and restored when the session ends. This is a connection default: it is sent to the remote every time you connect. Turn it off when the remote is on a large display and its windows are already arranged",
         "mute_local_toggle": "Mute the remote while capturing",
         "mute_local_desc": "While the remote is sending you its audio it stays silent (speakers and headphones muted). Turn this off and it hears itself too. Available when the remote runs macOS 14.2 or later.",
         "view_only_host": "The remote is an iPhone / iPad: view only",

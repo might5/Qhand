@@ -151,6 +151,10 @@ struct AppSettings: Codable, Equatable {
     var mouseLock: Bool = false
     /// 连上后自动开启防窥模式（对方支持时）：工具条上的「防窥模式」开关搬到了设置页
     var privacyOn: Bool = false
+    /// 连上后让对方把它的窗口铺满那块屏（「连接默认」之一）：每次连上都照这里的意思告诉对方一次，
+    /// 对方收到就照做，不再看它自己配置里那份兜底默认。只有 macOS 被控端有窗口可搬，别的平台会忽略。
+    /// 默认打开（和以前一样：连上就是整块桌面）；对方接了大屏、窗口本来摆得开时关掉
+    var fillRemote: Bool = true
     /// 远程控制栏里被收起的低频按钮（见 `ToolbarChips.all`）：空数组 = 全部显示
     var hiddenChips: [String] = []
     var tipsShown: Bool = false
@@ -192,6 +196,7 @@ struct AppSettings: Codable, Equatable {
         homeColsLandscape = min(max((try? c.decode(Int.self, forKey: .homeColsLandscape)) ?? d.homeColsLandscape, 1), 4)
         mouseLock = (try? c.decode(Bool.self, forKey: .mouseLock)) ?? d.mouseLock
         privacyOn = (try? c.decode(Bool.self, forKey: .privacyOn)) ?? d.privacyOn
+        fillRemote = (try? c.decode(Bool.self, forKey: .fillRemote)) ?? d.fillRemote
         hiddenChips = (try? c.decode([String].self, forKey: .hiddenChips)) ?? d.hiddenChips
         tipsShown = (try? c.decode(Bool.self, forKey: .tipsShown)) ?? d.tipsShown
     }
