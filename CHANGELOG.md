@@ -3,6 +3,56 @@
 格式：每个版本一节，标题写成 `## vX.Y.Z` 或 `## vX.Y.Z-rc.N`。
 发布时 `.github/workflows/release.yml` 会把与 tag 同名的那一节插到 Release 说明的最前面，所以标题必须和 tag 完全一致。
 
+## v1.0.2-rc.5 — 2026-12-31
+
+这一版把 iOS 会话界面的 Dock 补齐成一套完整的操作入口：每颗按钮点完都在画面层弹一条玻璃胶囊提示，文案写「按下去会发生什么」而不是当前状态；这排格子能滚、能长按拖着换位，气泡跟着按钮走。顺带把功能面板与入口按钮摆成共线同宽、圆形底只在按下和展开时出现，三端转屏过场压到 260 / 300ms、转屏兜底降到 0.9 秒，横屏状态药丸补上信号与码率。
+
+### Dock 提示气泡（新增）
+
+- **每颗按钮点完弹一条提示**（`ios/Qhand/Session/SessionDock.swift` 的 `showTip`、`SessionController.swift` 的 `showDockTip` / `DockTipBubble`）：Dock 的宿主只有 Dock 那么大，气泡画在它里面会被裁掉，所以由 Dock 把「文案 + 那颗格子的坐标」回报给会话控制器，在画面这一层单独挂一个小宿主来画。样式取会话页 toast 同一套：白字 `footnote`、玻璃胶囊、左右 14 / 上下 9，2 秒后自己淡掉。
+- **离按钮 36pt**（`DockTip.gap`）：手指点完还压在按钮周围一圈，26pt 时字会被指尖挡住。
+- **文案按动作写**（`tipText`、`targetOn`，`L10n` 的 `dock_tip_open` / `dock_tip_close` / `dock_tip_opening` 与 `dock_tip_mission_mac` 等）：开关类报「打开声音 / 关闭声音」，一次性的补成动作短语（打开键盘、切换显示器、请求解锁、整屏适配、打开调度中心 / 任务视图、打开强制退出 / 任务管理器），防窥要对方换好显示器才生效、中间那几秒报「正在打开」。目标状态在 `perform` **之前**算：麦克风、防窥这类要等对方回话才真的变，点完再读会读到旧值，把「打开」报成「关闭」。
+- **气泡跟着按钮走**（`cellFrames`、`followTipIfNeeded`、`SessionController.placeDockTip`）：每颗格子在 Dock 的命名坐标里登记自己的位置，滚动、长按拖动换位、转屏后按最新位置重算；同一条文案再来一次只挪位置，不重新计时。
+- **横屏让到画面那一侧**（`dockTipOrigin`）：竖屏 Dock 是横条，气泡浮在按钮上方居中；横屏 Dock 是竖条，气泡让到**靠画面中间**那一侧、与按钮中线对齐，否则会压住相邻的按钮。坐标一律夹在安全区内。
+- **键盘与右端功能面板按钮不报气泡**：这两颗按下去本身就看得见（键盘弹出来、面板展开），再贴一条是噪音。
+- **键位区末尾的「+」报「自定义键位 / 收起键位面板」**（`inlineTipID`）：它不在 `items` 里，位置自己量一份。
+
+### Dock 交互
+
+- **长按 0.45 秒后可拖动换位**（`reorderGesture`、`DockStore.save`）：跨过一整格才换一位（`reorderStep = cell + stripGap`），拖动中那颗放大 1.14、抬到最上层，被拖时这排不许同时滚；长按之后不动就抬手，仍是进键位面板；轻点照旧执行动作。每跨一格写回一次偏好，中途被系统手势打断也不会丢。
+- **按钮间距 6 → 8**（`stripGap`）：挨着点不容易点错。
+- **右端功能面板按钮加圆形底**（`DockPressStyle(circle:active:)`）：常态无底，按下白 22%，面板展开时常驻白 16%；展开时图标转 `Theme.accentText`。
+- **防窥进 Dock**（`DockAction.privacy`、`SessionDock.isAvailable`）：要对方能开（驱动装齐、允许辅助功能）且不是只读会话才亮着；图标跟三端统一成眼睛语义。
+- **多屏时「显示器」那颗带序号**（`displayOrdinal`）：一眼看出现在看的是第几块屏。
+- **只读会话里整排变暗**（`session.viewOnly`）：键盘、键位、防窥、麦克风、解锁这些发不出去的，用键位面板同一档 `Theme.faint` 暗着。
+
+### 功能面板（iOS）
+
+- **排版收紧**（`OrbToolbar.swift`）：`.listSectionSpacing(10)`、`.environment(\.defaultMinListRowHeight, 36)`、`.contentMargins(.top, 0, for: .scrollContent)`，顶部那段空白归零；顶栏仍是系统导航栏，不自绘（自绘会在进出二级页时跳一下）。
+- **「断开」挪到右上角并带文字**：原来压在列表最下面一段，得滚到底才够得着；只用「矩形 + 右箭头」那个图标容易被当成返回，改成显式 `HStack { 图标; Text(L.t("disconnect")) }`（`Label` + `.titleAndIcon` 在这里只显示图标）。
+- **面板与入口按钮共线**（`panelPocket`、`panelWidth(_:)`）：竖屏面板右边缘与按钮右边沿在一条线上，横屏上方展开时底边与按钮下边沿在一条线上；宽度按屏幕短边统一，横竖屏同宽（Air 上约 330pt）。
+- **横屏上提 14pt**：`.padding(.top, landscape ? -14 : 0)` 必须放在 `.clipShape(shape)` **内侧**，放外面内容会溢出面板边界。
+
+### 转屏过场（三端）
+
+- **时长统一**（iOS `TurnMotion`、Android `TurnTransition`、桌面 `--turn-out`）：进 260ms、出 300ms（原来 520ms，真机上「人都看清了还在糊」）、settle 200ms；转屏兜底 900ms（`turnGiveUp` / `TURN_TURN_GIVE_UP_MS`），连接场景仍是 8 秒——那时候底下本来就没画面，等被控端建屏是应该的。
+- **收场只等「尺寸不再变」**（`settle` / `TURN_SETTLE_MS`）：原来还要求「这段时间没有新帧」，对方画面一直在动（视频、动画、光标闪）时那个条件永远不成立，过场只能一路吃到兜底才散；「新尺寸的画面真到了」已由帧数上涨单独保证。
+- **翻 180° 不再停在挖孔那一侧**（`deviceTurned`）：横屏直接翻 180°、中途不经过竖屏时窗口尺寸不变，UIKit 不走 layout，补听 `UIDevice.orientationDidChangeNotification`，下一帧与 0.2 秒后各 `setNeedsLayout()` 一次。
+
+### 状态药丸（iOS 横屏）
+
+- **补信号图标与码率**（`SessionStatusRail`）：上段 `signal / clock / battery`，下段 `fps / rtt / bitrate`；延时超 150ms 时信号换 `wifi.exclamationmark`，码率 ≥ 1Mbps 用 Mbps 一位小数、否则 kbps；组内间距 −2、组间 8。
+
+### 图标统一
+
+- **防窥三端同一语义**：眼睛 = 看得见（关着），眼睛带斜线 = 对方那块屏黑着（`eye.slash.fill` / `VisibilityOff` / 新增的 `IconEyeSlash`）。
+- **重建画面统一成 `IconRestart`**（`arrow.triangle.2.circlepath`），普通刷新 `IconRefresh` 不动。
+
+### 其它
+
+- **提示条关闭叉热区放大**（`SessionViews.swift`）：30pt 圆按 32pt 画、44pt 可点，叉不再难点。
+- **仓库忽略本机派生数据**（`.gitignore` 的 `/build/`）：`-derivedDataPath build/dd_air` 生成的中间对象、模块缓存、索引与 `.app` 每次编译重生成，不入库。
+
 ## v1.0.2-rc.4 — 2026-12-30
 
 这一版两件事。一是 rc.3 把「连上要不要把窗口铺满」做在了被控端（`config.toml` 加本机托盘菜单），口径不对：这件事该由**控制端**决定——控制端在设置里选「连接默认」，连上之后告诉对方要不要铺。整条挪过去，被控端只负责照做。二是 iOS 会话界面的一轮打磨：Dock 功能键精简后扩到 19 个、加号里点一下就加、按下有触感，横屏那两颗状态药丸跟着挖孔换侧，同时把三端的「资源库」拿掉。
