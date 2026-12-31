@@ -3,6 +3,13 @@
 格式：每个版本一节，标题写成 `## vX.Y.Z` 或 `## vX.Y.Z-rc.N`。
 发布时 `.github/workflows/release.yml` 会把与 tag 同名的那一节插到 Release 说明的最前面，所以标题必须和 tag 完全一致。
 
+## v1.0.2-rc.7 — 2026-12-31
+
+继续修 iOS 出包的类型检查超时，功能仍与 rc.5 一致。
+
+- **Dock 的 `body` 整条链降压**（`SessionDock.swift`）：rc.6 只是把玻璃留白拆出来，CI 的 Swift 6.3（Xcode 26.6）还是报同一处 `unable to type-check this expression in reasonable time`，位置挪到了 `.onAppear` 里的 `onPanel(true)`。这次把 8 个观察器的内联闭包全换成具名方法引用（`osChanged` / `panelChanged` / `framesChanged` / `demoTipChanged` / `demoStepChanged` / `featureOpenChanged` / `onAppearAction`），玻璃的 if/else 抽成 `@ViewBuilder var glassView`，`body` 里只剩引用名字，不再需要推断闭包签名。
+- **本机按 CI 参数全量验证**：`-configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build/dd_ci2` 且全新派生目录，`** BUILD SUCCEEDED **`。本机 Swift 6.4.4 比 CI 的 26.6 宽松，所以这次特意用同一条 xcodebuild 命令行、不用缓存复现。
+
 ## v1.0.2-rc.6 — 2026-12-31
 
 只修 rc.5 出包时的两处编译问题，功能与 rc.5 完全一致。

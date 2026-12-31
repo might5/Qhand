@@ -449,32 +449,55 @@ struct SessionDock: View {
     }
 
     var body: some View {
-        Group {
-            // 玻璃分两种：常态是**胶囊**（圆角取半高，就是底部那颗浮着的药丸），
-            // 键位面板展开时换成圆角矩形 —— 那时玻璃长高一截，Capsule 的半径会跟着变成
-            // 半宽，整块被裁成椭圆，面板边上会缺一块
-            if panel == .keys {
-                content.orbGlass(RoundedRectangle(cornerRadius: 22, style: .continuous))
-            } else {
-                content.orbGlass(Capsule())
-            }
+        glassView
+            // 横屏贴左时不铺 trailing 那 6pt、改铺 leading：玻璃仍然紧贴屏幕那一边
+            .padding(glassPadding)
+            .onAppear(perform: onAppearAction)
+            .onChange(of: session.os, osChanged)
+            .onChange(of: panel, panelChanged)
+            // 这排格子会滚、也能拖着换位：按钮挪了，正显示着的那条提示跟着挪
+            .onChange(of: cellFrames, framesChanged)
+            .onChange(of: host.demoTip, demoTipChanged)
+            .onChange(of: host.demoStep, demoStepChanged)
+            // 功能面板开了：键位面板先收起来（两块面板不叠在同一个位置上）
+            .onChange(of: host.featureOpen, featureOpenChanged)
+            // 格子的位置按这套命名坐标量，量出来交给控制器去画气泡
+            .coordinateSpace(name: Self.tipSpace)
+    }
+
+    /// 玻璃分两种：常态是**胶囊**（圆角取半高，就是底部那颗浮着的药丸），
+    /// 键位面板展开时换成圆角矩形 —— 那时玻璃长高一截，Capsule 的半径会跟着变成
+    /// 半宽，整块被裁成椭圆，面板边上会缺一块。
+    /// 分支单独抽出来、观察器一律用具名方法引用，是为了压住 body 的类型推断量：
+    /// CI 的 arm64 设备构建会直接报 `unable to type-check this expression in reasonable time`。
+    @ViewBuilder private var glassView: some View {
+        if panel == .keys {
+            content.orbGlass(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        } else {
+            content.orbGlass(Capsule())
         }
-        // 横屏贴左时不铺 trailing 那 6pt、改铺 leading：玻璃仍然紧贴屏幕那一边
-        .padding(glassPadding)
-        .onAppear {
-            syncItems()
-            if panel == .keys { onPanel(true) }
-        }
-        .onChange(of: session.os) { _, _ in syncItems() }
-        .onChange(of: panel) { _, new in onPanel(new == .keys) }
-        // 这排格子会滚、也能拖着换位：按钮挪了，正显示着的那条提示跟着挪
-        .onChange(of: cellFrames) { _, frames in followTipIfNeeded(frames) }
-        .onChange(of: host.demoTip) { _, on in if on { runDemoLoop(0) } }
-        .onChange(of: host.demoStep) { _, step in if let step { runDemoTip(step) } }
+    }
+
+    // MARK: 观察器（签名写在这里，body 里只引用名字）
+
+    private func onAppearAction() {
+        syncItems()
+        if panel == .keys { onPanel(true) }
+    }
+
+    private func osChanged(_ old: OsKind, _ new: OsKind) { syncItems() }
+
+    private func panelChanged(_ old: Panel, _ new: Panel) { onPanel(new == .keys) }
+
+    private func framesChanged(_ old: [String: CGRect], _ new: [String: CGRect]) { followTipIfNeeded(new) }
+
+    private func demoTipChanged(_ old: Bool, _ new: Bool) { if new { runDemoLoop(0) } }
+
+    private func demoStepChanged(_ old: Int?, _ new: Int?) { if let s = new { runDemoTip(s) } }
+
+    private func featureOpenChanged(_ old: Bool, _ new: Bool) {
         // 功能面板开了：键位面板先收起来（两块面板不叠在同一个位置上）
-        .onChange(of: host.featureOpen) { _, open in if open, panel != .none { panel = .none } }
-        // 格子的位置按这套命名坐标量，量出来交给控制器去画气泡
-        .coordinateSpace(name: Self.tipSpace)
+        if new, panel != .none { panel = .none }
     }
 
     // MARK: 功能提示
