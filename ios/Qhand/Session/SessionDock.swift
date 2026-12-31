@@ -434,6 +434,20 @@ struct SessionDock: View {
 
     private var vertical: Bool { host.vertical }
 
+    /// 玻璃四边的留白。横屏贴左时不铺 trailing 那 6pt、改铺 leading，玻璃仍然紧贴屏幕那一边。
+    /// 单独拆出来是因为内联的三元嵌套会让 Swift 类型检查超时（CI 上直接报 unable to type-check）。
+    private var glassPadding: EdgeInsets {
+        if vertical {
+            return host.dockOnLeft
+                ? EdgeInsets(top: Self.glassInsetSide, leading: Self.glassInsetBottom,
+                             bottom: Self.glassInsetSide, trailing: 0)
+                : EdgeInsets(top: Self.glassInsetSide, leading: 0,
+                             bottom: Self.glassInsetSide, trailing: Self.glassInsetBottom)
+        }
+        return EdgeInsets(top: 0, leading: Self.glassInsetSide,
+                          bottom: Self.glassInsetBottom, trailing: Self.glassInsetSide)
+    }
+
     var body: some View {
         Group {
             // 玻璃分两种：常态是**胶囊**（圆角取半高，就是底部那颗浮着的药丸），
@@ -446,11 +460,7 @@ struct SessionDock: View {
             }
         }
         // 横屏贴左时不铺 trailing 那 6pt、改铺 leading：玻璃仍然紧贴屏幕那一边
-        .padding(vertical
-                 ? (host.dockOnLeft
-                    ? EdgeInsets(top: Self.glassInsetSide, leading: Self.glassInsetBottom, bottom: Self.glassInsetSide, trailing: 0)
-                    : EdgeInsets(top: Self.glassInsetSide, leading: 0, bottom: Self.glassInsetSide, trailing: Self.glassInsetBottom))
-                 : EdgeInsets(top: 0, leading: Self.glassInsetSide, bottom: Self.glassInsetBottom, trailing: Self.glassInsetSide))
+        .padding(glassPadding)
         .onAppear {
             syncItems()
             if panel == .keys { onPanel(true) }
