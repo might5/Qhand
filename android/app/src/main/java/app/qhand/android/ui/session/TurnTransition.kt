@@ -18,8 +18,8 @@ import androidx.compose.ui.unit.dp
 /** 进场：一下糊住，用时短、曲线前段陡 */
 internal const val TURN_IN_MS = 260
 
-/** 收场：由模糊转清晰，比进场慢，收尾才叫"渐渐" */
-internal const val TURN_OUT_MS = 520
+/** 收场：由模糊转清晰。原来是 520ms，真机上观感是「人都看清了还在糊」，压到 300ms（iOS 同口径） */
+internal const val TURN_OUT_MS = 300
 
 /** 过场期间探「新尺寸的帧到了没有」的间隔 */
 internal const val TURN_POLL_MS = 60L
@@ -27,17 +27,24 @@ internal const val TURN_POLL_MS = 60L
 /**
  * 新画面「静下来」这么久才算切换完成：这段时间里尺寸没再变、也没有新帧上来。
  *
- * 原来是 250ms，且只看尺寸：被控端报"新补屏第一帧出来了"和显示链路真的把它合成上屏之间还有一小截，
- * 250ms 经常不够——过场散开时屏幕上还是调整前那张旧画面，要再等一会儿新画面才顶上来。
- * 判据用「一段时间没有新帧」而不是「一直在来新帧」：画面完全静止时编码器本来就不发帧。
+ * 只看「尺寸不再变」。原来还额外要求这段时间里没有新帧上来——对方画面一直在动（视频、动画、
+ * 光标闪）时那个条件永远不成立，过场只能一路吃到兜底才散；而「新尺寸的画面真到了」这条
+ * 已经由 `framesShown` 往上涨单独保证了（见 [PhoneSession] 的转屏过场）
  */
-internal const val TURN_SETTLE_MS = 500L
+internal const val TURN_SETTLE_MS = 200L
 
 /** 超过这么久还没轮到新画面，文案换成「还在适配」 */
 internal const val TURN_LINGER_MS = 1600L
 
-/** 兜底：等这么久还没好也把画面放出来（宁可看见旧画面，也不能一直糊着不放） */
+/** 连接场景的兜底：这时候底下没画面，等被控端建屏是应该的 */
 internal const val TURN_GIVE_UP_MS = 8000L
+
+/**
+ * 转屏 / 重建画面的兜底：本机已经把画面按新方向摆好了，被控端那边不重建
+ * （自适应分辨率关着、老被控端不认 viewport、对方卡住）时，不该让用户对着模糊干等 8 秒。
+ * iOS 见 `SessionController.TurnMotion.turnGiveUp`，两边同一个数
+ */
+internal const val TURN_TURN_GIVE_UP_MS = 900L
 
 /**
  * 连接放弃的时限：从连上（握手完成）算起，等这么久还没等到第一帧就**停掉这次连接**，

@@ -234,6 +234,26 @@ export const IconShield = (p: P) =>
       <path d="M8.8 11.8l2.2 2.3 4.2-4.4" />
     </>,
   );
+/** 眼睛（正常状态：看得见。防窥模式关着） */
+export const IconEye = (p: P) =>
+  base(
+    { sym: "eye", ...p },
+    <>
+      <path d="M2.9 12c2.4-3.8 5.4-5.7 9.1-5.7S18.7 8.2 21.1 12c-2.4 3.8-5.4 5.7-9.1 5.7S5.3 15.8 2.9 12z" />
+      <circle cx="12" cy="12" r="2.9" />
+    </>,
+  );
+/** 眼睛被划掉（防窥模式开着：对方那块屏黑着，谁都看不见）。
+ *  与 iOS Dock 的 `eye.slash.fill`、Android 的 `VisibilityOff` 同一语义 —— 三端一处改三处对 */
+export const IconEyeSlash = (p: P) =>
+  base(
+    { sym: "eye.slash", ...p },
+    <>
+      <path d="M2.9 12c2.4-3.8 5.4-5.7 9.1-5.7S18.7 8.2 21.1 12c-2.4 3.8-5.4 5.7-9.1 5.7S5.3 15.8 2.9 12z" />
+      <circle cx="12" cy="12" r="2.9" />
+      <path d="M3.9 3.9l16.2 16.2" />
+    </>,
+  );
 /** 空的盾牌（防窥模式关着） */
 export const IconShieldOff = (p: P) =>
   base(
@@ -294,6 +314,18 @@ export const IconRefresh = (p: P) =>
     <>
       <path d="M19.4 12a7.4 7.4 0 1 1-2.2-5.3" />
       <path d="M17.2 2.9v3.6h3.6" />
+    </>,
+  );
+/** 重建画面 / 重新采集（`restartCapture`）：两个循环箭头。与 iOS Dock 的
+ *  `arrow.triangle.2.circlepath` 同名同形 —— 别和普通刷新（`IconRefresh` 的 arrow.clockwise）混用 */
+export const IconRestart = (p: P) =>
+  base(
+    { sym: "arrow.triangle.2.circlepath", ...p },
+    <>
+      <path d="M20 11.4a8 8 0 0 0-13.9-5.2L3.4 8.8" />
+      <path d="M3.4 4.6v4.2h4.2" />
+      <path d="M4 12.6a8 8 0 0 0 13.9 5.2l2.7-2.6" />
+      <path d="M20.6 19.4v-4.2h-4.2" />
     </>,
   );
 export const IconChevron = (p: P) => base({ sym: "chevron.right", ...p }, <path d="M9.4 5.8l6.2 6.2-6.2 6.2" />);

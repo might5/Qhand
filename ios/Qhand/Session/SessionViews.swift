@@ -144,6 +144,11 @@ struct SessionBanner: View {
         .animation(.spring(duration: 0.3), value: app.toast)
     }
 
+    /// 关掉一条提示：叉、点整条、解锁条上那枚叉都走这里
+    private func close(_ key: String) {
+        withAnimation { _ = hidden.insert(key) }
+    }
+
     /// 一条条往上摞的提示：toast、解锁、被控端问题。每条的玻璃材质在各自的 `.orbGlass` 里，
     /// 相邻玻璃的统一采样交给 body 的 `GlassGroup`，不要在这里再加一层容器
     private var hintStack: some View {
@@ -175,29 +180,46 @@ struct SessionBanner: View {
                             .buttonStyle(.bordered)
                             .controlSize(.small)
                     }
-                    Button { withAnimation { _ = hidden.insert(u.key) } } label: {
-                        Image(systemName: "xmark").font(.caption2).foregroundStyle(Theme.faint)
+                    Button { close(u.key) } label: {
+                        Image(systemName: "xmark")
+                            .scaledFont(size: 13, weight: .semibold)
+                            .foregroundStyle(.white.opacity(0.78))
+                            .frame(width: 32, height: 32)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .padding(.vertical, -7)
+                    .accessibilityLabel(L.t("close"))
                 }
                 .padding(.horizontal, 14).padding(.vertical, 9)
                 .orbGlass(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
             ForEach(lines, id: \.0) { k, text, color in
-                Button {
-                    withAnimation { _ = hidden.insert(k) }
-                } label: {
-                    HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: color == Theme.warn ? "exclamationmark.triangle.fill" : "eye").foregroundStyle(color)
-                        Text(text).font(.footnote).foregroundStyle(.white).multilineTextAlignment(.leading)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Image(systemName: "xmark").font(.caption2).foregroundStyle(Theme.faint)
-                    }
-                    .padding(.horizontal, 14).padding(.vertical, 10)
-                    .orbGlass(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: color == Theme.warn ? "exclamationmark.triangle.fill" : "eye").foregroundStyle(color)
+                    Text(text).font(.footnote).foregroundStyle(.white).multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .buttonStyle(.plain)
+                // 右边专门留出叉的位置：叉从原来那枚 caption2（约 10pt、贴着玻璃边）
+                // 改成 14pt 图标 + 44×44 热区。以前热区只有图标那么大，指头基本点不中，
+                // 只能靠点整条来关；现在两条路都在
+                .padding(.leading, 14).padding(.trailing, 48).padding(.vertical, 10)
+                .orbGlass(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(alignment: .trailing) {
+                    Button { close(k) } label: {
+                        Image(systemName: "xmark")
+                            .scaledFont(size: 15, weight: .semibold)
+                            .foregroundStyle(.white.opacity(0.88))
+                            // 横着给足 44：叉在最右端，指头容易偏；竖着不超条高（overlay 不出布局）
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L.t("close"))
+                }
+                .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .onTapGesture { close(k) }
             }
         }
     }

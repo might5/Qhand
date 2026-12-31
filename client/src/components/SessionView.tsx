@@ -28,9 +28,10 @@ import {
   IconPopIn,
   IconPopOut,
   IconRefresh,
+  IconRestart,
   IconRestoreBar,
-  IconShield,
-  IconShieldOff,
+  IconEye,
+  IconEyeSlash,
   IconSparklesTV,
   IconTouch,
   IconTrackpad,
@@ -968,7 +969,7 @@ export function ToolsMenu({
             {s.privacyState !== null && (
               <label className={`dd-item toggle ${privacyUsable(s) ? "" : "disabled"}`} title={privacyHint(s)}>
                 <span className="dd-label">
-                  {privacyActive(s) ? <IconShield size={17} /> : <IconShieldOff size={17} />}
+                  {privacyActive(s) ? <IconEyeSlash size={17} /> : <IconEye size={17} />}
                   {t("session.privacy")}
                 </span>
                 <input
@@ -1004,7 +1005,7 @@ export function ToolsMenu({
                 }}
               >
                 <span className="dd-label">
-                  <IconRefresh size={17} />
+                  <IconRestart size={17} />
                   {t("session.restartCapture")}
                 </span>
               </button>

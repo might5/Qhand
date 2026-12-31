@@ -64,6 +64,8 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.KeyboardCommandKey
 import androidx.compose.material.icons.outlined.KeyboardHide
@@ -402,27 +404,25 @@ fun PhoneSession(
         val adaptive = settings.adaptiveRes
         val startSize = session.videoSize.value
         val startFrames = session.framesShown.get()
-        val until = SystemClock.elapsedRealtime() + TURN_GIVE_UP_MS
+        // 转屏的兜底只按本机节奏走：对方不重建时不能喊满连接那一档的 8 秒
+        val until = SystemClock.elapsedRealtime() + TURN_TURN_GIVE_UP_MS
         // 第一条：尺寸真的换了（对方重建了那块屏），并且新尺寸下的第一帧已经显示出来
         while (SystemClock.elapsedRealtime() < until) {
             val moved = !adaptive || session.videoSize.value != startSize
             if (moved && session.framesShown.get() > startFrames) break
             delay(TURN_POLL_MS)
         }
-        // 第二条：等新画面「静下来」——尺寸不再变（对方还在连续重排时接着等，别在半路上就亮回来），
-        // 并且最近 TURN_SETTLE_MS 里没有新帧上来。以前是「尺寸 250ms 没变就散」，散开时屏幕上
-        // 常常还是调整前那张旧画面，要再等一会儿新画面才顶上来
+        // 第二条：等新画面「静下来」——只要求尺寸不再变（对方还在连续重排时接着等，
+        // 别在半路上就亮回来）。原来这里还要求「这段时间没有新帧」，对方画面一直在动时永不成立，
+        // 见 [TURN_SETTLE_MS] 的注释
         var size = session.videoSize.value
-        var lastFrames = session.framesShown.get()
         var lastChange = SystemClock.elapsedRealtime()
         while (SystemClock.elapsedRealtime() < until) {
             delay(TURN_POLL_MS)
             val now = SystemClock.elapsedRealtime()
             val next = session.videoSize.value
-            val frames = session.framesShown.get()
-            if (next != size || frames != lastFrames) {
+            if (next != size) {
                 size = next
-                lastFrames = frames
                 lastChange = now
                 continue
             }
@@ -431,7 +431,7 @@ fun PhoneSession(
         turning = false
     }
     // 进：26dp 模糊 + 一层深色 + 微缩，0.26s 前段陡的曲线，看着像"一下就糊了"；
-    // 出：先是模糊散开、再亮起来，0.52s 收得更慢，这才叫"渐渐清晰"
+    // 出：先是模糊散开、再亮起来，0.3s，比进场略慢（iOS / 桌面端同一档）
     // API 31 以下没有实时模糊（RenderEffect 是 12 才有的），这时 blur 是空操作，只能靠压得更实
     val liveBlur = remember { canBlurLive() }
     val turnBlur by animateDpAsState(
@@ -2020,6 +2020,15 @@ private fun Privacy(session: RemoteSession, os: OsKind) {
         PrivacyState.OFF -> stringResource(if (mac) R.string.privacy_off_mac else R.string.privacy_off)
     }
     ListItem(
+        // 防窥的图标三端同一语义（iOS Dock 的眼睛、桌面端的眼睛 SVG）：眼睛 = 看得见，
+        // 眼睛带斜线 = 对方那块屏黑着、谁都看不见。开着用实心眼斜线，呼应 iOS 的 eye.slash.fill
+        leadingContent = {
+            Icon(
+                if (s.active) Icons.Filled.VisibilityOff else Icons.Outlined.Visibility,
+                contentDescription = null,
+                tint = if (s.usable) LocalContentColor.current else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        },
         headlineContent = { Text(stringResource(R.string.privacy_toggle)) },
         supportingContent = {
             Text(hint, color = if (s == PrivacyState.FAILED) MaterialTheme.colorScheme.error else Color.Unspecified)

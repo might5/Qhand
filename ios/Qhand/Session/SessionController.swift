@@ -186,6 +186,11 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     /// 底部 Dock（快捷键 + 应用资源库）。**占着画面下方一条**，不是浮在上面的悬浮层：
     /// 它占掉的高度在 `availableRect()` 里从画面可用区扣掉，被控端那块屏按新比例走
     private var dockHost: UIHostingController<SessionDock>!
+    /// 点完 Dock 上一颗之后的提示气泡：Dock 的宿主只有 Dock 那么大，画在它里面会被裁掉，
+    /// 所以在画面这一层单独挂一个小宿主，两秒后自己淡掉
+    private var dockTipHost: UIHostingController<DockTipBubble>?
+    /// 气泡现在跟着的那颗按钮：`(文案, 按钮在 Dock 里的位置)`。转屏、Dock 换位之后按它重新摆
+    private var dockTipState: (text: String, rect: CGRect)?
     /// Dock 那块的位置容器：`UIHostingController` 的根视图背景默认不透明、还会自己吃手势，
     /// 套一层透明的壳，只把 Dock 自己的范围交给它
     private let dockContainer = DockPassView()
@@ -235,8 +240,6 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private var turnFramesAtSize = 0
     /// 上一次 tick 时的帧数 / 最近一次帧数增长的时刻：用来判断「画面还在不在动」，
     /// 只按帧数比大小不够——尺寸刚换的那一帧可能还是旧画面，要求它之后还持续有新帧上屏
-    @ObservationIgnored private var turnLastFrames = 0
-    @ObservationIgnored private var turnLastFrameAt: CFTimeInterval = 0
     /// 画面尺寸最后一次变动的时刻（被控端按新方向重建那块屏的时刻），以及上次看到的尺寸
     private var videoSizeChangedAt: CFTimeInterval = 0
     private var lastSeenVideoSize: CGSize?
@@ -257,17 +260,25 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         /// 进：模糊淡入。稍短一点，切换一开始画面就已经糊掉了
         static let inDuration: TimeInterval = 0.26
         /// 新画面尺寸稳住多久才算「切换完成」：被控端报首帧和显示链路真的把它合成上屏之间有一小截，
-        /// 太短会让过场在旧画面上散开（桌面端 session.ts 的 RESIZE_SETTLE_MS 同一口径）
-        static let settle: TimeInterval = 0.5
-        /// 出：模糊淡出。比进慢，收尾才「渐渐」变清楚
-        static let outDuration: TimeInterval = 0.52
+        /// 太短会让过场在旧画面上散开。原来是 0.5 秒，且还要求「这 0.5 秒里没有新帧」——
+        /// 对方桌面有动效 / 在放视频时永远等不到「没有新帧」，只能吃 8 秒兜底。
+        /// 现在只看「尺寸不再变」0.2 秒：新尺寸下的首帧已经由 `frames` 那一条保证过了
+        static let settle: TimeInterval = 0.2
+        /// 出：模糊淡出。0.52 秒的尾巴在真机上显得「人都看清了还在糊」，压到 0.3，
+        /// 曲线仍是 easeOutQuint，看着还是「渐渐」变清楚
+        static let outDuration: TimeInterval = 0.3
         /// 进出的曲线：进用 easeOutCubic，出用 easeOutQuint（尾巴更长、观感更贵）
         static let inCurve = (CGPoint(x: 0.22, y: 0.61), CGPoint(x: 0.36, y: 1))
         static let outCurve = (CGPoint(x: 0.16, y: 1), CGPoint(x: 0.30, y: 1))
         /// 画面在过场里缩这么一点：模糊 + 微缩，比单纯压暗高级
         static let scale: CGFloat = 0.988
-        /// 兜底：对方一直不换（自适应分辨率关着、机器卡住）时也不能一直盖着
+        /// 连接场景的兜底：那时候底下没画面，等对方建屏是应该的
         static let giveUpAfter: TimeInterval = 8
+        /// 转屏 / 重建画面的兜底：本机已经把画面按新方向摆好了，被控端那边不重建
+        /// （自适应分辨率关着、老被控端不认 viewport、对方卡住）时，不该让用户对着模糊干等。
+        /// 实测（iPhone Air + 本机 Mac 被控端）反向转回竖屏那次 `videoSize` 一直没变，硬吃到兜底才散；
+        /// 0.9 秒是「正常的重建路径都来得及、明显没重建的也不至于糊着难受」的交点
+        static let turnGiveUp: TimeInterval = 0.9
     }
     /// 上一次布局时的方向（宽 > 高 即横屏）：真翻过来才播过场，键盘收起 / 弹出这种只改尺寸的不算
     private var lastLandscape: Bool?
@@ -472,6 +483,8 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         addChild(dockHost)
         dockContainer.addSubview(dockHost.view)
         dockHost.didMove(toParent: self)
+        // 快捷键点完之后那条提示：Dock 报上来「说了什么 + 哪颗格子」，这里换算成屏幕位置弹在按钮旁边
+        dockState.onTip = { [weak self] text, rect in self?.showDockTip(text, at: rect) }
 
         // 横屏左侧那条只报数的玻璃条：跟 Dock 一样套一层透明壳（玻璃之外的空白放给画面）
         statusRailContainer.backgroundColor = .clear
@@ -556,6 +569,19 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         if UserDefaults.standard.bool(forKey: "QhandNoTips") { app.settings.tipsShown = true }
         if UserDefaults.standard.bool(forKey: "QhandSelfTest") { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.selfTest() } }
         if UserDefaults.standard.bool(forKey: "QhandOpenMenu") { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.openOrb() } }
+        // 开发用：-QhandDockTipTest 1 连接稳定之后让 Dock 自己报一条气泡（自动化点不到 Dock 上的按钮）
+        if UserDefaults.standard.bool(forKey: "QhandDockTipTest") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in self?.dockState.demoTip = true }
+        }
+        // 开发用：-QhandDockTipStep 3 只报第 3 条（按固定时刻截图核对某一条的文案 / 位置）
+        if let raw = UserDefaults.standard.string(forKey: "QhandDockTipStep"), let step = Int(raw) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in self?.dockState.demoStep = step }
+        }
+        // 开发用：-QhandTurnTest 1 连接稳定之后自动按一次「旋转画面」，用来量过场各段的时长
+        // （自动化里点不到 Dock 那颗旋转键，走的就是用户点它的同一条 rotate()）
+        if UserDefaults.standard.bool(forKey: "QhandTurnTest") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in self?.rotate() }
+        }
         // 开发用：-QhandRotate landscapeLeft/landscapeRight/portrait 直接把界面摆到指定方向
         // （DeviceHub 的旋转菜单在自动化里有时不生效，靠这条摆到要验证的方向）
         if let o = UserDefaults.standard.string(forKey: "QhandRotate") {
@@ -909,6 +935,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
                                          y: b.midY - len / 2,
                                          width: thick, height: len)
             dockHost.view.frame = dockContainer.bounds
+            repositionDockTip()
             return
         }
         // 玻璃自己那一块（Dock 条 + 面板）。面板展开时容器朝上长一块，玻璃跟着长，
@@ -933,8 +960,87 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         let bottom = b.maxY - (dockBottomGap(insets) - SessionDock.glassInsetBottom)
         dockContainer.frame = CGRect(x: b.midX - w / 2, y: max(bottom - glass, b.minY), width: w, height: glass)
         dockHost.view.frame = dockContainer.bounds
+        repositionDockTip()
     }
 
+    /// Dock 上点了一颗：在那颗旁边弹一条提示
+    ///
+    /// `rect` 是那颗格子在 Dock 里的位置（Dock 的宿主铺满 `dockContainer`，加容器原点就是屏幕位置）。
+    /// 气泡浮在按钮**画面那一侧**上方一段（留出手指点按那一圈，别让指尖把字挡了），贴边时夹回安全区里。
+    /// 同一颗再来一次（滚动 / 拖动换位后 Dock 重报坐标）只挪位置，不重新计时
+    private func showDockTip(_ text: String, at rect: CGRect) {
+        dockTipState = (text, rect)
+        if let host = dockTipHost, host.rootView.text == text {
+            placeDockTip(host)
+            return
+        }
+        dockTipHost?.view.removeFromSuperview()
+        dockTipHost?.removeFromParent()
+        dockTipHost = nil
+
+        let host = UIHostingController(rootView: DockTipBubble(text: text))
+        host.view.backgroundColor = .clear
+        host.safeAreaRegions = []
+        host.loadViewIfNeeded()
+        var size = host.sizeThatFits(in: CGSize(width: 260, height: 60))
+        if size.width < 1 || size.height < 1 { size = CGSize(width: 120, height: 28) }
+        host.view.frame = CGRect(origin: dockTipOrigin(size: size), size: size)
+        host.view.alpha = 0
+        host.view.isUserInteractionEnabled = false
+        addChild(host)
+        view.addSubview(host.view)
+        host.didMove(toParent: self)
+        dockTipHost = host
+        UIView.animate(withDuration: 0.14) { host.view.alpha = 1 }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + DockTip.seconds) { [weak self, weak host] in
+            guard let self, let host, self.dockTipHost === host else { return }
+            UIView.animate(withDuration: 0.22, animations: { host.view.alpha = 0 }) { _ in
+                host.view.removeFromSuperview()
+                host.removeFromParent()
+                if self.dockTipHost === host { self.dockTipHost = nil }
+            }
+        }
+    }
+
+    /// 转屏 / Dock 换边之后重新摆一下还亮着的气泡
+    private func repositionDockTip() {
+        guard let host = dockTipHost, dockTipState != nil else { return }
+        placeDockTip(host)
+    }
+
+    private func placeDockTip(_ host: UIHostingController<DockTipBubble>) {
+        let size = host.view.bounds.size
+        host.view.frame = CGRect(origin: dockTipOrigin(size: size), size: size)
+    }
+
+    /// 气泡左上角：按那颗按钮的位置算，横竖屏都不许出屏幕
+    ///
+    /// - 竖屏：Dock 是横着的一条，气泡浮在按钮**上方**、左右跟按钮居中
+    /// - 横屏：Dock 是一条竖着的，气泡让到 Dock 的**画面那一侧**（贴左就往右放，贴右就往左放），
+    ///   上下跟按钮中线对齐 —— 竖条上按钮密密排着，气泡搁在正上方会压住上一颗
+    private func dockTipOrigin(size: CGSize) -> CGPoint {
+        guard let state = dockTipState else { return .zero }
+        // Dock 里的坐标 → 画面坐标
+        let dock = dockContainer.frame
+        let cell = state.rect.offsetBy(dx: dock.minX, dy: dock.minY)
+        var point: CGPoint
+        if dock.height > dock.width {
+            // Dock 是一条竖边（横屏）：气泡让到它**靠画面中间**那一侧
+            if dock.midX < view.bounds.midX {
+                point = CGPoint(x: cell.maxX + DockTip.gap, y: cell.midY - size.height / 2)
+            } else {
+                point = CGPoint(x: cell.minX - DockTip.gap - size.width, y: cell.midY - size.height / 2)
+            }
+        } else {
+            point = CGPoint(x: cell.midX - size.width / 2, y: cell.minY - DockTip.gap - size.height)
+        }
+        let top = view.safeAreaInsets.top + 4
+        let bottom = view.bounds.height - view.safeAreaInsets.bottom - 8
+        let x = min(max(point.x, 8), max(8, view.bounds.width - size.width - 8))
+        let y = min(max(point.y, top), max(top, bottom - size.height))
+        return CGPoint(x: x, y: y)
+    }
     /// 横屏左侧那条「只报数」的玻璃条：**与右侧 Dock 完全对称**
     ///
     /// 同样距边 21、同样厚 44、同样长（短边扣两端各 21 → 360）、同样垂直居中，左右各一条，
@@ -1266,10 +1372,13 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         animator.startAnimation()
         // 起点：这一刻的尺寸 / 帧数。之后尺寸一变就重记，靠这两笔判断「新的画面到了没有」
         turnStartedAt = CACurrentMediaTime()
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "QhandTurnTest") {
+            NSLog("[qh_turn] begin connecting=%d rebuild=%d", turnUI.connecting ? 1 : 0, turnUI.rebuild ? 1 : 0)
+        }
+        #endif
         turnStartSize = session.videoSize
         turnFramesAtSize = session.decoder.framesShown
-        turnLastFrames = turnFramesAtSize
-        turnLastFrameAt = turnStartedAt
         if videoSizeChangedAt < turnStartedAt { videoSizeChangedAt = turnStartedAt }
         // 0.12 秒一探：尺寸变了没有、新尺寸下的帧来了没有。用 Timer 而不是等系统回调，
         // 因为「帧数涨了」这种事不发通知，等不到。收场就把这个 Timer 掐掉，不留悬挂计时器
@@ -1279,7 +1388,10 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         // 兜底：对方一直不重建（自适应分辨率关着、机器卡住、或者本来就不换方向）时不能一直盖着
         let work = DispatchWorkItem { [weak self] in self?.finishTurn() }
         turnWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + TurnMotion.giveUpAfter, execute: work)
+        // 连接场景等对方建屏（底下没画面，等得值）；转屏 / 重建画面本机已经摆好了，
+        // 对方不重建就别糊着，0.9 秒到点就放画面出来
+        let limit = turnUI.connecting ? TurnMotion.giveUpAfter : TurnMotion.turnGiveUp
+        DispatchQueue.main.asyncAfter(deadline: .now() + limit, execute: work)
     }
 
     /// 过场该不该收了：新尺寸的画面来了、第一帧显示了、尺寸也稳住了才算「切换成功」
@@ -1295,10 +1407,6 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         // 门槛只有进动画那一档（模糊得先铺满，否则会"糊一下又清楚"），不额外等一个展示时长
         if turnUI.connecting {
             let shown = session.decoder.framesShown
-            if shown != turnLastFrames {
-                turnLastFrames = shown
-                turnLastFrameAt = now
-            }
             let firstFrame = session.phase == .live && shown > 0
             // 尺寸稳住 settle 这么久就散：首帧已经上屏了，尺寸不再变说明这块屏定了
             // （连接场景对方可能正在放视频、画面一直在动，用「没有新帧」反而不准，那说明画面正常在跑）。
@@ -1316,22 +1424,30 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         let sizeMoved = turnUI.rebuild || !app.settings.adaptiveRes || session.videoSize != turnStartSize
         // 新尺寸下的第一帧已经画出来了（帧数比「尺寸变化那一刻」多），不是拿旧画面充数
         let shown = session.decoder.framesShown
-        if shown != turnLastFrames {
-            turnLastFrames = shown
-            turnLastFrameAt = now
-        }
         let frames = shown > turnFramesAtSize
-        // 画面「静下来」了：尺寸不再变（连续改尺寸时继续等），并且最近 settle 这么久也没有新帧上来。
-        // 原来是只看尺寸变动后 0.25 秒：过场散开时屏幕上常常还是调整前那张旧画面，要再等一会儿才顶上来。
-        // 用「没有新帧」而不是「一直在来新帧」判断：画面完全静止时编码器本来就不发帧，
-        // 那时候屏幕上那幅画就是稳的
-        let settled = now - max(videoSizeChangedAt, turnLastFrameAt) >= TurnMotion.settle
-        // 唯一的门槛是进动画走完（模糊还没铺满时不许开始清晰化，否则会"糊一下又清楚"）。
-        // 除此之外不看时长：新尺寸的画面真的上屏且静下来才散 —— 快就快散，慢就一直等到画面稳
-        if elapsed >= TurnMotion.inDuration, sizeMoved, frames, settled { finishTurn() }
+        // 画面「静下来」= 尺寸不再变（连续改尺寸时继续等）。
+        // 以前这里还要求「最近 settle 这么久没有新帧」，被控端画面一直在动（视频、动画、光标闪）时
+        // 那个条件永不成立，过场只能一路吃到兜底才散；「新画面真的到了」由上面的 `frames` 单独保证，
+        // 不需要再靠「没帧」去推断静止
+        let settled = now - videoSizeChangedAt >= TurnMotion.settle
+        // 三道门都过才散：进动画走完（模糊没铺满时不许开始清晰化）、新尺寸的画面真的上屏、
+        // 尺寸也稳住了。等不到就由 `turnGiveUp` 到点收场，不会一直糊着
+        if elapsed >= TurnMotion.inDuration, sizeMoved, frames, settled {
+            #if DEBUG
+            if UserDefaults.standard.bool(forKey: "QhandTurnTest") {
+                NSLog("[qh_turn] ready +%.0fms settle=%.0fms", elapsed * 1000, (now - videoSizeChangedAt) * 1000)
+            }
+            #endif
+            finishTurn()
+        }
     }
 
     private func finishTurn() {
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "QhandTurnTest") {
+            NSLog("[qh_turn] finish +%.0fms", (CACurrentMediaTime() - turnStartedAt) * 1000)
+        }
+        #endif
         turnWork?.cancel()
         turnWork = nil
         turnTicker?.invalidate()
@@ -1360,6 +1476,11 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             guard let self, self.turnAnimator === animator else { return }
             self.turnVeil.alpha = 0
             self.turnVeil.isHidden = true
+            #if DEBUG
+            if UserDefaults.standard.bool(forKey: "QhandTurnTest") {
+                NSLog("[qh_turn] veil-gone +%.0fms", (CACurrentMediaTime() - self.turnStartedAt) * 1000)
+            }
+            #endif
         }
         if video.alpha != turnBaseVideoAlpha { video.alpha = turnBaseVideoAlpha }
         if game.alpha != turnBaseGameAlpha { game.alpha = turnBaseGameAlpha }
@@ -1406,7 +1527,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         viewportWork?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.session.viewportChanged() }
         viewportWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22, execute: work)
     }
 
     /// 操作方式：手机（能接收触摸就多点触摸，否则直通），电脑按设置（自动 = 触控板）或者菜单里的选择

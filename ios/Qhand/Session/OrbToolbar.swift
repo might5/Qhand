@@ -69,7 +69,16 @@ struct OrbToolbar: View {
         }
         .ignoresSafeArea()
         // 每次打开都回到主菜单（不留上一轮的二级页）
-        .onChange(of: anchor.opens) { _, _ in path.removeAll() }
+        //
+        // 顺带一个自测钩子：`-QhandOpenPage audio|keyboard|displays|mouseTouch` 打开面板后直接进二级页。
+        // 模拟器窗口拿不到触摸注入，二级页的返回键只能靠它验（不设这个键时完全不生效）
+        .onChange(of: anchor.opens) { _, opened in
+            path.removeAll()
+            guard opened > 0,
+                  let raw = UserDefaults.standard.string(forKey: "QhandOpenPage"),
+                  let p = OrbPage(rawValue: raw) else { return }
+            path = [p]
+        }
         // 浮层本身是「退一层」的最后一层：二级页开着时先退页，栈空了才收起浮层
         .dismissLayer(DismissStack.Level.bar) {
             actions.close()
@@ -95,6 +104,22 @@ struct OrbToolbar: View {
                         }
                         .accessibilityLabel(L.t("close"))
                     }
+                    // 断开：原来压在列表最下面一段，得滚到底才够得着，挪到右上角。
+                    // 带文字不只用箭头：那个「矩形 + 右箭头」光看图容易被当成返回或退出面板。
+                    // 这里是显式 HStack 而不是 `Label` + `.titleAndIcon` —— 导航栏里的 Label 只画图标
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button(role: .destructive) {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            actions.disconnect()
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: "rectangle.portrait.and.arrow.right")
+                                    .font(.system(size: 14, weight: .semibold))
+                                Text(L.t("disconnect"))
+                                    .font(.system(size: 15))
+                            }
+                        }
+                    }
                 }
                 .navigationDestination(for: OrbPage.self) { p in
                     content(p)
@@ -102,6 +127,10 @@ struct OrbToolbar: View {
                         .navigationBarTitleDisplayMode(.inline)
                 }
         }
+        // 横屏时这行比竖屏厚 14pt：竖屏面板顶→导航栏底 64pt，横屏 78pt，多出来的一段在导航栏上方（面板顶与导航栏之间）。
+        // 这里在裁剪层**内侧**把 NavigationStack 上提 14pt，这行厚度回到竖屏口径；
+        // 被裁的是面板顶上那段空白，不是内容 —— 放在 `clipShape` 之后会顶出面板，所以必须在之前
+        .padding(.top, landscape ? -14 : 0)
         .clipShape(shape)
         .orbGlass(shape)
         // 二级页占一层：点空白 / 退一层时先回主菜单，浮层留着
@@ -117,9 +146,16 @@ struct OrbToolbar: View {
             content()
         }
         .listStyle(.insetGrouped)
+        // 面板只有一块不大的玻璃，行与行、组与组之间没必要留成系统默认那么松：
+        // `.insetGrouped` 的组间距默认约 35pt（同 ConnectView 附近列表的口径），
+        // 这里压到 10；行高同时从 44 压到 36。二者都还是系统件，只是收掉留白
+        .listSectionSpacing(10)
         .scrollContentBackground(.hidden)
         .background(Color.clear)
-        .environment(\.defaultMinListRowHeight, 40)
+        .environment(\.defaultMinListRowHeight, 36)
+        // 列表顶部到第一行之间那段空白不是组的间距，是 `insetGrouped` 给滚动内容的上边距（约 35pt），
+        // `.listSectionSpacing` 管不到。用 `contentMargins` 单独收到 0，导航栏底就贴着第一行了
+        .contentMargins(.top, 0, for: .scrollContent)
     }
 
     // ── 主菜单 ──
@@ -201,18 +237,6 @@ struct OrbToolbar: View {
             if moreVisible {
                 Section {
                     moreRows
-                }
-            }
-
-            Section {
-                // 断开用的是「离开这台机器」（矩形 + 向右箭头），和网页端电源菜单同一语义。
-                // 这一行是唯一不跟 `rowInk` 走的：危险项要红。`role: .destructive` 只把文字染红、图标仍走
-                // 系统默认色，所以这里显式给整行同一个红（图标跟着文字，不再一红一白）
-                Button(role: .destructive) {
-                    actions.disconnect()
-                } label: {
-                    Label(L.t("disconnect"), systemImage: "rectangle.portrait.and.arrow.right")
-                        .menuRowInk(.red)
                 }
             }
         }
@@ -450,29 +474,36 @@ struct OrbToolbar: View {
     // 播放声音开关在主菜单那一行，这一页不再重复
     private var audio: some View {
         list {
-            Section {
-                if session.micState != nil, !session.viewOnly {
-                    Toggle(isOn: Binding(get: { session.micOn }, set: { _ in session.setMic(!session.micOn) })) {
-                        Label(L.t("menu_mic"), systemImage: "mic")
-                            .menuRowInk(rowInk)
-                    }
-                }
-                if session.avSyncOn {
-                    Picker(selection: Binding(
-                        get: { AvBuffer.levelsMs.firstIndex(of: session.avBufferMs) ?? 0 },
-                        set: { session.setAvBufferMs(AvBuffer.levelsMs[$0]) }
-                    )) {
-                        ForEach(AvBuffer.levelsMs.indices, id: \.self) { k in
-                            Text(AvBuffer.levelsMs[k] == 0 ? L.t("av_buffer_off")
-                                                           : L.t("av_buffer_ms", AvBuffer.levelsMs[k])).tag(k)
+            // 只读会话（对方是手机）里没有麦克风开关；音画同步关着时也没有缓冲档位可以选。
+            // 两个都没有时这一节只剩一行说明小字、没有任何控件，看着像漏了按钮 —— 整节不出现；
+            // 麦克风那行不在时，说明文字也跟着不出现（说明讲的就是那一行）
+            if (!session.viewOnly && session.micState != nil) || session.avSyncOn {
+                Section {
+                    if session.micState != nil, !session.viewOnly {
+                        Toggle(isOn: Binding(get: { session.micOn }, set: { _ in session.setMic(!session.micOn) })) {
+                            Label(L.t("menu_mic"), systemImage: "mic")
+                                .menuRowInk(rowInk)
                         }
-                    } label: {
-                        rowText(L.t("av_buffer"))
                     }
-                    .pickerStyle(.segmented)
+                    if session.avSyncOn {
+                        Picker(selection: Binding(
+                            get: { AvBuffer.levelsMs.firstIndex(of: session.avBufferMs) ?? 0 },
+                            set: { session.setAvBufferMs(AvBuffer.levelsMs[$0]) }
+                        )) {
+                            ForEach(AvBuffer.levelsMs.indices, id: \.self) { k in
+                                Text(AvBuffer.levelsMs[k] == 0 ? L.t("av_buffer_off")
+                                                               : L.t("av_buffer_ms", AvBuffer.levelsMs[k])).tag(k)
+                            }
+                        } label: {
+                            rowText(L.t("av_buffer"))
+                        }
+                        .pickerStyle(.segmented)
+                    }
+                } footer: {
+                    if session.micState != nil, !session.viewOnly {
+                        Text(L.t("mic_row_desc"))
+                    }
                 }
-            } footer: {
-                Text(L.t("mic_row_desc"))
             }
 
             Section {
@@ -726,8 +757,18 @@ struct OrbToolbar: View {
         var up: Bool
     }
 
-    private func cardWidth(_ geo: GeometryProxy) -> CGFloat {
-        min(cardMax, max(0, geo.size.width - margin * 2 - anchor.leading - anchor.trailing))
+    /// 面板宽度：横屏与竖屏取同一个数值，转屏时面板宽度不跳。
+    ///
+    /// 竖屏 Dock 横在底部、入口按钮在最右端，面板就铺在按钮左侧那段；
+    /// 横屏 Dock 竖排，横向其实还有更宽的空间，但两块面板一样宽看着才是一套东西，
+    /// 所以宽度按屏幕**短边**算，跟方向无关（Air 的 420 短边 → 330pt）。
+    /// `pocket` 是入口按钮那一侧占掉的固定一段：Dock 玻璃内缩 6 + 条内 padding 10 + 按钮半宽 15
+    /// + 球半径 23 + gap 12 + margin 8 + Dock 容器右边距 16
+    private let panelPocket: CGFloat = 90
+
+    private func panelWidth(_ geo: GeometryProxy) -> CGFloat {
+        let short = min(geo.size.width, geo.size.height)
+        return min(cardMax, max(minCard, short - panelPocket))
     }
 
     /// 贴球展开：
@@ -742,13 +783,16 @@ struct OrbToolbar: View {
         let ball = CGRect(x: anchor.x - r, y: anchor.y - r, width: r * 2, height: r * 2)
         let minX = leftEdge + margin
         let maxRight = W - rightEdge - margin
-        let roomRight = maxRight - (ball.maxX + gap)
-        let roomLeft = (ball.minX - gap) - minX
-        let preferRight = anchor.right ? (roomRight >= minCard || roomRight >= roomLeft)
-                                       : (roomRight > roomLeft)
-        let sideRoom = preferRight ? roomRight : roomLeft
-        let w = min(cardWidth(geo), max(minCard, sideRoom))
-        var x = max(minX, preferRight ? (ball.maxX + gap) : (ball.minX - gap - w))
+        let w = panelWidth(geo)
+        var x = max(minX, min(maxRight - w, ball.minX - gap - w))
+        // 入口按钮的外侧边沿：竖屏是右边沿（面板右边缘与它共线），横屏是下边沿（面板底边与它共线）
+        let edgeX = anchor.x + anchor.radius
+        let edgeY = anchor.y + anchor.radius
+        if !anchor.dockVertical {
+            // 竖屏 Dock 横在屏幕底，入口按钮固定在 Dock 最右端：面板宁可整体往右挪，
+            // 也让右边缘跟按钮右边沿落在同一条竖线上（宽度不变，左侧留白多一点）
+            x = max(minX, min(maxRight, edgeX) - w)
+        }
         // 横屏 Dock 是贴右的竖条：面板向左展开时右边沿不许越过玻璃左边（要留出一道 gap）
         if anchor.dockVertical {
             if anchor.dockOnLeft {
@@ -770,7 +814,9 @@ struct OrbToolbar: View {
         //  高度能占掉整屏；现在入口固定在 Dock 上，改成贴按钮、限高，二级页在里面滚）
         // 竖屏 Dock 贴着屏幕底：面板底边取「按钮上沿」和「Dock 玻璃顶边」里更高的那条，
         // 再留一道 gap —— 只按按钮框算会压进玻璃 2pt，看着就是面板跟 Dock 叠在一起
-        var limit = riding ? ball.minY - gap : ball.maxY
+        // 横屏 Dock 是贴着屏幕一侧的竖条、入口按钮在它最底端：面板底边与按钮下边沿共线，
+        // 面板左下角正好落在按钮那一格上。竖屏仍按 Dock 玻璃顶边让开
+        var limit = riding ? ball.minY - gap : (anchor.dockVertical ? edgeY : ball.maxY)
         if !anchor.dockVertical { limit = min(limit, anchor.dockOuter - gap) }
         let room = min(max(180, limit - (top + margin)), cardMaxHeight)
         return Spot(x: x, y: limit - room, room: room, width: w, up: true)

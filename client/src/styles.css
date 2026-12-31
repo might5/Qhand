@@ -3049,13 +3049,13 @@ kbd {
 }
 /* 转屏 / 换分辨率过场：和 iOS 的 `SessionController.playTurn`、Android 的 `TurnTransition.kt`
  * 是同一套参数（三端改一处对一处，别在这里单独调）：
- *   进 260ms cubic-bezier(0.22, 0.61, 0.36, 1) / 出 520ms cubic-bezier(0.16, 1, 0.30, 1)
+ *   进 260ms cubic-bezier(0.22, 0.61, 0.36, 1) / 出 300ms cubic-bezier(0.16, 1, 0.30, 1)
  *   模糊 26px、微缩 0.988、深色玻璃压到 0.55（radial 渐变，中间透一点、四周更沉）
  * 收场不看时长：等被控端把新尺寸的第一帧画上屏、尺寸再稳 250ms 才开始散（见 session.ts 的 onPainted）。
  * 散的时候先化开模糊、再亮起来，两段都用出曲线，这样才叫"渐渐清晰"而不是"啪一下回来"。 */
 :root {
   --turn-in: 260ms;
-  --turn-out: 520ms;
+  --turn-out: 300ms;
   --turn-in-curve: cubic-bezier(0.22, 0.61, 0.36, 1);
   --turn-out-curve: cubic-bezier(0.16, 1, 0.3, 1);
   --turn-blur: 26px;

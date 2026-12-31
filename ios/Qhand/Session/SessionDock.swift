@@ -30,7 +30,7 @@ enum DockAction: String, Codable, CaseIterable, Identifiable {
     // 顺序就是键位面板里那几行的排列顺序：先会话本身（键盘 / 声音 / 麦克风 / 同步），
     // 再画面（适应 / 适配当前画面 / 自适应 / 补屏 / 铺满），再替对方按的键（调度中心 / 锁屏 / 截屏 /
     // 强制退出），最后解锁与其余会话动作
-    case keyboard, sound, mic, avSync
+    case keyboard, sound, mic, avSync, privacy
     case fit, fitNow, adaptive, hidpi, fill
     case mission, lock, screenshot, forceQuit
     case unlock, rotate, display, files, rebuild, minimize
@@ -43,6 +43,8 @@ enum DockAction: String, Codable, CaseIterable, Identifiable {
         case .sound: return L.t("menu_sound")
         case .mic: return L.t("menu_mic")
         case .avSync: return L.t("av_sync")
+        // 防窥模式：对方屏幕全黑、只有这台看得到（开关式的，Dock 上会亮）
+        case .privacy: return L.t("privacy_toggle")
         case .fit: return L.t("menu_fit")
         case .fitNow: return L.t("fit_now")
         case .adaptive: return L.t("adaptive_res")
@@ -63,11 +65,14 @@ enum DockAction: String, Codable, CaseIterable, Identifiable {
         }
     }
 
-    func icon(os: OsKind, soundOn: Bool = false, micOn: Bool = false) -> String {
+    func icon(os: OsKind, soundOn: Bool = false, micOn: Bool = false, privacyOn: Bool = false) -> String {
         switch self {
         case .keyboard: return "keyboard"
         case .sound: return soundOn ? "speaker.wave.2" : "speaker.slash"
         case .mic: return micOn ? "mic" : "mic.slash"
+        // 三端同一套语义（桌面端 IconEye/IconEyeSlash、Android Visibility/VisibilityOff）：
+        // 眼睛 = 看得见（防窥关着），眼睛被划掉且实心 = 对方那块屏黑着（防窥开着）
+        case .privacy: return privacyOn ? "eye.slash.fill" : "eye"
         case .avSync: return "waveform.path"
         case .fit: return "arrow.down.right.and.arrow.up.left"
         case .fitNow: return "rectangle.arrowtriangle.2.inward"
@@ -293,6 +298,22 @@ final class DockHostState: ObservableObject {
     @Published var dockOnLeft = false
     /// 功能面板（原来点悬浮球才开的那张卡片）现在开着：合并按钮据此点亮，资源库让位收起来
     @Published var featureOpen = false
+    /// 点了一颗快捷键之后要弹的那条提示（文案 + 那颗格子在 Dock 里的位置）。
+    /// Dock 自己的宿主视图只有 Dock 那么大，气泡画在里面会被裁掉，所以交给控制器画在画面这一层
+    var onTip: ((String, CGRect) -> Void)?
+    /// 开发用（`-QhandDockTipTest 1`）：自动化里点不到 Dock 上的按钮，
+    /// 让 Dock 自己报一条提示出来，用来核对气泡的样子、离按钮的距离、以及按钮挪位之后跟不跟得上
+    @Published var demoTip = false
+    /// 开发用（`-QhandDockTipStep <n>`）：只报第 n 条，用来按固定时刻截图核对某一条文案
+    @Published var demoStep: Int?
+}
+
+/// 点完一颗快捷按钮之后那条提示的公共参数（Dock 报位置、控制器画在画面层，两边要对齐口径）
+enum DockTip {
+    /// 气泡离按钮的距离：手指点完还压在按钮周围一圈，贴太近字就被指尖挡了
+    static let gap: CGFloat = 36
+    /// 停留多久再淡掉
+    static let seconds: TimeInterval = 2.0
 }
 
 /// Dock 能触发的会话动作（控制器注入；Dock 自己只管画和点）
@@ -342,9 +363,14 @@ struct SessionDock: View {
     /// 从 28 放大到 32：Dock 压薄到 44 之后图标显小，但条厚不能再加（画面让位跟着变多），
     /// 只能把条内那圈内边距压到 3、格子吃到 32 —— 这已是 44 条里的极限
     static let cell: CGFloat = 32
+    /// 拖动排序跨过一格的距离：格子 + 间距（横竖两个方向都是这么大）
+    static let reorderStep: CGFloat = cell + stripGap
+    /// 松手时位移不到这么多，就当「长按了但没动」——那还是进键位面板
+    static let reorderSlop: CGFloat = 10
     /// 键位区里两颗按钮之间的间距：原来是 4，44 高的条里挤得指头容易点错隔壁那颗；
-    /// 拉开到 6 之后一排还是放得下（角上那颗「＋」跟着一起放宽）
-    static let stripGap: CGFloat = 6
+    /// 先拉到 6，再拉到 8 —— 键位区本来就能滑动，放宽的代价只是多滑一点，
+    /// 换来的是指头不会在隔壁那颗上落下（角上那颗「＋」跟着一起放宽）
+    static let stripGap: CGFloat = 8
 
     /// 键位面板（竖屏向上翻出来时的高度）
     /// 键位面板高度：232 只够原来两段格子；现在多了「实时信息」一段（一行标题 + 一行格子），放到 292
@@ -383,6 +409,29 @@ struct SessionDock: View {
     /// 上次按被控端系统生成默认项时的系统：换了系统（连了另一台）才重排默认项
     @State private var syncedOs: OsKind = .unknown
 
+    // 拖动排序：长按 0.45 秒之后手指一动就是「换位置」，长按之后直接抬手还是进键位面板
+    /// 正在被拖的那一颗（nil = 没在拖）：用来把它放大、抬到其它格子上面
+    @State private var dragItem: DockItem?
+    /// 起拖那一刻它排第几位：目标位置一律按「起点 + 位移跨了几格」算，中途数组一直在变也不会跑偏
+    @State private var dragFrom = 0
+    /// 长按成立之后，同一次抬手不许再被当成一次点击 —— 否则开面板的同时又把键发给对方了
+    @State private var suppressTap = false
+    /// 这一次长按之后有没有真的拖开过：拖出去又拖回原位也算在排序，不算「只想开面板」
+    @State private var dragMovedFar = false
+
+    /// 每颗格子在 Dock 里的位置：点完之后气泡要贴着它浮出来
+    @State private var cellFrames: [String: CGRect] = [:]
+    /// 正在跟着的那颗：Dock 可以滚、可以拖着换位，按钮挪了气泡要跟着挪
+    @State private var tipItem: String?
+    /// 跟着的那颗的文案：滚动时只更新位置，文案照旧
+    @State private var tipShownText = ""
+
+    /// 一颗格子在 Dock 里的位置（气泡的锚点）
+    private static let tipSpace = "qhand.dock.tip"
+
+    /// 不在 `items` 里、但也要报气泡的一颗：键位区末尾的「+」
+    private static let inlineTipID = "dock.plus"
+
     private var vertical: Bool { host.vertical }
 
     var body: some View {
@@ -408,8 +457,59 @@ struct SessionDock: View {
         }
         .onChange(of: session.os) { _, _ in syncItems() }
         .onChange(of: panel) { _, new in onPanel(new == .keys) }
+        // 这排格子会滚、也能拖着换位：按钮挪了，正显示着的那条提示跟着挪
+        .onChange(of: cellFrames) { _, frames in followTipIfNeeded(frames) }
+        .onChange(of: host.demoTip) { _, on in if on { runDemoLoop(0) } }
+        .onChange(of: host.demoStep) { _, step in if let step { runDemoTip(step) } }
         // 功能面板开了：键位面板先收起来（两块面板不叠在同一个位置上）
         .onChange(of: host.featureOpen) { _, open in if open, panel != .none { panel = .none } }
+        // 格子的位置按这套命名坐标量，量出来交给控制器去画气泡
+        .coordinateSpace(name: Self.tipSpace)
+    }
+
+    // MARK: 功能提示
+
+    /// 点完一颗按钮报一条提示：位置交给控制器（气泡画在画面那一层，Dock 自己这块宿主装不下）
+    ///
+    /// 记下是哪一颗：这排格子会滚、还能长按拖着换位，按钮一挪气泡得跟着走，
+    /// 不能只在按下去那一刻算一次坐标
+    private func showTip(_ text: String, of item: String) {
+        tipItem = item
+        tipShownText = text
+        guard let f = cellFrames[item] else { return }
+        host.onTip?(text, f)
+        DispatchQueue.main.asyncAfter(deadline: .now() + DockTip.seconds) {
+            if tipItem == item { tipItem = nil }
+        }
+    }
+
+    /// 开发用：把 Dock 上会报气泡的那几颗轮流报一遍
+    ///
+    /// 一条显示 2 秒、隔 2.6 秒换下一条（中间空出 0.6 秒，一眼能看出是新的一条）。
+    /// 走的就是真实点击那条路：同样的 `showTip`、同样的格子坐标，只是没人真的按。
+    /// 键盘那颗本来就不报，演示里也跳过
+    private func runDemoLoop(_ step: Int) {
+        // 一共有几条要看 Dock 上实际有几颗动作键（用户可能自己增减过）
+        guard step < demoActions.count else { return }
+        runDemoTip(step)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) { runDemoLoop(step + 1) }
+    }
+
+    private var demoActions: [DockAction] {
+        items.compactMap { $0.action }.filter { $0 != .keyboard }
+    }
+
+    private func runDemoTip(_ step: Int) {
+        let actions = demoActions
+        guard step < actions.count else { return }
+        let a = actions[step]
+        showTip(tipText(a, target: targetOn(a)), of: DockItem.action(a).id)
+    }
+
+    /// 按钮位置变了（滚动 / 拖动排序 / 转屏后重排）：气泡跟着挪，文案不变
+    private func followTipIfNeeded(_ frames: [String: CGRect]) {
+        guard let item = tipItem, let f = frames[item] else { return }
+        host.onTip?(tipShownText, f)
     }
 
     /// 玻璃里面的东西：面板（只在键位自定义时出现）+ Dock 条本身，整体贴容器底边
@@ -523,6 +623,8 @@ struct SessionDock: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .frame(width: vertical ? 38 : nil, height: vertical ? nil : 38)
+        // 拖着格子换位时这排不许同时滚（两边一起动，手指位置和格子位置就对不上了）
+        .scrollDisabled(dragItem != nil)
         .defaultScrollAnchor(ProcessInfo.processInfo.environment["QHAND_DOCK_SCROLL_END"] != nil ? .trailing : .topLeading)
         // 上一行是调试用：设了 `QHAND_DOCK_SCROLL_END` 就把键位区直接滑到末尾，方便截图核对
         .mask {
@@ -549,14 +651,79 @@ struct SessionDock: View {
 
     @ViewBuilder
     private var stripContent: some View {
-        ForEach(items) { item in itemButton(item) }
+        ForEach(items) { item in
+            itemButton(item)
+                // 正在被拖的那一颗微微放大、抬到最上层：一排格子长得差不多，没个标记看不出在拖谁
+                .scaleEffect(dragItem == item ? 1.14 : 1)
+                .zIndex(dragItem == item ? 2 : 0)
+                .simultaneousGesture(reorderGesture(item))
+                .animation(.easeOut(duration: 0.14), value: dragItem == item)
+                // 记下这颗在哪：点完之后气泡要贴着它浮出来
+                .background {
+                    GeometryReader { g in
+                        let f = g.frame(in: .named(Self.tipSpace))
+                        Color.clear
+                            .onAppear { cellFrames[item.id] = f }
+                            .onChange(of: f) { _, nv in cellFrames[item.id] = nv }
+                    }
+                }
+        }
         inlinePlus
+    }
+
+    /// Dock 上一颗格子的手势：轻点照旧交给它自己的 Button（做它该做的事），
+    /// **长按之后拖动 = 换位置**，长按之后直接抬手 = 打开键位面板（和以前一样）。
+    ///
+    /// 为什么是「长按 + 拖」而不是直接拖：这排格子外面是 ScrollView，直接拖会被滚动抢走；
+    /// 长按成立之后手势才归这里。跨过一整格才换一位，换位时其余格子跟着让位
+    private func reorderGesture(_ item: DockItem) -> some Gesture {
+        LongPressGesture(minimumDuration: 0.45)
+            .sequenced(before: DragGesture(minimumDistance: 0))
+            .onChanged { value in
+                guard case let .second(true, dragValue) = value, let drag = dragValue else { return }
+                if dragItem == nil {
+                    dragItem = item
+                    dragFrom = items.firstIndex(of: item) ?? 0
+                    suppressTap = true
+                    dragMovedFar = false
+                    DockHaptic.tap()
+                }
+                let moved = vertical ? drag.translation.height : drag.translation.width
+                if abs(moved) >= Self.reorderSlop { dragMovedFar = true }
+                let steps = Int((moved / Self.reorderStep).rounded())
+                let target = max(0, min(items.count - 1, dragFrom + steps))
+                guard let current = items.firstIndex(of: item), current != target else { return }
+                withAnimation(.easeOut(duration: 0.16)) {
+                    items.move(fromOffsets: IndexSet(integer: current),
+                               toOffset: target > current ? target + 1 : target)
+                }
+                // 每跨一格就写回一次：拖到一半手指被系统打断（比如同时来了个系统手势）时，
+                // 已经换过的顺序也已经落盘，不会出现「屏幕上换了、退出又弹回去」
+                DockStore.save(items)
+            }
+            .onEnded { value in
+                // 长按成立、但一次也没拖开 → 还是「长按进键位面板」那条老路
+                if case .second(true, .some) = value, dragMovedFar {
+                    // 拖到位置了：写回偏好，下次进来还是这个顺序
+                    DockStore.save(items)
+                    DockHaptic.tap()
+                    dragMovedFar = false
+                } else {
+                    // 长按了没动：进键位面板（加 / 拿掉哪颗）
+                    toggle(.keys)
+                }
+                dragItem = nil
+                // 这次抬手已经用掉了：稍等再放开点击，免得更外一层 Button 把它当成一次点击又执行一遍
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { suppressTap = false }
+            }
     }
 
     /// 键位区最后那一颗「+」：外观和键位同一套尺寸，点开 / 收起键位面板
     private var inlinePlus: some View {
         Button {
+            let text = L.t(panel == .keys ? "dock_tip_keys_close" : "dock_tip_keys_open")
             toggle(.keys)
+            showTip(text, of: Self.inlineTipID)
         } label: {
             Image(systemName: "plus")
                 .scaledFont(size: 18, weight: .semibold)
@@ -564,6 +731,14 @@ struct SessionDock: View {
                 .frame(minWidth: Self.cell, minHeight: Self.cell)
         }
         .buttonStyle(DockPressStyle())
+        .background {
+            GeometryReader { g in
+                let f = g.frame(in: .named(Self.tipSpace))
+                Color.clear
+                    .onAppear { cellFrames[Self.inlineTipID] = f }
+                    .onChange(of: f) { _, nv in cellFrames[Self.inlineTipID] = nv }
+            }
+        }
         .accessibilityLabel(L.t("dock_keys_title"))
     }
 
@@ -611,36 +786,100 @@ struct SessionDock: View {
         }
                 .frame(minWidth: Self.cell, minHeight: Self.cell)
         .contentShape(Rectangle())
-        .onLongPressGesture(minimumDuration: 0.45) { toggle(.keys) }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(m.title) \(fps.map { "\(Int($0.rounded()))" } ?? "--") fps "
                             + (rtt.map { "\(Int($0.rounded())) ms" } ?? ""))
     }
 
+    /// 开关类这一次按下去会落到哪个状态：true = 会打开、false = 会关掉。
+    /// 不是开关的返回 nil（气泡只报动作名，不带开 / 关）
+    private func targetOn(_ a: DockAction) -> Bool? {
+        switch a {
+        case .sound: return !session.audioOn
+        case .mic: return !session.micOn
+        case .avSync: return !session.avSyncOn
+        case .privacy: return !(session.privacyState?.active ?? false)
+        case .adaptive: return !app.settings.adaptiveRes
+        case .hidpi: return !app.settings.hidpi
+        case .fill: return !session.fillWindows
+        default: return nil
+        }
+    }
+
+    /// 气泡文案：报的是**按下去会发生什么**（动作），不是现在是什么状态
+    ///
+    /// 开关类：现在开着，按下去就是关 —— 报「关闭声音」；现在关着，报「打开声音」。
+    /// 一次性动作（旋转、截屏、调度中心…）只有名字的地方补成动作短语（「打开键盘」「切换显示器」），
+    /// 免得一颗名词按钮点完只弹两个字的标题，看不出是按了会有事还是已经那样了
+    private func tipText(_ a: DockAction, target: Bool?) -> String {
+        let name = a.title(os: session.os)
+        if let on = target {
+            // 防窥要对方换好显示器才生效，中间那几秒报「正在打开」，别一按就说打开了
+            if a == .privacy, on { return L.t("dock_tip_opening", name) }
+            return L.t(on ? "dock_tip_open" : "dock_tip_close", name)
+        }
+        switch a {
+        case .mission:
+            return session.os == .mac ? L.t("dock_tip_mission_mac") : L.t("dock_tip_mission_win")
+        case .forceQuit:
+            return session.os == .mac ? L.t("dock_tip_forcequit_mac") : L.t("dock_tip_forcequit_win")
+        case .display: return L.t("dock_tip_display")
+        case .unlock: return L.t("dock_tip_unlock")
+        case .fit: return L.t("dock_tip_fit")
+        // 截屏、锁屏、旋转画面、发送文件、重建画面、回到首页这些标题本身就是动作，直接用
+        default: return name
+        }
+    }
+
     /// 功能键：图标一颗，按下就做（长按进自定义）
+    ///
+    /// 对方系统没有这颗键该做的事（旋转、多屏、麦克风、解锁……）时就地变暗、点了不做事：
+    /// 留着比藏起来好——换一台被控端时这一排不会整排重排，长按照旧能进来把它拿掉。
+    /// 变暗用的是键位面板里同一档 `Theme.faint`，两处看起来是一套
     private func actionButton(_ a: DockAction) -> some View {
         let on = isActive(a)
+        let usable = isAvailable(a)
+        let ordinal = a == .display ? displayOrdinal : nil
         return Button {
+            guard usable, !suppressTap else { return }
+            // 目标状态要在按下去**之前**算：麦克风、防窥这类要等对方回话才真的变，
+            // 点完回头读状态会读到旧值，气泡就把「正在开」报成「已关」
+            let target = targetOn(a)
             perform(a)
+            // 键盘叫出来、功能面板弹出来本身就是反馈，不再往上贴一条气泡
+            guard a != .keyboard else { return }
+            showTip(tipText(a, target: target), of: DockItem.action(a).id)
         } label: {
-            Image(systemName: a.icon(os: session.os, soundOn: session.audioOn, micOn: session.micOn))
-                .scaledFont(size: 19, weight: .semibold)
-                .foregroundStyle(on ? Theme.accentText : .white)
+            // 「显示器」那颗右边跟一个序号：远程有多块屏时，一眼看得出现在看的是第几块
+            HStack(spacing: 1) {
+                Image(systemName: a.icon(os: session.os, soundOn: session.audioOn, micOn: session.micOn,
+                                         privacyOn: session.privacyState?.active ?? false))
+                    .scaledFont(size: ordinal == nil ? 19 : 15, weight: .semibold)
+                if let n = ordinal {
+                    Text("\(n)")
+                        .scaledFont(size: 10, weight: .heavy)
+                        .monospacedDigit()
+                }
+            }
+                .foregroundStyle(!usable ? Theme.faint : (on ? Theme.accentText : .white))
                 .frame(minWidth: Self.cell, minHeight: Self.cell)
         }
         .buttonStyle(DockPressStyle())
-        .simultaneousGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in toggle(.keys) })
         .accessibilityLabel(a.title(os: session.os))
     }
 
     private func keyButton(_ k: DockKey) -> some View {
         // 键位也走 Button：底色统一交给 `DockPressStyle`，常态一律不铺，按下去才浮一层
-        Button {
+        // 只读会话里这些键一颗也发不出去：整排一起暗下来，别让人以为按了会有反应
+        let usable = !session.viewOnly
+        return Button {
+            guard usable, !suppressTap else { return }
             send(k)
+            showTip(k.label(os: session.os), of: DockItem.key(k).id)
         } label: {
             Text(k.label(os: session.os))
                 .scaledFont(size: 13, weight: .semibold)
-                .foregroundStyle(.white)
+                .foregroundStyle(usable ? .white : Theme.faint)
                 .lineLimit(1)
                 .minimumScaleFactor(0.65)
                 .padding(.horizontal, 6)
@@ -650,8 +889,6 @@ struct SessionDock: View {
                 }
         }
         .buttonStyle(DockPressStyle())
-        // 长按进自定义（板上谁都记不住哪颗键要改，给一条不用进设置的路）
-        .simultaneousGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in toggle(.keys) })
         .accessibilityLabel(k.label(os: session.os))
     }
 
@@ -663,14 +900,14 @@ struct SessionDock: View {
     private var mergeButton: some View {
         let on = host.featureOpen
         return Button {
-            actions.feature(!host.featureOpen)
+            actions.feature(!on)
         } label: {
             Image(systemName: "circle.grid.2x2")
                 .scaledFont(size: 19, weight: .semibold)
                 .foregroundStyle(on ? Theme.accentText : .white)
                 .frame(width: Self.cell, height: Self.cell)
         }
-        .buttonStyle(DockPressStyle())
+        .buttonStyle(DockPressStyle(circle: true, active: host.featureOpen))
         .accessibilityLabel(L.t("menu_more"))
     }
 
@@ -687,10 +924,21 @@ struct SessionDock: View {
         case .rotate: return actions.rotate != nil
         case .display: return actions.nextDisplay != nil && session.displays.count > 1
         case .mission, .lock, .screenshot, .forceQuit: return a.keyCodes(os: session.os) != nil
+        // 只读会话（对方是手机 / 平板，只让看）里键盘弹出来也发不出去，跟不支持一样暗着
+        case .keyboard: return !session.viewOnly
+        // 防窥要对方能开（装齐了驱动 / 允许了辅助功能、设置也没关）
+        case .privacy: return (session.privacyState?.usable ?? false) && !session.viewOnly
         case .mic: return session.micState != nil && !session.viewOnly
         case .unlock: return session.unlockable && !session.viewOnly
         default: return true
         }
+    }
+
+    /// 现在看的是第几块屏（1 起）：只有一块屏时不标，多屏才在「显示器」那颗上带序号
+    private var displayOrdinal: Int? {
+        guard session.displays.count > 1,
+              let i = session.displays.firstIndex(where: { $0.index == session.currentDisplay }) else { return nil }
+        return i + 1
     }
 
     /// 功能键的「亮着」状态：声音 / 麦克风 / 同步 / 自适应 / 补屏 / 铺满这类开关类的才有
@@ -699,6 +947,7 @@ struct SessionDock: View {
         case .sound: return session.audioOn
         case .mic: return session.micOn
         case .avSync: return session.avSyncOn
+        case .privacy: return session.privacyState?.active ?? false
         case .adaptive: return app.settings.adaptiveRes
         case .hidpi: return app.settings.hidpi
         case .fill: return session.fillWindows
@@ -715,6 +964,7 @@ struct SessionDock: View {
         case .sound: session.setAudio(!session.audioOn)
         case .mic: session.setMic(!session.micOn)
         case .avSync: session.setAvSync(!session.avSyncOn)
+        case .privacy: session.setPrivacy(!(session.privacyState?.active ?? false))
         case .fit: actions.fit()
         case .fitNow: session.fitViewport()
         case .adaptive:
@@ -749,15 +999,6 @@ struct SessionDock: View {
                     .foregroundStyle(Theme.faint)
                     .lineLimit(1)
                 Spacer()
-                Button {
-                    DockHaptic.tap()
-                    commit(DockItem.defaults(os: session.os))
-                } label: {
-                    Text(L.t("dock_keys_reset"))
-                        .scaledFont(size: 12, weight: .medium)
-                        .foregroundStyle(Theme.sub)
-                }
-                .buttonStyle(.plain)
                 // 右上角一个叉：不用再跑回 Dock 上找回那颗「＋」才能收起面板。
                 // 外观跟功能面板导航栏那颗一致：30pt 圆 + 一层玻璃底（`.orbGlass` 同一个入口），
                 // 按下走 Dock 的同一个按压样式（白色浮层 + 缩放 + 触感）
@@ -799,6 +1040,26 @@ struct SessionDock: View {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 6) {
                         ForEach(DockPalette.keys(os: session.os)) { k in keyChip(k) }
                     }
+                    // 恢复默认从标题栏挪到最底部：原来紧贴右上角那颗叉，手指收起面板时容易连着点到。
+                    // 现在要滑到底才够得着，中间隔一条细线，按下去才浮一层白（不加常驻底）
+                    VStack(spacing: 0) {
+                        Rectangle()
+                            .fill(Theme.faint.opacity(0.25))
+                            .frame(height: 1)
+                        Button {
+                            commit(DockItem.defaults(os: session.os))
+                        } label: {
+                            Text(L.t("dock_keys_reset"))
+                                .scaledFont(size: 12, weight: .medium)
+                                .foregroundStyle(Theme.sub)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 9)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(DockPressStyle(radius: 11))
+                        .accessibilityLabel(L.t("dock_keys_reset"))
+                    }
+                    .padding(.top, 6)
                 }
                 .padding(.horizontal, 4)
                 .padding(.bottom, 4)
@@ -839,7 +1100,8 @@ struct SessionDock: View {
             toggleItem(.action(a))
         } label: {
             HStack(spacing: 4) {
-                Image(systemName: a.icon(os: session.os, soundOn: session.audioOn, micOn: session.micOn))
+                Image(systemName: a.icon(os: session.os, soundOn: session.audioOn, micOn: session.micOn,
+                                         privacyOn: session.privacyState?.active ?? false))
                     .scaledFont(size: 12, weight: .semibold)
                 Text(a.title(os: session.os))
                     .scaledFont(size: 12, weight: .semibold)
@@ -905,14 +1167,26 @@ private struct DockPressStyle: ButtonStyle {
     var radius: CGFloat = 8
     /// 按下那一下浮出的白：面板里的小格子面积小，压低一点不刺眼
     var pressedOpacity: Double = 0.22
+    /// 底色画成圆形（右端那颗功能按钮用）而不是圆角方块
+    var circle = false
+    /// 常显底：功能面板正展开着，入口那颗按钮一直亮着圆底，收起来才消失
+    var active = false
+    /// 常显底的浓度：常态不该比按下去那一下更亮，所以压一档
+    var activeOpacity: Double = 0.16
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .background(
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .fill(Color.white.opacity(configuration.isPressed ? pressedOpacity : 0))
-            )
-            .contentShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .background {
+                let a = configuration.isPressed ? pressedOpacity : (active ? activeOpacity : 0)
+                if circle {
+                    Circle().fill(Color.white.opacity(a))
+                } else {
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .fill(Color.white.opacity(a))
+                }
+            }
+            .contentShape(circle ? AnyShape(Circle())
+                                 : AnyShape(RoundedRectangle(cornerRadius: radius, style: .continuous)))
             .scaleEffect(configuration.isPressed ? 0.94 : 1)
             .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
             // 按下那一刻震一下（抬起不震）：远程画面本身有延迟，这一下就是「点到了」的回执
@@ -978,6 +1252,10 @@ struct SessionStatusRail: View {
     /// 不让药丸一直顶到屏幕上下边（断口和挖孔的 12pt 间距不变）
     static let railEndInset: CGFloat = 6
 
+    /// 往返延迟超过这个数就算差：信号图标转成警示形状，延迟数字也转告警色。
+    /// 与 `fps` 低到 24 以下变告警是同一套「先扫一眼就能看出不对」的口径
+    static let rttBadMs: Double = 150
+
     private static let clock: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "HH:mm"
@@ -986,7 +1264,7 @@ struct SessionStatusRail: View {
     }()
 
     private enum Item: String, CaseIterable, Identifiable {
-        case clock, battery, fps, rtt
+        case signal, clock, battery, fps, rtt, bitrate
         var id: String { rawValue }
     }
 
@@ -995,8 +1273,8 @@ struct SessionStatusRail: View {
     var body: some View {
         // 上下两段等长：VStack 把 `breakLength` 之外的位置平分给这两段
         VStack(spacing: Self.breakLength) {
-            segment([.clock, .battery])
-            segment([.fps, .rtt])
+            segment([.signal, .clock, .battery])
+            segment([.fps, .rtt, .bitrate])
         }
         // 厚度方向往屏幕边收 `glassInsetSide`（贴哪边就收哪边），长度方向两端各 `glassInsetEnd`
         .padding(EdgeInsets(top: Self.glassInsetEnd + Self.railEndInset,
@@ -1014,7 +1292,9 @@ struct SessionStatusRail: View {
 
     /// 一段玻璃：里面若干格子竖着排，玻璃自己按 `Capsule` 画（跟 Dock 常态那颗一样）
     private func segment(_ items: [Item]) -> some View {
-        VStack(spacing: 2) {
+        // 组间距 8，配合格内「数字 → 单位」只留 1pt：一段排三组时，靠间距差把
+        // 「31 + fps」「2 + ms」「2.0 + Mbps」读成三组，而不是六行并列的六个条目
+        VStack(spacing: 8) {
             ForEach(items) { item in
                 cell(item)
             }
@@ -1026,6 +1306,17 @@ struct SessionStatusRail: View {
     @ViewBuilder
     private func cell(_ item: Item) -> some View {
         switch item {
+        case .signal:
+            // 连接质量：一格信号图标，按对方回报的往返延迟分档
+            //
+            // 用图标形状而不是只靠颜色：颜色在玻璃上对比度有限，扫一眼先看形状更实在。
+            // 没收到过 stats（刚连上那一下）画淡的 `wifi`，不画斜线 —— 斜线代表断，观感上会误判成掉线
+            let rtt = session.stats?.rttMs
+            let bad = (rtt ?? 0) > Self.rttBadMs
+            Image(systemName: bad ? "wifi.exclamationmark" : "wifi")
+                .scaledFont(size: 14, weight: .semibold)
+                .frame(minWidth: 30, minHeight: 28)
+                .foregroundStyle(session.stats == nil ? Theme.faint : (bad ? Theme.warn : Theme.accentText))
         case .clock:
             // 秒级刷新：分钟跳的时候不用重新 layout 整条，只有这一格自己变
             TimelineView(.periodic(from: .now, by: 1)) { ctx in
@@ -1042,7 +1333,8 @@ struct SessionStatusRail: View {
             // 电量：跟帧率那几个格子同一套排法，大数字 + 小单位；模拟器读不到就报 "--"
             let level = battery >= 0 ? Int((battery * 100).rounded()) : nil
             let low = (level ?? 100) <= 20
-            VStack(spacing: 2) {
+            // 组内 -2（字体行高自带留白，归零看着仍空 4pt）
+            VStack(spacing: -2) {
                 Text(level.map { "\($0)" } ?? "--")
                     .scaledFont(size: 13, weight: .semibold)
                     .monospacedDigit()
@@ -1051,14 +1343,14 @@ struct SessionStatusRail: View {
                     .frame(width: 26)
                     .foregroundStyle(low ? Theme.warn : Theme.accentText)
                 Text("%")
-                    .scaledFont(size: 10, weight: .medium)
-                    .foregroundStyle(Theme.accentText.opacity(0.65))
+                    .scaledFont(size: 13, weight: .semibold)
+                    .foregroundStyle(Theme.accentText.opacity(0.75))
             }
             .frame(minWidth: 30, minHeight: 28)
         case .fps:
             let fps = session.stats?.fps
             let low = (fps ?? 0) > 0 && (fps ?? 0) < 24
-            VStack(spacing: 2) {
+            VStack(spacing: -2) {
                 Text(fps.map { "\(Int($0.rounded()))" } ?? "--")
                     .scaledFont(size: 13, weight: .semibold)
                     .monospacedDigit()
@@ -1067,14 +1359,14 @@ struct SessionStatusRail: View {
                     .frame(width: 26)
                     .foregroundStyle(low ? Theme.warn : Theme.accentText)
                 Text("fps")
-                    .scaledFont(size: 10, weight: .medium)
+                    .scaledFont(size: 12, weight: .medium)
                     .foregroundStyle(Theme.accentText.opacity(0.65))
             }
             .frame(minWidth: 30, minHeight: 28)
         case .rtt:
             let rtt = session.stats?.rttMs
-            let high = (rtt ?? 0) > 150
-            VStack(spacing: 2) {
+            let high = (rtt ?? 0) > Self.rttBadMs
+            VStack(spacing: -2) {
                 Text(rtt.map { "\(Int($0.rounded()))" } ?? (session.stats == nil ? "--" : "—"))
                     .scaledFont(size: 13, weight: .semibold)
                     .monospacedDigit()
@@ -1083,11 +1375,40 @@ struct SessionStatusRail: View {
                     .frame(width: 26)
                     .foregroundStyle(high ? Theme.warn : Theme.accentText)
                 Text("ms")
+                    .scaledFont(size: 12, weight: .medium)
+                    .foregroundStyle(Theme.accentText.opacity(0.65))
+            }
+            .frame(minWidth: 30, minHeight: 28)
+        case .bitrate:
+            // 码率：被控端实际发出来的流量，跟画质档位写的是两回事（档位是上限，这里是实测）
+            //
+            // 超过 1000 kbps 换成 Mbps 一位小数：四位数挤在 26pt 宽里会缩到看不清。
+            // 单位那行用 10pt 而不是 12pt —— `Mbps` 四个字母在 12pt 下会顶出药丸宽度
+            let shown = Self.bitrateText(session.stats?.kbps)
+            VStack(spacing: -2) {
+                Text(shown.value)
+                    .scaledFont(size: 13, weight: .semibold)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.55)
+                    .frame(width: 26)
+                    .foregroundStyle(Theme.accentText)
+                Text(shown.unit)
                     .scaledFont(size: 10, weight: .medium)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .frame(width: 30)
                     .foregroundStyle(Theme.accentText.opacity(0.65))
             }
             .frame(minWidth: 30, minHeight: 28)
         }
+    }
+
+    /// 码率文案：≥ 1000 kbps 换成 Mbps（一位小数，省得四位数缩到看不清），否则按 kbps 整数报
+    private static func bitrateText(_ kbps: Double?) -> (value: String, unit: String) {
+        guard let kbps, kbps > 0 else { return ("--", "kbps") }
+        if kbps >= 1000 { return (String(format: "%.1f", kbps / 1000), "Mbps") }
+        return ("\(Int(kbps.rounded()))", "kbps")
     }
 }
 
@@ -1095,6 +1416,27 @@ struct SessionStatusRail: View {
 ///
 /// 面板改成浮在画面上之后，容器比 Dock 条高出一大块。容器若是普通 `UIView`，
 /// `hitTest` 会把整块（连透明边角）都判给它自己，画面下部就点不动了 —— 同 `GameLayerView`。
+/// Dock 按钮点完之后弹的那条小提示
+///
+/// 由控制器挂在**画面那一层**：Dock 的宿主视图只有 Dock 那么大，气泡画在 Dock 自己身上会被裁掉。
+/// 只负责长相，位置与淡出都在控制器里按格子坐标算
+struct DockTipBubble: View {
+    let text: String
+
+    var body: some View {
+        // 样式照会话页那条 toast 抄：白字 + 共享玻璃胶囊。自己调一层黑色半透明跟顶部提示条、
+        // 状态条、功能面板都不是一套，看着像别处贴来的
+        Text(text)
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(.white)
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .orbGlass(Capsule())
+    }
+}
+
 final class DockPassView: UIView {
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let v = super.hitTest(point, with: event)
