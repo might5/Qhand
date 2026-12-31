@@ -16,3 +16,6 @@ web/.env
 
 # actool 在 CI 上编译出的 macOS 分层图标（每次构建重新生成，不入库）
 client/src-tauri/mac-icon/
+
+# 本机 xcodebuild 的派生数据（-derivedDataPath build/dd_air）：中间对象、模块缓存、索引与 .app 每次编译重生成，不入库
+/build/
