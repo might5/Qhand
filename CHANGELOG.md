@@ -3,6 +3,13 @@
 格式：每个版本一节，标题写成 `## vX.Y.Z` 或 `## vX.Y.Z-rc.N`。
 发布时 `.github/workflows/release.yml` 会把与 tag 同名的那一节插到 Release 说明的最前面，所以标题必须和 tag 完全一致。
 
+## v1.0.2-rc.6 — 2026-12-31
+
+只修 rc.5 出包时的两处编译问题，功能与 rc.5 完全一致。
+
+- **Android 补 `LocalContentColor` 导入**（`PhoneSession.kt` 防窥那一行的图标颜色）：rc.5 里用了 `LocalContentColor.current` 却没导入，CI 报 `Unresolved reference`。本机没有 Java 运行时，`compileDebugKotlin` 跑不起来，这个错只能等 CI 暴露。
+- **iOS Dock 玻璃留白拆成计算属性**（`SessionDock.swift` 的 `glassPadding`）：原来四边留白写成一个嵌套三元表达式直接塞给 `.padding`，CI 上 arm64 设备构建报 `unable to type-check this expression in reasonable time`。拆出来之后真机 SDK 的 Release 编译通过。
+
 ## v1.0.2-rc.5 — 2026-12-31
 
 这一版把 iOS 会话界面的 Dock 补齐成一套完整的操作入口：每颗按钮点完都在画面层弹一条玻璃胶囊提示，文案写「按下去会发生什么」而不是当前状态；这排格子能滚、能长按拖着换位，气泡跟着按钮走。顺带把功能面板与入口按钮摆成共线同宽、圆形底只在按下和展开时出现，三端转屏过场压到 260 / 300ms、转屏兜底降到 0.9 秒，横屏状态药丸补上信号与码率。
