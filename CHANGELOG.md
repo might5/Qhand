@@ -3,6 +3,13 @@
 格式：每个版本一节，标题写成 `## vX.Y.Z` 或 `## vX.Y.Z-rc.N`。
 发布时 `.github/workflows/release.yml` 会把与 tag 同名的那一节插到 Release 说明的最前面，所以标题必须和 tag 完全一致。
 
+## v1.0.2-rc.8 — 2027-01-01
+
+修设置面板「被控行为」里逐个断开控制端点了没反应。
+
+- **会话号改成字符串穿过界面**（`status.rs` 的 `Controlling.session_id`、`lib.rs` 的 `host_kick`、`api.ts` / `host-controllers.ts` / `LocalGroups.tsx`）：中转服务器给每条会话分配的是随机 64 位整数（`server/src/broker/relay.rs` 的 `add_session` 用的 `rng.random::<u64>()`），而 JS 的 number 只有 53 位精度，发到面板上时已经变成另一个号码，再传回来在会话表里找不到任何会话，`KickSession` 就静默什么都不做——现象是点行内「断开」完全没反应、两台控制端都还连着、控制端那边也没有断开提示。「全部断开」不传号码，所以一直是好的。现在号码按字符串发到界面、传回来再解析成 `u64`，号码不是数字时记一条 warn 后返回。
+- **单测**：`status` 的断言改成 `sessionId` 是字符串，并新增一条「2^53+1 的号码穿到界面再解析回来仍是原值」。前端 `npm test` 187 条全过，`npm run tauri build` 本机构建通过。
+
 ## v1.0.2-rc.7 — 2026-12-31
 
 继续修 iOS 出包的类型检查超时，功能仍与 rc.5 一致。

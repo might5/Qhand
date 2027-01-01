@@ -420,8 +420,14 @@ export interface HostController {
   ip: string;
   /** 安全码（对方界面上显示的是同一个，`000-000` 的写法）；还没握手完时为 null */
   safety: string | null;
-  /** 只断开这一个时要用它（见 {@link HostControllersSource.kick}） */
-  sessionId: number;
+  /**
+   * 只断开这一个时要用它（见 {@link HostControllersSource.kick}）。
+   *
+   * 字符串：它是服务器给的 64 位随机数，JS 的 number 只有 53 位精度，存不住原值——当数字接过来
+   * 已经变成另一个号码，再传回去就断开不了任何会话（点「断开」没反应就是这个原因）。
+   * Rust 那边按字符串发、收到再解析
+   */
+  sessionId: string;
 }
 
 /** 正在控制本机的那些控制端（只有桌面版：网页版控制台所在的那台电脑不归这个页面管） */
@@ -430,8 +436,11 @@ export interface HostControllersSource {
   get(): Promise<HostController[]>;
   /** 谁在控制本机变了（连进来、自己断开、被踢掉）。返回取消订阅的函数 */
   onChanged(cb: (c: HostController[]) => void): () => void;
-  /** 断开一个（`sessionId`）或者全部（不传）。全部和托盘菜单里那项一样：服务器会换密钥 */
-  kick(sessionId?: number): Promise<void>;
+  /**
+   * 断开一个（`sessionId`，字符串，见 {@link HostController.sessionId}）或者全部（不传）。
+   * 全部和托盘菜单里那项一样：服务器会换密钥
+   */
+  kick(sessionId?: string): Promise<void>;
 }
 
 /** "我的设备"里的一台：连接过的电脑（与 Rust 端 devices::Device 对应，保存在 config.toml 的 [[device]] 里） */

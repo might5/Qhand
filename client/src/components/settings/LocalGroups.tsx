@@ -169,10 +169,11 @@ function CodeRow(props: {
 function ControllersRow() {
   const t = useT();
   const list = useHostControllers();
-  const [busy, setBusy] = useState<number | "all" | null>(null);
+  // 断开进行中的那个：会话号（字符串，见 HostController.sessionId）或者 "all"
+  const [busy, setBusy] = useState<string | null>(null);
   // 网页版控制台所在的那台电脑没有本机被控端：这一行不显示
   if (!api.hostControllers) return null;
-  const kick = (sessionId?: number) => {
+  const kick = (sessionId?: string) => {
     setBusy(sessionId ?? "all");
     void kickController(sessionId).finally(() => setBusy(null));
   };

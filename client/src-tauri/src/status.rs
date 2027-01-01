@@ -183,8 +183,17 @@ pub struct Controlling {
     pub ip: String,
     /// 端到端握手之后才有：安全码（控制端界面上显示的是同一个，`000-000` 的写法）
     pub safety: Option<String>,
-    /// 只断开这一个时用它
+    /// 只断开这一个时用它。**发到界面上一律是字符串**，见 [`session_id_as_string`]
+    #[serde(serialize_with = "session_id_as_string")]
     pub session_id: u64,
+}
+
+/// 会话号是服务器给的 64 位随机整数（`server/src/broker/relay.rs` 的 `add_session`），
+/// 而界面那边（JS 的 number 只有 53 位精度）存不住原值：当数字发过去，读回来就变成了另一个号码，
+/// 拿它去断开就找不到那条会话——表现是点「断开」完全没反应、名单一点都不变。
+/// 所以穿到界面上一律用字符串，回来时再解析成 `u64`（见 `lib.rs` 的 `host_kick`）
+fn session_id_as_string<S: serde::Serializer>(id: &u64, s: S) -> Result<S::Ok, S::Error> {
+    s.collect_str(id)
 }
 
 impl Controlling {
@@ -307,11 +316,32 @@ mod tests {
         assert_eq!(list[1].safety, None);
         assert_eq!(list[1].session_id, 9);
 
-        // 发到前端的字段名：界面照 camelCase 读（sessionId，不是 session_id）
+        // 发到前端的字段名：界面照 camelCase 读（sessionId，不是 session_id），号码是字符串
+        // （见 session_id_as_string：64 位随机数当 JS 的数字会丢精度，拿去断开就找不到会话）
         let json = serde_json::to_value(&list[0]).unwrap();
-        assert_eq!(json["sessionId"], 7);
+        assert_eq!(json["sessionId"], "7");
         assert_eq!(json["name"], "MacBook Pro");
         assert_eq!(json["safety"], "123-456");
+    }
+
+    /// 号码比 2^53 大时（服务器给的就是这种随机数）必须原样发到界面上：
+    /// 当数字发过去会被悄悄改成另一个值，点「断开」就什么也找不到（以前的 bug）
+    #[test]
+    fn the_session_id_survives_the_trip_to_the_ui() {
+        let big = 9_007_199_254_740_993u64; // 2^53 + 1：JS 的 number 存不住
+        assert_eq!((big as f64) as u64, big - 1, "the number really is too big for a f64");
+
+        let one = Controlling {
+            name: "MacBook Pro".into(),
+            ip: "192.168.1.20".into(),
+            safety: None,
+            session_id: big,
+        };
+        let json = serde_json::to_value(&one).unwrap();
+        assert_eq!(json["sessionId"], big.to_string());
+        // 界面原样传回来：解析回同一个号码（见 lib.rs 的 host_kick）
+        let back: u64 = json["sessionId"].as_str().unwrap().parse().unwrap();
+        assert_eq!(back, big);
     }
 
     /// 服务器在 IPv6 套接字上看到 IPv4 的控制端：地址是映射写法，界面上要按 IPv4 写

@@ -34,8 +34,8 @@ export function useHostControllers(): HostController[] | null {
   return list;
 }
 
-/** 断开一个（`sessionId`）或者全部（不传）。被控端没在跑时什么也不会发生 */
-export function kickController(sessionId?: number): Promise<void> {
+/** 断开一个（`sessionId`，字符串，见 `HostController.sessionId`）或者全部（不传）。被控端没在跑时什么也不会发生 */
+export function kickController(sessionId?: string): Promise<void> {
   const h = api.hostControllers;
   if (!h) return Promise.resolve();
   return h.kick(sessionId);

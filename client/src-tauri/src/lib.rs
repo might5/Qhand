@@ -1708,10 +1708,19 @@ fn host_controls(state: tauri::State<'_, AppState>) -> Vec<status::Controlling> 
 /// （和托盘菜单里那项一样：服务器会换密钥，被断开的人不能拿着旧凭证连回来）。
 ///
 /// 只断开一个时不动密钥，别的控制端不受影响、也不用重连
+///
+/// `session_id` 收字符串：会话号是服务器给的 64 位随机整数，界面那边（JS 的 number 只有 53 位精度）
+/// 存不住原值，当数字传回来已经变成另一个号码，拿去断开什么也找不到（点「断开」没反应就是这个）
 #[tauri::command]
-fn host_kick(app: AppHandle, session_id: Option<u64>) {
+fn host_kick(app: AppHandle, session_id: Option<String>) {
     let cmd = match session_id {
-        Some(id) => HostCmd::KickSession(id),
+        Some(text) => match text.parse::<u64>() {
+            Ok(id) => HostCmd::KickSession(id),
+            Err(_) => {
+                warn!("ignoring a disconnect for a session id that isn't a number: {text}");
+                return;
+            }
+        },
         None => HostCmd::KickAll,
     };
     // 被控端没在跑（控制端模式、控制台窗口打开着）时没有可断开的会话，什么也不用做
