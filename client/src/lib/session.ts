@@ -187,6 +187,16 @@ const CONNECT_GIVE_UP_MS = 20_000;
  */
 const RESIZE_LOCAL_MS = 260;
 /**
+ * 对方一点动静都没有时的早退（和 iOS 的 `TurnMotion.turnIdleGiveUp` 同一个口径）：
+ * 尺寸没换、新尺寸的画面也没来、被控端也没说屏换好了——说明它根本不会重建这块屏
+ * （自适应分辨率其实没生效、老被控端不认 viewport），再糊着只是让用户干等。
+ *
+ * 反过来，只要有进展（新帧上屏 / 屏尺寸变了）就继续等，最长由 [RESIZE_GIVE_UP_MS] 兜底：
+ * 以前 Windows 被控端为了"别糊太久"干脆不过场（见 `turning` 里那条例外），代价是换尺寸那一下
+ * 画面直接跳过去 —— 现在换成"糊着但会早退"，等真的换好才散。
+ */
+const RESIZE_IDLE_MS = 900;
+/**
  * 连接 / 重连的过场不能"首帧一上来就散"（见 `firstStable`）：被控端建完屏之后，
  * 画面区域还会因为工具栏落位、状态条出现、首帧画面比例对上来再变几回，每变一回都要重建一次补屏。
  * 首帧画上屏之后再观察这么久——期间没再报尺寸、帧尺寸也没变，才算真的稳住了，过场这才散开。
@@ -538,6 +548,8 @@ export class RemoteSession {
   private resizeSettleTimer: number | undefined;
   private resizeGiveUpTimer: number | undefined;
   private resizeLocalTimer: number | undefined;
+  /** 对方一直没动静时的早退（见 [RESIZE_IDLE_MS]）：有进展就不响，没进展就放画面出来 */
+  private resizeIdleTimer: number | undefined;
   /** 这次过场是什么时候挂上的（见 [RESIZE_MIN_MS]）：散开前至少亮这么久，别一闪就没了 */
   private resizeHintAt = 0;
   /** 窗口还在变时暂存这次上报（见 `scheduleViewport`）：窗口停下来才真的发出去 */
@@ -774,6 +786,7 @@ export class RemoteSession {
     clearTimeout(this.resizeSettleTimer);
     clearTimeout(this.resizeGiveUpTimer);
     clearTimeout(this.resizeLocalTimer);
+    clearTimeout(this.resizeIdleTimer);
     this.resizeSettleTimer = undefined;
     let info;
     // 开始时的画质、要不要声音、看哪几个显示器在端到端握手里就告诉对方：它一开始就按这个建编码器，
@@ -2483,11 +2496,11 @@ export class RemoteSession {
     // 防窥刚开起来、正在换屏（见 `privacySettling`）：这一段 Windows 上也要盖住，
     // 不然散在"真实屏没了、防窥的屏还没来"的空档里，还是黑一下
     if (this.privacySettling) return true;
-    // 换分辨率要等对方那边确认（Windows 给的时间是 RESIZE_GIVE_UP_WINDOWS_MS）：对方机器一慢，
-    // 这一层就把已经上屏的画面一直糊着——用户看到的是「对方桌面都出来了，还在转圈」。
-    // 所以 Windows 上只要画面已经上过屏，就不再为换尺寸糊层，只留右下角的尺寸角标
-    // （见 SessionView 的 turn-size：它不等 firstStable，画面一出来就显示）。
-    if (this.resizing) return !this.hostIsWindows;
+    // 换尺寸一律盖到「真的换好」为止（新尺寸的画面上了屏 + 被控端那块屏确实换了，见 `finishResizeHint`）。
+    // 以前 Windows 上只要画面已经上过屏就不再糊这层，为的是别让人对着转圈干等；代价是换尺寸那一下
+    // 画面从旧尺寸直接跳到新尺寸、中间那截就是撕裂。现在各端一个口径，和 iOS 对齐：
+    // 有进展（新帧上屏 / 屏换了）就继续等，对方完全没动静由 [RESIZE_IDLE_MS] 早退，最长 [RESIZE_GIVE_UP_MS] 兜底
+    if (this.resizing) return true;
     return !this.firstStable;
   }
 
@@ -2584,8 +2597,19 @@ export class RemoteSession {
     this.resizeSettledKey = "";
     clearTimeout(this.resizeSettleTimer);
     clearTimeout(this.resizeGiveUpTimer);
+    clearTimeout(this.resizeIdleTimer);
     this.resizeGiveUpTimer = window.setTimeout(() => this.endResizeHint(), this.resizeGiveUpMs);
     clearTimeout(this.resizeLocalTimer);
+    // 对方会重建这块屏：给一个「一点动静都没有就早退」的止损（见 [RESIZE_IDLE_MS]）。
+    // 只要新尺寸的画面上了屏、或者被控端报了屏换好，就是有进展，这个计时器自己作废
+    if (store.get().adaptiveRes && this.adaptiveHost) {
+      this.resizeIdleTimer = window.setTimeout(() => {
+        this.resizeIdleTimer = undefined;
+        if (this.disposed || !this.resizing || this.rebuilding) return;
+        if (this.resizePaintedAt !== 0 || this.resizeApplied) return;
+        this.endResizeHint();
+      }, RESIZE_IDLE_MS);
+    }
     if (!store.get().adaptiveRes || !this.adaptiveHost) {
       // 自适应分辨率关着、或对端根本不会重建那块屏（见 `adaptiveHost`）：对方不换尺寸，
       // 本机只是把同一幅画面缩放到新窗口里，没有"新尺寸的画面"可以等
@@ -2619,6 +2643,7 @@ export class RemoteSession {
     clearTimeout(this.resizeSettleTimer);
     clearTimeout(this.resizeGiveUpTimer);
     clearTimeout(this.resizeLocalTimer);
+    clearTimeout(this.resizeIdleTimer);
     this.resizeGiveUpTimer = window.setTimeout(() => this.endResizeHint(), this.resizeGiveUpMs);
     // 重建的是对方的采集链：顺手把当前窗口尺寸 + HiDPI 状态再报一次，
     // 让重建出来的补屏直接是按现在这个窗口建的（手动模式下用户点"重建画面"同样该按现在的窗口来，
@@ -2784,6 +2809,7 @@ export class RemoteSession {
     clearTimeout(this.resizeSettleTimer);
     clearTimeout(this.resizeGiveUpTimer);
     clearTimeout(this.resizeLocalTimer);
+    clearTimeout(this.resizeIdleTimer);
     this.resizeSettleTimer = undefined;
     if (!this.resizing) return;
     this.resizing = false;

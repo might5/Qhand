@@ -27,6 +27,8 @@ struct OrbToolbar: View {
 
     /// 二级页的导航栈（系统 NavigationStack 的路径）：空 = 主菜单
     @State private var path: [OrbPage] = []
+    /// Dock 条上的自定义项（Dock 快捷键页用）：从 `DockStore` 读一次，改完立刻写回
+    @State private var dockItems: [DockItem] = []
     /// 码率滑块拖动中的位置（kbps 原值）：拖动时只动它，松手才把新画质发给被控端
     @State private var rateDrag: Double?
     @Environment(\.verticalSizeClass) private var vSize
@@ -74,10 +76,15 @@ struct OrbToolbar: View {
         // 模拟器窗口拿不到触摸注入，二级页的返回键只能靠它验（不设这个键时完全不生效）
         .onChange(of: anchor.opens) { _, opened in
             path.removeAll()
-            guard opened > 0,
-                  let raw = UserDefaults.standard.string(forKey: "QhandOpenPage"),
-                  let p = OrbPage(rawValue: raw) else { return }
-            path = [p]
+            guard opened > 0 else { return }
+            // Dock 上的「＋」要求直达某一页：优先用它，用完就清
+            if let p = anchor.pendingPage {
+                anchor.pendingPage = nil
+                path = [p]
+                return
+            }
+            if let raw = UserDefaults.standard.string(forKey: "QhandOpenPage"),
+               let p = OrbPage(rawValue: raw) { path = [p] }
         }
         // 浮层本身是「退一层」的最后一层：二级页开着时先退页，栈空了才收起浮层
         .dismissLayer(DismissStack.Level.bar) {
@@ -152,7 +159,10 @@ struct OrbToolbar: View {
         .listSectionSpacing(10)
         .scrollContentBackground(.hidden)
         .background(Color.clear)
-        .environment(\.defaultMinListRowHeight, 36)
+        .environment(\.defaultMinListRowHeight, Self.rowHeight)
+        // 系统给每行上下各留 ~11：`defaultMinListRowHeight` 只管最小高度，
+        // 带 `Toggle` 的行（开关本身 31）照样被顶到 ~50。所以每个 `Section` 自己挂
+        // `listRowInsets` 把上下内边距归零，行高才由 `rowHeight` 这一个数说了算
         // 列表顶部到第一行之间那段空白不是组的间距，是 `insetGrouped` 给滚动内容的上边距（约 35pt），
         // `.listSectionSpacing` 管不到。用 `contentMargins` 单独收到 0，导航栏底就贴着第一行了
         .contentMargins(.top, 0, for: .scrollContent)
@@ -171,6 +181,7 @@ struct OrbToolbar: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
             }
 
             Section {
@@ -200,6 +211,7 @@ struct OrbToolbar: View {
                     }
                 }
             }
+            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
 
             // 进二级页的四行：标签同样是白字白图标（`NavigationLink` 默认给的是另一档强调色，
             // 和上面的 `Button` 行混在一起就是「两种颜色」的来源）；右端 chevron 由系统画，不动
@@ -226,7 +238,13 @@ struct OrbToolbar: View {
                             .menuRowInk(rowInk)
                     }
                 }
+                // Dock 快捷键：挑哪几颗动作 / 实时信息 / 组合键放在 Dock 条上
+                NavigationLink(value: OrbPage.dockKeys) {
+                    Label(L.t("dock_keys_title"), systemImage: "keyboard.badge.ellipsis")
+                        .menuRowInk(rowInk)
+                }
             }
+            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
 
             // 快捷操作：几颗「替对方按一下」的系统键 + 一颗「窗口满屏」开关。
             // 这些组合键以前只能靠外接键盘按出来（⌃↑ / ⌃⌘Q / ⇧⌘5 …），或者自己去 Dock 的自定义面板里
@@ -238,6 +256,7 @@ struct OrbToolbar: View {
                 Section {
                     moreRows
                 }
+            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
             }
         }
     }
@@ -275,6 +294,7 @@ struct OrbToolbar: View {
         } footer: {
             Text(L.t("menu_quick_ops_desc"))
         }
+    .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
     }
 
     /// 调度中心 / 任务视图的键位：mac 是 ⌃↑，Windows / Linux 是 Win+Tab
@@ -377,12 +397,143 @@ struct OrbToolbar: View {
 
     // ── 二级页 ──
 
+    // ── Dock 快捷键（原来 Dock 上单独那块键位面板，并进这里当二级页） ──
+    //
+    // 读写都走 `actions.dockItems / setDockItems`：偏好还是那一个 `DockStore`，
+    // 写完由控制器通知 Dock 重新载一次，Dock 条上的按钮立刻跟着变。
+    // 行与功能面板其它页同一套：系统 List + Section，行高 `rowHeight`。
+    private var dockKeys: some View {
+        list {
+            // 这一页不写说明文字：三组（功能键 / 实时数据 / 系统键位）都是「点一下加上、再点一下拿掉」，
+            // 行尾那个 ＋ / ✓ 已经把这件事说清楚了
+
+            Section {
+                ForEach(DockAction.allCases) { a in dockActionRow(a) }
+            } header: {
+                Text(L.t("dock_func_keys"))
+            }
+            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+            .listRowBackground(Color.clear)
+
+            Section {
+                ForEach(DockMetric.allCases) { m in dockMetricRow(m) }
+            } header: {
+                Text(L.t("dock_live_keys"))
+            }
+            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+            .listRowBackground(Color.clear)
+
+            Section {
+                ForEach(DockPalette.keys(os: session.os)) { k in dockKeyRow(k) }
+            } header: {
+                Text(L.t("dock_keys_system"))
+            }
+            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+            .listRowBackground(Color.clear)
+
+            Section {
+                Button {
+                    applyDock(DockItem.defaults(os: session.os))
+                } label: {
+                    Text(L.t("dock_keys_reset"))
+                        .font(.system(size: 15))
+                        .foregroundStyle(Theme.sub)
+                        .frame(maxWidth: .infinity, minHeight: Self.rowHeight)
+                }
+                .accessibilityLabel(L.t("dock_keys_reset"))
+            }
+            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+            .listRowBackground(Color.clear)
+        }
+        // 进页面时读一次当前列表：之后只跟着本页的增删走，不再每次 body 都去读盘
+        .onAppear { dockItems = actions.dockItems() }
+    }
+
+    private func applyDock(_ next: [DockItem]) {
+        dockItems = next
+        actions.setDockItems(next)
+    }
+
+    private func toggleDock(_ item: DockItem) {
+        applyDock(dockItems.contains(item) ? dockItems.filter { $0 != item } : dockItems + [item])
+    }
+
+    private func dockActionRow(_ a: DockAction) -> some View {
+        let added = dockItems.contains(.action(a))
+        let usable = dockUsable(a)
+        return Button {
+            guard usable else { return }
+            DockHaptic.tap()
+            toggleDock(.action(a))
+        } label: {
+            dockRow(Label(a.title(os: session.os),
+                          systemImage: a.icon(os: session.os, soundOn: session.audioOn, micOn: session.micOn,
+                                              privacyOn: session.privacyState?.active ?? false)),
+                    added: added,
+                    usable: usable)
+        }
+        .accessibilityLabel(a.title(os: session.os))
+    }
+
+    private func dockMetricRow(_ m: DockMetric) -> some View {
+        let added = dockItems.contains(.metric(m))
+        return Button {
+            DockHaptic.tap()
+            toggleDock(.metric(m))
+        } label: {
+            dockRow(Label(m.title, systemImage: m.icon), added: added, usable: true)
+        }
+        .accessibilityLabel(m.title)
+    }
+
+    private func dockKeyRow(_ k: DockKey) -> some View {
+        let added = dockItems.contains(.key(k))
+        return Button {
+            DockHaptic.tap()
+            toggleDock(.key(k))
+        } label: {
+            dockRow(Text(k.label(os: session.os)), added: added, usable: true)
+        }
+        .accessibilityLabel(k.label(os: session.os))
+    }
+
+    /// 三种行共用的骨架：加着的是强调色文字 + ✓，没加是白字 + ＋，不可用的压暗
+    private func dockRow<L: View>(_ label: L, added: Bool, usable: Bool) -> some View {
+        HStack(spacing: 8) {
+            label
+                .font(.system(size: 15))
+                .lineLimit(1)
+                .foregroundStyle(!usable ? Theme.faint : (added ? Theme.accentText : .white))
+            Spacer(minLength: 0)
+            Image(systemName: added ? "checkmark" : "plus")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(added ? Theme.accentText : Theme.faint)
+        }
+        // 同主菜单：内容吃满行高并上下居中，右侧的 ＋ / ✓ 也跟着落在行的中线上
+        .frame(maxWidth: .infinity, minHeight: Self.rowHeight, alignment: .leading)
+    }
+
+    /// 这颗动作在对方系统上能不能用（与 Dock 上那颗按钮的暗显口径一致）
+    private func dockUsable(_ a: DockAction) -> Bool {
+        switch a {
+        case .rotate: return actions.rotate != nil
+        case .display: return session.displays.count > 1
+        case .mission, .lock, .screenshot, .forceQuit: return a.keyCodes(os: session.os) != nil
+        case .keyboard: return !session.viewOnly
+        case .privacy: return (session.privacyState?.usable ?? false) && !session.viewOnly
+        case .mic: return session.micState != nil && !session.viewOnly
+        case .unlock: return session.unlockable && !session.viewOnly
+        default: return true
+        }
+    }
+
     private func title(_ p: OrbPage) -> String {
         switch p {
         case .audio: return L.t("menu_av")
         case .keyboard: return L.t("cat_keyboard")
         case .displays: return L.t("menu_displays")
         case .mouseTouch: return L.t("cat_mouse_touch")
+        case .dockKeys: return L.t("dock_keys_title")
         }
     }
 
@@ -393,6 +544,7 @@ struct OrbToolbar: View {
         case .keyboard: keyboard
         case .displays: displays
         case .mouseTouch: mouseTouch
+        case .dockKeys: dockKeys
         }
     }
 
@@ -417,6 +569,8 @@ struct OrbToolbar: View {
             } footer: {
                 Text(modeHint)
             }
+            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+            .listRowBackground(Color.clear)
 
             Section {
                 if !session.viewOnly {
@@ -437,6 +591,8 @@ struct OrbToolbar: View {
             } footer: {
                 Text(L.t("local_cursor_desc"))
             }
+            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+            .listRowBackground(Color.clear)
 
             Section {
                 Picker(selection: Binding(
@@ -458,6 +614,7 @@ struct OrbToolbar: View {
             } footer: {
                 Text(L.t("touch_scroll_fling_desc"))
             }
+            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
         }
     }
 
@@ -504,6 +661,7 @@ struct OrbToolbar: View {
                         Text(L.t("mic_row_desc"))
                     }
                 }
+            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
             }
 
             Section {
@@ -545,6 +703,7 @@ struct OrbToolbar: View {
             } footer: {
                 Text(L.t("quality_rate_hint"))
             }
+            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
 
             let usable = session.usableCodecs
             let auto = app.settings.codec.isEmpty || !usable.contains(where: { $0.wire == app.settings.codec })
@@ -573,6 +732,8 @@ struct OrbToolbar: View {
                     Text(L.t("codec_desc"))
                 }
             }
+            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+            .listRowBackground(Color.clear)
 
             Section {
                 // 手机上一转屏就得用它重报尺寸
@@ -599,6 +760,7 @@ struct OrbToolbar: View {
             } footer: {
                 Text(L.t("adaptive_res_desc"))
             }
+            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
         }
     }
 
@@ -676,6 +838,7 @@ struct OrbToolbar: View {
             } header: {
                 Text(L.t("clipboard_send_desc"))
             }
+            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
 
             if !combos.isEmpty || !(session.hello?.actions.isEmpty ?? true) {
                 // 快捷键两段：系统操作与组合键都是纯文字按钮，同样换成白字（原来是强调色）
@@ -703,6 +866,7 @@ struct OrbToolbar: View {
                 } footer: {
                     Text(L.t("menu_keys_shared"))
                 }
+            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
             }
         }
     }
@@ -736,17 +900,19 @@ struct OrbToolbar: View {
                     Text("\(d.width)×\(d.height)\(d.primary ? " · " + L.t("display_primary") : "")")
                 }
             }
+            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
         }
     }
 
-    // ── 贴球展开的几何（版式保留，控件全部换成系统件） ──
+    // ── 贴 Dock 展开的几何 ──
+    //
+    // 面板不再是「贴球往外长」那一套：位置与尺寸**直接取键位面板那一块**，由控制器按 Dock 玻璃算好
+    // （见 `SessionController.syncOrbAnchor()`）。两块面板因此落在同一个位置上 —— 转屏、换边、
+    // Dock 换长短都不用各算一套，也不会再出现「功能面板比键位面板窄一圈、边缘对不上」这类偏差。
 
-    private let cardMax: CGFloat = 360
-    private let minCard: CGFloat = 232
-    /// 向上展开时的最大高度：入口现在挂在屏幕底部的 Dock 上，不限高的话卡片会一路铺到屏幕顶，
-    /// 一张面板盖掉大半个画面。封在 520pt，二级页里面自己滚
-    private let cardMaxHeight: CGFloat = 520
-    private let gap: CGFloat = 12
+    /// 面板里一行的高度：44，和 Dock 条自身的厚度同高，两块面板的行节奏一致
+    static let rowHeight: CGFloat = 46
+
     private let margin: CGFloat = 8
 
     private struct Spot {
@@ -757,74 +923,37 @@ struct OrbToolbar: View {
         var up: Bool
     }
 
-    /// 面板宽度：横屏与竖屏取同一个数值，转屏时面板宽度不跳。
-    ///
-    /// 竖屏 Dock 横在底部、入口按钮在最右端，面板就铺在按钮左侧那段；
-    /// 横屏 Dock 竖排，横向其实还有更宽的空间，但两块面板一样宽看着才是一套东西，
-    /// 所以宽度按屏幕**短边**算，跟方向无关（Air 的 420 短边 → 330pt）。
-    /// `pocket` 是入口按钮那一侧占掉的固定一段：Dock 玻璃内缩 6 + 条内 padding 10 + 按钮半宽 15
-    /// + 球半径 23 + gap 12 + margin 8 + Dock 容器右边距 16
-    private let panelPocket: CGFloat = 90
-
-    private func panelWidth(_ geo: GeometryProxy) -> CGFloat {
-        let short = min(geo.size.width, geo.size.height)
-        return min(cardMax, max(minCard, short - panelPocket))
-    }
-
-    /// 贴球展开：
-    /// - 横向：球在右半屏就铺在球左边，在左半屏就铺在球右边，卡片边和球边只隔 `gap`；
-    /// - 纵向：球在屏幕上半就向下铺、下半就向上铺，上下都够时优先向下；
-    /// - 卡片横向被安全区夹回去、正好骑在球上时，改成在球的上下方展开。
+    /// 面板落在哪：**就是键位面板那一块**（位置与尺寸由 `anchor.cardX/cardY/cardW/cardH` 给）。
+    /// 这里只做最后一道夹取 —— 屏幕太窄或安全区变大时按安全区内侧兜一下底，别让面板跑出屏幕
     private func placement(_ geo: GeometryProxy) -> Spot {
         let W = geo.size.width, H = geo.size.height
-        let top = anchor.top, bottom = anchor.bottom
-        let leftEdge = anchor.leading, rightEdge = anchor.trailing
-        let r = max(anchor.radius, 23)
-        let ball = CGRect(x: anchor.x - r, y: anchor.y - r, width: r * 2, height: r * 2)
-        let minX = leftEdge + margin
-        let maxRight = W - rightEdge - margin
-        let w = panelWidth(geo)
-        var x = max(minX, min(maxRight - w, ball.minX - gap - w))
-        // 入口按钮的外侧边沿：竖屏是右边沿（面板右边缘与它共线），横屏是下边沿（面板底边与它共线）
-        let edgeX = anchor.x + anchor.radius
-        let edgeY = anchor.y + anchor.radius
-        if !anchor.dockVertical {
-            // 竖屏 Dock 横在屏幕底，入口按钮固定在 Dock 最右端：面板宁可整体往右挪，
-            // 也让右边缘跟按钮右边沿落在同一条竖线上（宽度不变，左侧留白多一点）
-            x = max(minX, min(maxRight, edgeX) - w)
-        }
-        // 横屏 Dock 是贴右的竖条：面板向左展开时右边沿不许越过玻璃左边（要留出一道 gap）
-        if anchor.dockVertical {
-            if anchor.dockOnLeft {
-                // Dock 贴左：面板朝右展开，左边沿不许越过玻璃右边
-                x = min(maxRight - w, max(x, anchor.dockOuter + gap))
-            } else {
-                x = max(minX, min(x, anchor.dockOuter - gap - w))
-            }
-        }
-        let riding = x < ball.maxX + gap && x + w > ball.minX - gap
-        let down = H - bottom - margin - ball.maxY
-        let up = ball.minY - top - margin
-        if down >= up {
-            let y = riding ? ball.maxY + gap : max(ball.minY, top + margin)
-            return Spot(x: x, y: y, room: max(180, H - bottom - margin - y), width: w, up: false)
-        }
-        // 上方展开：**贴着按钮上沿往上长**，高度按 `cardMaxHeight` 封顶
-        // （原来是「从屏幕顶 margin 开始铺到按钮上方」，球在屏幕中下部时卡片会顶到最上面、
-        //  高度能占掉整屏；现在入口固定在 Dock 上，改成贴按钮、限高，二级页在里面滚）
-        // 竖屏 Dock 贴着屏幕底：面板底边取「按钮上沿」和「Dock 玻璃顶边」里更高的那条，
-        // 再留一道 gap —— 只按按钮框算会压进玻璃 2pt，看着就是面板跟 Dock 叠在一起
-        // 横屏 Dock 是贴着屏幕一侧的竖条、入口按钮在它最底端：面板底边与按钮下边沿共线，
-        // 面板左下角正好落在按钮那一格上。竖屏仍按 Dock 玻璃顶边让开
-        var limit = riding ? ball.minY - gap : (anchor.dockVertical ? edgeY : ball.maxY)
-        if !anchor.dockVertical { limit = min(limit, anchor.dockOuter - gap) }
-        let room = min(max(180, limit - (top + margin)), cardMaxHeight)
-        return Spot(x: x, y: limit - room, room: room, width: w, up: true)
+        // 横屏（Dock 竖排）时面板上下本来就顶到 Dock 玻璃的边：底部正好落在 Home 指示条上沿。
+        // 这时再按「安全区再往里让 margin」兜一遍，面板会被压短、整体上移，底部跟键位面板
+        // 差出那一条（用户看到的就是「横屏还没对上」）。所以横屏只按屏幕物理边界兜底，
+        // 竖屏保留 margin —— 竖屏面板底边离 Dock 条还有 `panelGap` 的缝，让这 8pt 不影响对齐
+        let slack: CGFloat = anchor.dockVertical ? 0 : margin
+        let minX = anchor.leading + slack
+        let maxRight = W - anchor.trailing - slack
+        let minY = anchor.top + slack
+        let maxBottom = H - anchor.bottom - slack
+        let limitW = max(maxRight - minX, 120)
+        let limitH = max(maxBottom - minY, 120)
+        // 转屏那一瞬间还没量到 Dock：先按面板的常规尺寸兜一个，别让面板塌成 0 宽
+        let baseW = anchor.cardW > 1 ? anchor.cardW : min(320, limitW)
+        let baseH = anchor.cardH > 1 ? anchor.cardH : min(292, limitH)
+        let w = min(baseW, limitW)
+        let h = min(baseH, limitH)
+        let x = min(max(anchor.cardX, minX), max(maxRight - w, minX))
+        let y = min(max(anchor.cardY, minY), max(maxBottom - h, minY))
+        // 内容一律按底边对齐：竖屏面板是贴着 Dock 条往上长的一块，底边齐 Dock 才对得上键位面板
+        return Spot(x: x, y: y, room: h, width: w, up: true)
     }
 }
 
 enum OrbPage: String {
     case audio, keyboard, displays, mouseTouch
+    /// Dock 快捷键：原来 Dock 上单独一块键位面板，现在并进这里当二级页
+    case dockKeys
 }
 
 /// 悬浮球在屏幕上的位置（球贴在左边还是右边、球心的高度、安全区）：球被拖动或转屏后刷新，浮层跟着重排
@@ -846,8 +975,18 @@ final class OrbAnchor: ObservableObject {
     @Published var dockVertical = false
     /// 横屏时 Dock 是不是贴左边（灵动岛在右）：面板要改朝右边展开
     @Published var dockOnLeft = false
+    /// 功能面板该占的那一块（屏幕坐标）：**和键位面板同一个位置、同一套尺寸**。
+    /// 竖屏取键位面板那块圆角矩形（宽 = Dock 玻璃内宽、高 `SessionDock.panelHeight`、
+    /// 底边离 Dock 条 `SessionDock.panelGap`）；横屏取 Dock 条靠画面那一侧的一块
+    /// （宽 `SessionDock.panelWidth`、上下跟玻璃齐平、离条 `panelGap`）
+    @Published var cardX: CGFloat = 0
+    @Published var cardY: CGFloat = 0
+    @Published var cardW: CGFloat = 0
+    @Published var cardH: CGFloat = 0
     /// 第几次被打开：浮层现在常驻（进会话就建好、关着时透明），靠这个数每次打开都回到主菜单第一页
     @Published var opens = 0
+    /// 这次打开要直接落在哪一页（Dock 上的「＋」要直达快捷键页）；取走即清空
+    @Published var pendingPage: OrbPage?
 }
 
 private extension View {
@@ -861,5 +1000,12 @@ private extension View {
             .fontWeight(.regular)
             .symbolRenderingMode(.monochrome)
             .foregroundStyle(color)
+            // 行内容吃满 `rowHeight` 并在其中上下居中
+            //
+            // `listRowInsets` 上下归零之后，行高由 `defaultMinListRowHeight` 顶到 44，
+            // 但系统把内容按自己的基线摆进这一行 —— 文字压在分隔线一侧、另一边空一截，
+            // 44pt 的行看着像没居中。自己给足高度，多出来的空间由 `frame` 居中分配，
+            // 行与行之间的上下留白才对称
+            .frame(maxWidth: .infinity, minHeight: OrbToolbar.rowHeight, alignment: .leading)
     }
 }

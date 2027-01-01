@@ -18,6 +18,9 @@ struct SessionMenuActions {
     var rebuildCapture: () -> Void
     /// 只关掉浮层、回到远程画面
     var close: () -> Void
+    /// Dock 条上的自定义项（原来单独那块键位面板并进了二级页）：读当前列表、写回并让 Dock 重载
+    var dockItems: () -> [DockItem]
+    var setDockItems: ([DockItem]) -> Void
 }
 
 // ───────────────────────────── 游戏按键 ─────────────────────────────

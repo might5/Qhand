@@ -306,6 +306,8 @@ final class DockHostState: ObservableObject {
     @Published var demoTip = false
     /// 开发用（`-QhandDockTipStep <n>`）：只报第 n 条，用来按固定时刻截图核对某一条文案
     @Published var demoStep: Int?
+    /// 功能面板的快捷键页改过 Dock 列表就 +1：Dock 据此重读偏好，条上的按钮立刻跟上
+    @Published var reloadToken = 0
 }
 
 /// 点完一颗快捷按钮之后那条提示的公共参数（Dock 报位置、控制器画在画面层，两边要对齐口径）
@@ -330,6 +332,8 @@ struct DockActions {
     var nextDisplay: (() -> Void)?
     /// 功能面板开合：`true` 打开、`false` 收起。面板本身在控制器那层（贴 Dock 右端展开）
     var feature: (Bool) -> Void
+    /// 打开功能面板并直达快捷键页：原来 Dock 上单独那块键位面板只剩这一条入口
+    var dockKeys: () -> Void
 }
 
 // ───────────────────────────── Dock ─────────────────────────────
@@ -343,14 +347,12 @@ struct DockActions {
 ///    对方系统的组合键按需从「＋」里加；
 /// 3. **右端只有一颗功能面板按钮**：应用库（资源库）已整体移除，Dock 不再列对方应用 ——
 ///    点右端那颗就是开 / 收功能面板，不再有「短按资源库、长按面板」的分叉；
-/// 4. **自定义面板浮着**：只有「＋」翻出来的键位面板是浮在画面上的（竖屏向上、横屏向左），
-///    不从画面里再扣尺寸、也不重报分辨率。
+/// 4. **快捷键并进功能面板**：Dock 上不再单独翻一块键位面板，「＋」与长按不动都直接开
+///    功能面板的快捷键页（`OrbToolbar` 的二级页）；Dock 条厚度不随任何面板变化。
 struct SessionDock: View {
     let app: AppModel
     let session: RemoteSession
     let actions: DockActions
-    /// 面板开合（只有键位自定义面板会开合；应用库就地展开，不通知宿主）
-    var onPanel: (Bool) -> Void
     @ObservedObject var host: DockHostState
 
     /// Dock 条的厚度（竖屏是高度、横屏是宽度）：画面让出的就是这么多
@@ -358,28 +360,40 @@ struct SessionDock: View {
     /// 与首页右上那颗系统「已连接」按钮同高（实测 43.5pt）：里面按 3 + 38 + 3 分，
     /// 格子在 38 那条里 32 见方 —— 条越薄，画面能吃的高度越多
     static let barHeight: CGFloat = 44
+    /// 功能面板上沿离屏幕上边（安全区顶）至少留这么多：竖屏面板按横屏宽高比加高后，
+    /// 别让它一路顶到屏幕顶上，上面还要留出画面
+    static let panelTopGap: CGFloat = 8
     /// Dock 里每一格的边长（功能键 / 键名 / 实时信息 / 右端面板按钮共用这一个口径）
     ///
     /// 从 28 放大到 32：Dock 压薄到 44 之后图标显小，但条厚不能再加（画面让位跟着变多），
     /// 只能把条内那圈内边距压到 3、格子吃到 32 —— 这已是 44 条里的极限
     static let cell: CGFloat = 32
+    /// 长按多久才算「要排序」，而不是想滚一排或者想点一下
+    ///
+    /// 0.45 → 0.7 → 1.0：手指在 Dock 上稍微停一下就成立，紧接着一动就变成换位置，
+    /// 想滑这排反而滑不动。一秒之后才认「要排序」，滑动一定先赢；
+    /// 到点那一下有震动告诉手指「现在可以拖了」（见 `reorderGesture`）
+    static let reorderHold: TimeInterval = 1.0
     /// 拖动排序跨过一格的距离：格子 + 间距（横竖两个方向都是这么大）
     static let reorderStep: CGFloat = cell + stripGap
     /// 松手时位移不到这么多，就当「长按了但没动」——那还是进键位面板
     static let reorderSlop: CGFloat = 10
-    /// 键位区里两颗按钮之间的间距：原来是 4，44 高的条里挤得指头容易点错隔壁那颗；
-    /// 先拉到 6，再拉到 8 —— 键位区本来就能滑动，放宽的代价只是多滑一点，
-    /// 换来的是指头不会在隔壁那颗上落下（角上那颗「＋」跟着一起放宽）
-    static let stripGap: CGFloat = 8
+    /// 抬手之后惯性滑行多久：按系统给的落点滑过去，收尾用减速曲线，手感接近原生滚动
+    static let glideDuration: TimeInterval = 0.42
+    /// 键位区里两颗按钮之间的间距：4 → 6 → 8 → 12 → 14
+    ///
+    /// 条里那圈格子挨得太近，手指在 Dock 上一滑，十有八九先蹭到隔壁那颗。
+    /// 键位区本来就能滑，放宽的代价只是多滑一点，换来的是「想滑就滑、想点就点」不互相误伤
+    /// （角上那颗「＋」跟着一起放宽；`reorderStep` 由它算，拖动换位的门槛自动同步）
+    static let stripGap: CGFloat = 14
 
-    /// 键位面板（竖屏向上翻出来时的高度）
-    /// 键位面板高度：232 只够原来两段格子；现在多了「实时信息」一段（一行标题 + 一行格子），放到 292
+    /// 功能面板的高度：232 只够原来两段格子；多了「实时信息」那段，放到 292
+    /// （原来 Dock 上那块键位面板的尺寸，现在这块报给功能面板用）
     static let panelHeight: CGFloat = 292
-    /// 键位面板（横屏向左翻出来时的宽度）
+    /// 功能面板的宽度（横屏时它贴在 Dock 条靠画面那一侧）
     static let panelWidth: CGFloat = 320
-    /// 面板展开后整块多出来的尺寸：面板本身 + 它与 Dock 条之间那条分隔线
-    static let panelBlockHeight: CGFloat = panelHeight + 9
-    static let panelBlockWidth: CGFloat = panelWidth + 9
+    /// 功能面板与 Dock 条之间那道 9pt 缝，露出来的是画面
+    static let panelGap: CGFloat = 9
     /// 玻璃贴不到宿主容器的边缘：`body` 上那道 `.padding` 的内缩量（竖屏左右 12、底 6；横屏上下 12、右 6）。
     ///
     /// 宿主布局（`SessionController.layoutDock`）必须把它补回来 —— 否则容器算出来的 21pt 是**容器**的边界，
@@ -387,40 +401,65 @@ struct SessionDock: View {
     static let glassInsetSide: CGFloat = 12
     static let glassInsetBottom: CGFloat = 6
 
-    /// 启动时默认展开哪块面板 —— 只在 Xcode 直接调试时认环境变量 `QHAND_DOCK_PANEL`，用来截图核对
-    ///
-    /// 加 `OS_ACTIVITY_DT_MODE` 这道门槛：devicectl 装到真机上跑时，外面的 shell 环境会原样带进来，
-    /// 之前用同一个变量做过截图，真机上每次进会话都自己弹出键位面板。调试开关不该出现在日常使用路径上
-    private static func launchPanel() -> Panel {
-        #if DEBUG
-        guard ProcessInfo.processInfo.environment["OS_ACTIVITY_DT_MODE"] != nil,
-              ProcessInfo.processInfo.environment["QHAND_DOCK_PANEL"] == "keys" else { return .none }
-        return .keys
-        #else
-        return .none
-        #endif
-    }
-
-    private enum Panel: Equatable { case none, keys }
-
     @State private var items: [DockItem] = []
-    // 调试用：QHAND_DOCK_PANEL=keys 时启动就展开键位面板，方便截图核对布局（正常运行为 .none）
-    @State private var panel: Panel = SessionDock.launchPanel()
     /// 上次按被控端系统生成默认项时的系统：换了系统（连了另一台）才重排默认项
     @State private var syncedOs: OsKind = .unknown
 
-    // 拖动排序：长按 0.45 秒之后手指一动就是「换位置」，长按之后直接抬手还是进键位面板
+    // 拖动排序：长按 `reorderHold` 之后手指一动就是「换位置」，长按之后直接抬手还是进键位面板
     /// 正在被拖的那一颗（nil = 没在拖）：用来把它放大、抬到其它格子上面
     @State private var dragItem: DockItem?
+    /// 拖动排序的手势正按在手上。用 `@GestureState` 而不是跟着 `dragItem` 走：手指抬起、
+    /// 手势被外面的滚动抢走时它自己会复位，`scrollDisabled` 不会因为一次没收尾的拖动
+    /// 一直卡在「这排不许滚」——以前滑不动就是这个原因
+    @GestureState private var reordering = false
     /// 起拖那一刻它排第几位：目标位置一律按「起点 + 位移跨了几格」算，中途数组一直在变也不会跑偏
     @State private var dragFrom = 0
+    /// 手指现在把这一颗拖到第几位（松手才真的落位）
+    ///
+    /// 拖动途中**不改 `items`**：以前是每跨一格就 `items.move` 一次，格子一换位，
+    /// 挂在格子上的这根手势会被 SwiftUI 重新挂到新的位置、接着就断了 ——
+    /// 用户摸到的就是「拖两三格就拖不动、得松手重来」。现在顺序只在松手那一刻动一次，
+    /// 手势所在的那颗一直待在原地，手指不松就能一直拖到第一个或最后一个
+    @State private var dragTarget = 0
+    /// 手指相对按下点的位移（正数 = 往排面的后面拖）：只有被拖那一颗跟着手指走
+    @State private var dragShift: CGFloat = 0
+    /// 起拖那一刻滚到哪了：拖动到看不见的格子时条会自己滚，被拖那颗的视觉位移要扣掉滚动的量，
+    /// 否则一滚它就飞出手指下面
+    @State private var dragScrollBase: CGFloat = 0
     /// 长按成立之后，同一次抬手不许再被当成一次点击 —— 否则开面板的同时又把键发给对方了
     @State private var suppressTap = false
+    /// 到这一刻之前都不算点击：滑动中途、以及抬手之后的惯性滑行里，抬手一律不算点它
+    ///
+    /// 手指是从格子上滑过去的，不是要去按它；少了这一道，一路滑到底之后
+    /// 起点那颗会自己再执行一遍动作（滑过声音键，声音就跟着关了）。
+    /// 用截止时刻而不是布尔：万一手势被系统打断、`onEnded` 没来，这个值也会自己过期，
+    /// 不会把整排按钮永久锁死
+    @State private var scrollBlockedUntil = Date.distantPast
+    /// 上一次震过的那一档：滚轮式反馈只在跨档时响一下，停在一格中间不再连响
+    @State private var lastNotch = 0
+    /// 手指正顶在某一头（越界拉着）：只在这一刻震一下，一直顶着不再连响
+    @State private var hittingEdge = false
+
+    /// 这期间抬手不算点击
+    private var recentlyScrolled: Bool { Date() < scrollBlockedUntil }
+
+    /// 滚轮的一档有多长：正好一格 + 一道缝，滑过一格震一下
+    private static var tickStep: CGFloat { cell + stripGap }
     /// 这一次长按之后有没有真的拖开过：拖出去又拖回原位也算在排序，不算「只想开面板」
     @State private var dragMovedFar = false
 
     /// 每颗格子在 Dock 里的位置：点完之后气泡要贴着它浮出来
     @State private var cellFrames: [String: CGRect] = [:]
+    /// 这一排现在滚到哪了（正数 = 往前滚了多少）：自己画的滚动，不再用 `ScrollView`
+    @State private var scrollOffset: CGFloat = 0
+    /// 排面总长（横屏量宽、竖屏量高）：量出来才知道能滚多远
+    @State private var contentLength: CGFloat = 0
+    /// 眼睛看得见的那一段长度
+    @State private var viewportLength: CGFloat = 0
+    /// 这一次拖动的起点位移：手指落下那一刻的 `scrollOffset`
+    @State private var scrollBase: CGFloat?
+    /// 调试用：设了 `QHAND_DOCK_SCROLL_END` 就把键位区直接滑到末尾，方便截图核对
+    @State private var scrollEndPending = ProcessInfo.processInfo.environment["QHAND_DOCK_SCROLL_END"] != nil
     /// 正在跟着的那颗：Dock 可以滚、可以拖着换位，按钮挪了气泡要跟着挪
     @State private var tipItem: String?
     /// 跟着的那颗的文案：滚动时只更新位置，文案照旧
@@ -454,40 +493,35 @@ struct SessionDock: View {
             .padding(glassPadding)
             .onAppear(perform: onAppearAction)
             .onChange(of: session.os, osChanged)
-            .onChange(of: panel, panelChanged)
             // 这排格子会滚、也能拖着换位：按钮挪了，正显示着的那条提示跟着挪
             .onChange(of: cellFrames, framesChanged)
             .onChange(of: host.demoTip, demoTipChanged)
             .onChange(of: host.demoStep, demoStepChanged)
-            // 功能面板开了：键位面板先收起来（两块面板不叠在同一个位置上）
-            .onChange(of: host.featureOpen, featureOpenChanged)
+            // 功能面板的快捷键页改了列表：重新读一遍偏好，条上的按钮立刻跟着变
+            .onChange(of: host.reloadToken, reloadChanged)
             // 格子的位置按这套命名坐标量，量出来交给控制器去画气泡
             .coordinateSpace(name: Self.tipSpace)
     }
 
-    /// 玻璃分两种：常态是**胶囊**（圆角取半高，就是底部那颗浮着的药丸），
-    /// 键位面板展开时换成圆角矩形 —— 那时玻璃长高一截，Capsule 的半径会跟着变成
-    /// 半宽，整块被裁成椭圆，面板边上会缺一块。
-    /// 分支单独抽出来、观察器一律用具名方法引用，是为了压住 body 的类型推断量：
-    /// CI 的 arm64 设备构建会直接报 `unable to type-check this expression in reasonable time`。
+    /// 玻璃层：现在只有 Dock 条一条胶囊（快捷键面板搬进功能面板了）
+    ///
+    /// 玻璃这里不能省 —— 少了 `.orbGlass` 这条 Dock 就成了一排裸按钮浮在画面上，
+    /// 跟旁边的状态药丸、功能面板都不是一套。快捷键面板搬走后不再需要圆角矩形那一支，
+    /// 常态就是**胶囊**（圆角取半高，即底部那颗浮着的药丸）。
+    ///
+    /// 这层跳板留着是为了压住 `body` 的类型推断量 —— 分支一律抽成具名属性/方法，
+    /// CI 的 arm64 构建才不会报 `unable to type-check this expression in reasonable time`
     @ViewBuilder private var glassView: some View {
-        if panel == .keys {
-            content.orbGlass(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        } else {
-            content.orbGlass(Capsule())
-        }
+        content.orbGlass(Capsule())
     }
 
     // MARK: 观察器（签名写在这里，body 里只引用名字）
 
     private func onAppearAction() {
         syncItems()
-        if panel == .keys { onPanel(true) }
     }
 
     private func osChanged(_ old: OsKind, _ new: OsKind) { syncItems() }
-
-    private func panelChanged(_ old: Panel, _ new: Panel) { onPanel(new == .keys) }
 
     private func framesChanged(_ old: [String: CGRect], _ new: [String: CGRect]) { followTipIfNeeded(new) }
 
@@ -495,10 +529,7 @@ struct SessionDock: View {
 
     private func demoStepChanged(_ old: Int?, _ new: Int?) { if let s = new { runDemoTip(s) } }
 
-    private func featureOpenChanged(_ old: Bool, _ new: Bool) {
-        // 功能面板开了：键位面板先收起来（两块面板不叠在同一个位置上）
-        if new, panel != .none { panel = .none }
-    }
+    private func reloadChanged(_ old: Int, _ new: Int) { reloadFromStore() }
 
     // MARK: 功能提示
 
@@ -545,48 +576,11 @@ struct SessionDock: View {
         host.onTip?(tipShownText, f)
     }
 
-    /// 玻璃里面的东西：面板（只在键位自定义时出现）+ Dock 条本身，整体贴容器底边
+    /// 玻璃里面只剩 Dock 条本身（快捷键面板已经并进功能面板，不再往画面上翻东西）
     private var content: some View {
-        Group {
-            if vertical {
-                // 横屏：键位面板一律**朝画面那侧**翻出来 —— Dock 贴右就往左长，贴左就往右长
-                HStack(spacing: 0) {
-                    if panel == .keys && !host.dockOnLeft {
-                        keysPanel
-                        Rectangle()
-                            .fill(Color.adaptiveStroke(normal: 0.14, high: 0.26))
-                            .frame(width: 1)
-                            .padding(.vertical, 10)
-                            .padding(.trailing, 8)
-                    }
-                    bar
-                    if panel == .keys && host.dockOnLeft {
-                        Rectangle()
-                            .fill(Color.adaptiveStroke(normal: 0.14, high: 0.26))
-                            .frame(width: 1)
-                            .padding(.vertical, 10)
-                            .padding(.leading, 8)
-                        keysPanel
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity,
-                       alignment: host.dockOnLeft ? .topLeading : .topTrailing)
-            } else {
-                // 竖屏：Dock 横条贴底，键位面板向上翻出来
-                VStack(spacing: 0) {
-                    if panel == .keys {
-                        keysPanel
-                        Rectangle()
-                            .fill(Color.adaptiveStroke(normal: 0.14, high: 0.26))
-                            .frame(height: 1)
-                            .padding(.horizontal, 10)
-                            .padding(.bottom, 8)
-                    }
-                    bar
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-            }
-        }
+        bar
+            .frame(maxWidth: .infinity, maxHeight: .infinity,
+                   alignment: vertical ? (host.dockOnLeft ? .topLeading : .topTrailing) : .bottom)
     }
 
     // MARK: 配置同步
@@ -598,9 +592,10 @@ struct SessionDock: View {
         items = DockStore.load(os: os)
     }
 
-    private func commit(_ list: [DockItem]) {
-        items = list
-        DockStore.save(list)
+    /// 宿主令牌变了 = 功能面板的快捷键页动过列表：重新读偏好，条上按钮立刻跟着变
+    private func reloadFromStore() {
+        syncedOs = session.os
+        items = DockStore.load(os: session.os)
     }
 
     // MARK: Dock 条
@@ -640,26 +635,118 @@ struct SessionDock: View {
     }
 
     /// 键位区 / 应用库区：同一块地方，点「应用」就地换成图标，高度（宽度）一点都不变
+    ///
+    /// 这里不用 `ScrollView`：这排每颗格子上都挂着「长按 → 拖」的换位手势，`ScrollView`
+    /// 一旦发现内容里有手势参与者，它自己的 pan 就抢不到触摸 —— 上一版正是这样，点、长按、
+    /// 拖动都正常，唯独横竖两个方向都滑不动。所以滚动自己画：一根自己的 `DragGesture`
+    /// 推动 `offset`，触摸只经过自己这两套手势，没有第三方来抢。
     private var scrollArea: some View {
-        ScrollView(vertical ? .vertical : .horizontal, showsIndicators: false) {
+        GeometryReader { g in
+            let viewport = vertical ? g.size.height : g.size.width
             Group {
-                // 用 Lazy 容器：应用库里可能有上百格，非 Lazy 会让每一格同时 `onAppear`，
-                // 一展开面板就把几百个图标请求一口气甩给被控端，对方来不及回，界面就整排空块。
-                // 换成 Lazy 之后只有真正滚进视野的格子才去要图标（每格自己 `onAppear` 里发）
                 if vertical {
-                    LazyVStack(spacing: Self.stripGap) { stripContent }
+                    VStack(spacing: Self.stripGap) { stripContent }
                 } else {
-                    LazyHStack(spacing: Self.stripGap) { stripContent }
+                    HStack(spacing: Self.stripGap) { stripContent }
                 }
             }
             .padding(3)
+            // 整条内容都算「可摸」：格子之间那 8pt 缝、两端的渐隐都是透明的，
+            // 手指落在缝上原先不算落在内容上，滑动起不来 —— 一按就得先滑到图标上
+            .contentShape(Rectangle())
+            .background {
+                // 量这一排到底有多长：能滚多远 = 它减掉眼睛看得见的那一段
+                GeometryReader { cg in
+                    Color.clear
+                        .onAppear {
+                            syncLengths(content: vertical ? cg.size.height : cg.size.width,
+                                        viewport: viewport)
+                        }
+                        .onChange(of: cg.size) { _, size in
+                            syncLengths(content: vertical ? size.height : size.width,
+                                        viewport: viewport)
+                        }
+                }
+            }
+            .offset(x: vertical ? 0 : -scrollOffset, y: vertical ? -scrollOffset : 0)
+            .onChange(of: viewport) { _, v in syncLengths(content: contentLength, viewport: v) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .frame(width: vertical ? 38 : nil, height: vertical ? nil : 38)
-        // 拖着格子换位时这排不许同时滚（两边一起动，手指位置和格子位置就对不上了）
-        .scrollDisabled(dragItem != nil)
-        .defaultScrollAnchor(ProcessInfo.processInfo.environment["QHAND_DOCK_SCROLL_END"] != nil ? .trailing : .topLeading)
-        // 上一行是调试用：设了 `QHAND_DOCK_SCROLL_END` 就把键位区直接滑到末尾，方便截图核对
+        // 滑出去的那截自己裁：以前这一步是 `ScrollView` 做的
+        .clipped()
+        // 整条都归这根手势管：位移超过 8 才开始滚 —— 轻点、长按都还在格子上，不会被它抢走
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 8, coordinateSpace: .named(Self.tipSpace))
+                .onChanged { v in
+                    // 正在拖着换位：这时手指的意思不是「滚」，两件事不能一起做
+                    guard dragItem == nil else { return }
+                    // 每挪一帧就把屏蔽推后：抬手那一刻由 `recentlyScrolled` 判「这是滑到这儿，
+                    // 不是按它」—— 点击判定与抬手同时发生，只能靠这个时刻兜住
+                    scrollBlockedUntil = Date().addingTimeInterval(0.2)
+                    if scrollBase == nil { scrollBase = scrollOffset }
+                    let moved = vertical ? v.translation.height : v.translation.width
+                    let raw = (scrollBase ?? 0) - moved
+                    // 拖出两头之外不再硬停：按橡皮筋让出去一小截（越拖越涩），手指摸得出「到头了」
+                    scrollOffset = rubberBand(raw)
+                    let atEdge = raw < -0.5 || raw > maxScroll + 0.5
+                    if atEdge != hittingEdge {
+                        hittingEdge = atEdge
+                        // 刚顶上去那一下震：提示「已经到底，后面没有了」
+                        if atEdge { DockHaptic.edge() }
+                    }
+                }
+                .onEnded { v in
+                    let base = scrollBase ?? scrollOffset
+                    scrollBase = nil
+                    guard dragItem == nil else { return }
+                    hittingEdge = false
+                    scrollBlockedUntil = Date().addingTimeInterval(0.2)
+                    // 顶在两头之外：弹回边界，弹性收尾 —— 和系统滚动撞到头的反馈同一套感觉
+                    if scrollOffset < 0 || scrollOffset > maxScroll {
+                        let home = min(max(0, scrollOffset), maxScroll)
+                        scrollBlockedUntil = Date().addingTimeInterval(Self.glideDuration)
+                        withAnimation(.spring(response: 0.36, dampingFraction: 0.7)) {
+                            scrollOffset = home
+                        }
+                        return
+                    }
+                    // 惯性：系统已经算好了这一甩该停在哪，按它滑过去，再用减速曲线收尾。
+                    // 自己攒速度逐帧衰减也行，但 `predictedEndTranslation` 就是系统给的那套，
+                    // 手感本来就一致，还省得维护
+                    let predicted = vertical ? v.predictedEndTranslation.height
+                                            : v.predictedEndTranslation.width
+                    let target = min(max(0, base - predicted), maxScroll)
+                    guard abs(target - scrollOffset) > 1 else { return }
+                    // 滑行期间还在动：这半秒里抬手同样不算点击
+                    scrollBlockedUntil = Date().addingTimeInterval(Self.glideDuration + 0.2)
+                    withAnimation(.timingCurve(0.16, 0.84, 0.22, 1.0, duration: Self.glideDuration)) {
+                        scrollOffset = target
+                    }
+                }
+        )
+        // 每跨过一档轻震一下：手感对齐时钟里拨计时器那种滚轮（一格一记，不停不响）
+        .onChange(of: scrollOffset) { _, _ in
+            // 拖着格子时排面是被拖动带着滚的，不是用户在滑：这时不该响
+            guard dragItem == nil else { return }
+            // 按夹回来的位置算档：越界那几十点不该再多震一记
+            let shown = min(max(0, scrollOffset), maxScroll)
+            let notch = Int((shown / Self.tickStep).rounded())
+            guard notch != lastNotch else { return }
+            lastNotch = notch
+            DockHaptic.tick()
+        }
+        // 手势收尾（含被打断）：放大着的那颗跟着复原，别让它一直悬在那儿
+        .onChange(of: reordering) { _, active in
+            if !active {
+                // 手势被系统抢走（比如拖到屏幕边缘触发了系统的边缘手势）时 `onEnded` 不会来：
+                // 已经算出来的落点照落一次，别让用户白拖一趟
+                if dragItem != nil { applyDrag() }
+                dragItem = nil
+                dragShift = 0
+                dragTarget = dragFrom
+            }
+        }
         .mask {
             // 两边收一下边：滑动时不要贴着圆角被裁成半截
             if vertical {
@@ -682,6 +769,38 @@ struct SessionDock: View {
         }
     }
 
+    /// 这一排最多能滚多远：排面比看得见的那一段还短，就一点都不能滚
+    private var maxScroll: CGFloat { max(0, contentLength - viewportLength) }
+
+    /// 橡皮筋：拖到两头之外时只让出去一小截，而且越拖越涩
+    ///
+    /// 系统的口径是「越界越多、让得越少，最多让出可见长度的一小部分」；这里用 0.45 的阻尼
+    /// 加 36pt 上限 —— Dock 只有 44 厚，让太多就把整条格子推没了，看着像 Bug
+    private func rubberBand(_ raw: CGFloat) -> CGFloat {
+        if raw < 0 { return -rubber(-raw) }
+        if raw > maxScroll { return maxScroll + rubber(raw - maxScroll) }
+        return raw
+    }
+
+    private func rubber(_ over: CGFloat) -> CGFloat {
+        min(36, over * 0.45)
+    }
+
+    /// 量到新的排面长度 / 可见长度就收一下口：换了横竖、加了删了格子，原来的位移可能已经越界
+    private func syncLengths(content: CGFloat, viewport: CGFloat) {
+        contentLength = content
+        viewportLength = viewport
+        let far = max(0, content - viewport)
+        if scrollEndPending {
+            scrollEndPending = false
+            scrollOffset = far
+            return
+        }
+        scrollOffset = min(max(0, scrollOffset), far)
+        // 收口是布局自己动的手，不该响：把档位一并记上，免得下一次真滑先补一记
+        lastNotch = Int((scrollOffset / Self.tickStep).rounded())
+    }
+
     @ViewBuilder
     private var stripContent: some View {
         ForEach(items) { item in
@@ -689,6 +808,11 @@ struct SessionDock: View {
                 // 正在被拖的那一颗微微放大、抬到最上层：一排格子长得差不多，没个标记看不出在拖谁
                 .scaleEffect(dragItem == item ? 1.14 : 1)
                 .zIndex(dragItem == item ? 2 : 0)
+                // 拖动中：被拖的那颗跟手走，其它格子让位挪一格。
+                // 被拖那颗不能带动画（要跟手），让位那几格要带动画（才像「让」出来）
+                .offset(dragOffset(of: item))
+                .animation(dragItem == nil || dragItem == item ? nil : .easeOut(duration: 0.16),
+                           value: dragTarget)
                 .simultaneousGesture(reorderGesture(item))
                 .animation(.easeOut(duration: 0.14), value: dragItem == item)
                 // 记下这颗在哪：点完之后气泡要贴着它浮出来
@@ -710,57 +834,126 @@ struct SessionDock: View {
     /// 为什么是「长按 + 拖」而不是直接拖：这排格子外面是 ScrollView，直接拖会被滚动抢走；
     /// 长按成立之后手势才归这里。跨过一整格才换一位，换位时其余格子跟着让位
     private func reorderGesture(_ item: DockItem) -> some Gesture {
-        LongPressGesture(minimumDuration: 0.45)
+        LongPressGesture(minimumDuration: Self.reorderHold)
             .sequenced(before: DragGesture(minimumDistance: 0))
+            .updating($reordering) { value, state, _ in
+                if case .second(true, _) = value { state = true }
+            }
             .onChanged { value in
-                guard case let .second(true, dragValue) = value, let drag = dragValue else { return }
+                // 长按刚好到点时值是 `.second(true, nil)`（手指还按着、还没划）：这一刻就认下是哪一颗，
+                // 顺手震一下 —— 不用等手指动起来才知道「可以拖了」
+                guard case let .second(true, dragValue) = value else { return }
                 if dragItem == nil {
                     dragItem = item
                     dragFrom = items.firstIndex(of: item) ?? 0
+                    dragTarget = dragFrom
+                    dragShift = 0
+                    dragScrollBase = scrollOffset
                     suppressTap = true
                     dragMovedFar = false
-                    DockHaptic.tap()
+                    // 强震动：隔着手指也要能摸出「现在可以拖了」
+                    DockHaptic.hold()
                 }
+                guard let drag = dragValue else { return }
                 let moved = vertical ? drag.translation.height : drag.translation.width
                 if abs(moved) >= Self.reorderSlop { dragMovedFar = true }
+                // 只记「拖到第几位 + 跟手位移」：顺序留到松手再动，见 `dragTarget` 的说明
+                dragShift = moved
                 let steps = Int((moved / Self.reorderStep).rounded())
-                let target = max(0, min(items.count - 1, dragFrom + steps))
-                guard let current = items.firstIndex(of: item), current != target else { return }
-                withAnimation(.easeOut(duration: 0.16)) {
-                    items.move(fromOffsets: IndexSet(integer: current),
-                               toOffset: target > current ? target + 1 : target)
-                }
-                // 每跨一格就写回一次：拖到一半手指被系统打断（比如同时来了个系统手势）时，
-                // 已经换过的顺序也已经落盘，不会出现「屏幕上换了、退出又弹回去」
-                DockStore.save(items)
+                dragTarget = max(0, min(items.count - 1, dragFrom + steps))
+                followDrag(moved)
             }
             .onEnded { value in
                 // 长按成立、但一次也没拖开 → 还是「长按进键位面板」那条老路
                 if case .second(true, .some) = value, dragMovedFar {
-                    // 拖到位置了：写回偏好，下次进来还是这个顺序
-                    DockStore.save(items)
+                    applyDrag()
                     DockHaptic.tap()
                     dragMovedFar = false
                 } else {
-                    // 长按了没动：进键位面板（加 / 拿掉哪颗）
-                    toggle(.keys)
+                    // 长按了没动：开功能面板并直达快捷键页（加 / 拿掉哪颗）
+                    DockHaptic.tap()
+                    actions.dockKeys()
                 }
                 dragItem = nil
+                dragShift = 0
+                dragTarget = dragFrom
                 // 这次抬手已经用掉了：稍等再放开点击，免得更外一层 Button 把它当成一次点击又执行一遍
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { suppressTap = false }
             }
     }
 
+    /// 松手落位：把被拖的那一颗一次挪到 `dragTarget`，写回偏好
+    ///
+    /// 拖动途中一格都不挪（否则手势会被重挂、拖两格就断），所以这里必须把「跟手位移」
+    /// 和「让位平移」一起收回来，落位才不会有一下跳动
+    private func applyDrag() {
+        guard dragItem != nil else { return }
+        if dragTarget != dragFrom, items.indices.contains(dragFrom) {
+            withAnimation(.easeOut(duration: 0.2)) {
+                items.move(fromOffsets: IndexSet(integer: dragFrom),
+                           toOffset: dragTarget > dragFrom ? dragTarget + 1 : dragTarget)
+                // 落位和「清掉跟手位移 / 让位」放在同一段动画里：分开做的话
+                // offset 会先瞬间归零，看着像跳了一下
+                dragItem = nil
+                dragShift = 0
+            }
+            // 写回偏好：下次进来还是这个顺序
+            DockStore.save(items)
+        } else {
+            dragItem = nil
+            dragShift = 0
+        }
+        dragTarget = dragFrom
+    }
+
+    /// 拖动途中这一格该偏多少：被拖的那颗跟手，其余格子按「让位」站到各自的新位置
+    private func dragOffset(of item: DockItem) -> CGSize {
+        guard dragItem != nil else { return .zero }
+        let d: CGFloat
+        if dragItem == item {
+            // 扣掉自动滚动带走的位移：排面滚了，手指还在原处，被拖那颗不该跟着滚走
+            d = dragShift - (scrollOffset - dragScrollBase)
+        } else {
+            d = shiftWhileDragging(item)
+        }
+        return vertical ? CGSize(width: 0, height: d) : CGSize(width: d, height: 0)
+    }
+
+    /// 拖动时排面自己跟着滚：手指拖到看不见的那几格，条就滚过去
+    ///
+    /// 只靠手指位移是拖不到末尾的 —— 一屏装得下七八格，而这排格子可能有二十来颗。
+    /// 「手指现在拖到内容里的哪个位置」= 起点那一格的位置 + 位移，它一越过可视区就把滚动跟上，
+    /// 上下限就是排面两端，所以手指不松就能一直拖到第一颗或最后一颗
+    private func followDrag(_ moved: CGFloat) {
+        // 边距只留 4：格子本来就贴在可视区边上时不该被「滚一下」，只有真拖出去才滚
+        let edge: CGFloat = 4
+        let pos = CGFloat(dragFrom) * Self.reorderStep + moved
+        var next = scrollOffset
+        if pos < scrollOffset + edge { next = pos - edge }
+        else if pos > scrollOffset + viewportLength - edge { next = pos - viewportLength + edge }
+        next = min(max(0, next), maxScroll)
+        if abs(next - scrollOffset) > 0.5 { scrollOffset = next }
+    }
+
+    /// 让位：从 `dragFrom` 往 `dragTarget` 拖的时候，中间那几格统一挪开一格
+    private func shiftWhileDragging(_ item: DockItem) -> CGFloat {
+        guard dragItem != nil, dragItem != item,
+              let i = items.firstIndex(of: item) else { return 0 }
+        if dragFrom < dragTarget, i > dragFrom, i <= dragTarget { return -Self.reorderStep }
+        if dragFrom > dragTarget, i >= dragTarget, i < dragFrom { return Self.reorderStep }
+        return 0
+    }
+
     /// 键位区最后那一颗「+」：外观和键位同一套尺寸，点开 / 收起键位面板
     private var inlinePlus: some View {
         Button {
-            let text = L.t(panel == .keys ? "dock_tip_keys_close" : "dock_tip_keys_open")
-            toggle(.keys)
-            showTip(text, of: Self.inlineTipID)
+            guard !recentlyScrolled else { return }
+            // 「＋」不再翻自己的面板：直接开功能面板、落在快捷键页
+            actions.dockKeys()
         } label: {
             Image(systemName: "plus")
                 .scaledFont(size: 18, weight: .semibold)
-                .foregroundStyle(panel == .keys ? Theme.accentText : .white)
+                .foregroundStyle(.white)
                 .frame(minWidth: Self.cell, minHeight: Self.cell)
         }
         .buttonStyle(DockPressStyle())
@@ -773,10 +966,6 @@ struct SessionDock: View {
             }
         }
         .accessibilityLabel(L.t("dock_keys_title"))
-    }
-
-    private func toggle(_ p: Panel) {
-        panel = panel == p ? .none : p
     }
 
     @ViewBuilder
@@ -874,7 +1063,7 @@ struct SessionDock: View {
         let usable = isAvailable(a)
         let ordinal = a == .display ? displayOrdinal : nil
         return Button {
-            guard usable, !suppressTap else { return }
+            guard usable, !suppressTap, !recentlyScrolled else { return }
             // 目标状态要在按下去**之前**算：麦克风、防窥这类要等对方回话才真的变，
             // 点完回头读状态会读到旧值，气泡就把「正在开」报成「已关」
             let target = targetOn(a)
@@ -906,7 +1095,7 @@ struct SessionDock: View {
         // 只读会话里这些键一颗也发不出去：整排一起暗下来，别让人以为按了会有反应
         let usable = !session.viewOnly
         return Button {
-            guard usable, !suppressTap else { return }
+            guard usable, !suppressTap, !recentlyScrolled else { return }
             send(k)
             showTip(k.label(os: session.os), of: DockItem.key(k).id)
         } label: {
@@ -1021,156 +1210,6 @@ struct SessionDock: View {
 
     // MARK: 键位面板（自定义）
 
-    private var keysPanel: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Text(L.t("dock_keys_title"))
-                    .scaledFont(size: 13, weight: .semibold)
-                    .foregroundStyle(Theme.sub)
-                Text(L.t("dock_keys_hint"))
-                    .scaledFont(size: 11)
-                    .foregroundStyle(Theme.faint)
-                    .lineLimit(1)
-                Spacer()
-                // 右上角一个叉：不用再跑回 Dock 上找回那颗「＋」才能收起面板。
-                // 外观跟功能面板导航栏那颗一致：30pt 圆 + 一层玻璃底（`.orbGlass` 同一个入口），
-                // 按下走 Dock 的同一个按压样式（白色浮层 + 缩放 + 触感）
-                Button {
-                    DockHaptic.tap()
-                    toggle(.keys)
-                } label: {
-                    Image(systemName: "xmark")
-                        .scaledFont(size: 13, weight: .semibold)
-                        .foregroundStyle(.white)
-                        .frame(width: 30, height: 30)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(DockPressStyle(radius: 15))
-                .orbGlass(Circle())
-                .accessibilityLabel(L.t("close"))
-            }
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    // 功能键：Qhand 自己的动作，点一下加上 / 再点一下拿掉
-                    Text(L.t("dock_func_keys"))
-                        .scaledFont(size: 11, weight: .semibold)
-                        .foregroundStyle(Theme.faint)
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 6) {
-                        ForEach(DockAction.allCases) { a in actionChip(a) }
-                    }
-                    // 实时信息：帧率、延时，和功能键一样点一下加上
-                    Text(L.t("dock_live_keys"))
-                        .scaledFont(size: 11, weight: .semibold)
-                        .foregroundStyle(Theme.faint)
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 6) {
-                        ForEach(DockMetric.allCases) { m in metricChip(m) }
-                    }
-                    // 对方系统的组合键：常用那几个，需要时自己加
-                    Text(L.t("dock_keys_system"))
-                        .scaledFont(size: 11, weight: .semibold)
-                        .foregroundStyle(Theme.faint)
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 6) {
-                        ForEach(DockPalette.keys(os: session.os)) { k in keyChip(k) }
-                    }
-                    // 恢复默认从标题栏挪到最底部：原来紧贴右上角那颗叉，手指收起面板时容易连着点到。
-                    // 现在要滑到底才够得着，中间隔一条细线，按下去才浮一层白（不加常驻底）
-                    VStack(spacing: 0) {
-                        Rectangle()
-                            .fill(Theme.faint.opacity(0.25))
-                            .frame(height: 1)
-                        Button {
-                            commit(DockItem.defaults(os: session.os))
-                        } label: {
-                            Text(L.t("dock_keys_reset"))
-                                .scaledFont(size: 12, weight: .medium)
-                                .foregroundStyle(Theme.sub)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 9)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(DockPressStyle(radius: 11))
-                        .accessibilityLabel(L.t("dock_keys_reset"))
-                    }
-                    .padding(.top, 6)
-                }
-                .padding(.horizontal, 4)
-                .padding(.bottom, 4)
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.top, 12)
-        .padding(.bottom, 4)
-        .frame(width: vertical ? Self.panelWidth : nil, height: vertical ? nil : Self.panelHeight)
-    }
-
-    /// 实时信息的格子：加着就亮，点一下加 / 再点一下拿掉
-    private func metricChip(_ m: DockMetric) -> some View {
-        let added = items.contains(.metric(m))
-        return Button {
-            toggleItem(.metric(m))
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: m.icon)
-                    .scaledFont(size: 12, weight: .semibold)
-                Text(m.title)
-                    .scaledFont(size: 12, weight: .semibold)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
-            }
-            .foregroundStyle(added ? Theme.accentText : .white)
-            .frame(maxWidth: .infinity, minHeight: 40)
-        }
-        .buttonStyle(DockPressStyle(radius: 11))
-        .accessibilityLabel(m.title)
-    }
-
-    private func actionChip(_ a: DockAction) -> some View {
-        let added = items.contains(.action(a))
-        let usable = isAvailable(a)
-        return Button {
-            guard usable else { return }
-            toggleItem(.action(a))
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: a.icon(os: session.os, soundOn: session.audioOn, micOn: session.micOn,
-                                         privacyOn: session.privacyState?.active ?? false))
-                    .scaledFont(size: 12, weight: .semibold)
-                Text(a.title(os: session.os))
-                    .scaledFont(size: 12, weight: .semibold)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
-            }
-            .foregroundStyle(!usable ? Theme.faint : (added ? Theme.accentText : .white))
-            .frame(maxWidth: .infinity, minHeight: 40)
-        }
-        .buttonStyle(DockPressStyle(radius: 11))
-        .accessibilityLabel(a.title(os: session.os))
-    }
-
-    private func keyChip(_ k: DockKey) -> some View {
-        let added = items.contains(.key(k))
-        return Button {
-            toggleItem(.key(k))
-        } label: {
-            Text(k.label(os: session.os))
-                .scaledFont(size: 14, weight: .semibold)
-                .foregroundStyle(added ? Theme.accentText : .white)
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
-                .frame(maxWidth: .infinity, minHeight: 40)
-        }
-        .buttonStyle(DockPressStyle(radius: 11))
-        .accessibilityLabel(k.label(os: session.os))
-    }
-
-    private func toggleItem(_ item: DockItem) {
-        if items.contains(item) {
-            commit(items.filter { $0 != item })
-        } else {
-            commit(items + [item])
-        }
-    }
 }
 
 /// Dock 的按压触感：整排按钮（含键位面板里的小格子）共用一支轻触发生器
@@ -1179,11 +1218,47 @@ struct SessionDock: View {
 /// 第一次按常常没感觉；常驻这支在按下前 `prepare()`，下一次按就能立刻响（真机才响，模拟器无感）
 enum DockHaptic {
     private static let light = UIImpactFeedbackGenerator(style: .light)
+    /// 长按到点用的那支：重冲击，跟按按钮的轻触分开两支发生器，互不冲淡
+    private static let heavy = UIImpactFeedbackGenerator(style: .heavy)
+    /// 滑动时一格一记：这就是时钟里拨计时器用的那一档（`UISelectionFeedbackGenerator`）
+    private static let selection = UISelectionFeedbackGenerator()
+    /// 滑到两头那一下：比 `light` 硬、比 `heavy` 轻，短促一记
+    private static let rigid = UIImpactFeedbackGenerator(style: .rigid)
 
     /// 按钮按下去那一下：轻、短，只用来确认「点到了」
     static func tap() {
         light.prepare()
         light.impactOccurred(intensity: 0.75)
+    }
+
+    /// 手指在 Dock 上滑过一格：**跟时钟里拨计时器一样**，一格一记轻响
+    ///
+    /// 用 `selection` 这一档而不是冲击：它天生就是「选择发生变化」，轻、短、密，
+    /// 连着滑过十几格也不会吵；响完立刻 `prepare()`，下一格不用等 Taptic Engine 起来
+    static func tick() {
+        selection.selectionChanged()
+        selection.prepare()
+    }
+
+    /// 滑到这一排的两头了：硬一点的短促一记 —— 意思是「到头了，后面没有了」
+    ///
+    /// 只在手指刚顶上去那一刻响，一直顶住不再连响（见 `hittingEdge`）
+    static func edge() {
+        rigid.prepare()
+        rigid.impactOccurred(intensity: 0.85)
+    }
+
+    /// 长按满一秒、可以拖了：重冲击满强度，再补一记短促的
+    ///
+    /// `light` 那档在 Dock 上贴着手掌根根本摸不出来 —— 这一下要让人不用看屏幕就知道
+    /// 「门槛到了、可以拖」。两记之间隔 0.11 秒，是「可以了」的节奏，不是连续嗡嗡
+    static func hold() {
+        heavy.prepare()
+        heavy.impactOccurred(intensity: 1.0)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.11) {
+            heavy.prepare()
+            heavy.impactOccurred(intensity: 0.9)
+        }
     }
 }
 
@@ -1336,6 +1411,9 @@ struct SessionStatusRail: View {
         .orbGlass(Capsule())
     }
 
+    /// 三颗格子的墨色跟右侧功能 Dock 同一档：正常内容是白字（Dock 上的按钮也是 `.white`），
+    /// 只有「不对」的档（低电、低帧、高延迟）转告警色、还没拿到数据时转淡色。
+    /// 这两档留着颜色是有信息的，不是装饰：扫一眼就能看出哪一格不正常
     @ViewBuilder
     private func cell(_ item: Item) -> some View {
         switch item {
@@ -1349,7 +1427,7 @@ struct SessionStatusRail: View {
             Image(systemName: bad ? "wifi.exclamationmark" : "wifi")
                 .scaledFont(size: 14, weight: .semibold)
                 .frame(minWidth: 30, minHeight: 28)
-                .foregroundStyle(session.stats == nil ? Theme.faint : (bad ? Theme.warn : Theme.accentText))
+                .foregroundStyle(session.stats == nil ? Theme.faint : (bad ? Theme.warn : .white))
         case .clock:
             // 秒级刷新：分钟跳的时候不用重新 layout 整条，只有这一格自己变
             TimelineView(.periodic(from: .now, by: 1)) { ctx in
@@ -1359,7 +1437,7 @@ struct SessionStatusRail: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
                     .frame(width: 32)
-                    .foregroundStyle(Theme.accentText)
+                    .foregroundStyle(.white)
             }
             .frame(minWidth: 30, minHeight: 28)
         case .battery:
@@ -1374,10 +1452,10 @@ struct SessionStatusRail: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.55)
                     .frame(width: 26)
-                    .foregroundStyle(low ? Theme.warn : Theme.accentText)
+                    .foregroundStyle(low ? Theme.warn : .white)
                 Text("%")
                     .scaledFont(size: 13, weight: .semibold)
-                    .foregroundStyle(Theme.accentText.opacity(0.75))
+                    .foregroundStyle(.white.opacity(0.75))
             }
             .frame(minWidth: 30, minHeight: 28)
         case .fps:
@@ -1390,10 +1468,10 @@ struct SessionStatusRail: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.55)
                     .frame(width: 26)
-                    .foregroundStyle(low ? Theme.warn : Theme.accentText)
+                    .foregroundStyle(low ? Theme.warn : .white)
                 Text("fps")
                     .scaledFont(size: 12, weight: .medium)
-                    .foregroundStyle(Theme.accentText.opacity(0.65))
+                    .foregroundStyle(.white.opacity(0.65))
             }
             .frame(minWidth: 30, minHeight: 28)
         case .rtt:
@@ -1406,10 +1484,10 @@ struct SessionStatusRail: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.55)
                     .frame(width: 26)
-                    .foregroundStyle(high ? Theme.warn : Theme.accentText)
+                    .foregroundStyle(high ? Theme.warn : .white)
                 Text("ms")
                     .scaledFont(size: 12, weight: .medium)
-                    .foregroundStyle(Theme.accentText.opacity(0.65))
+                    .foregroundStyle(.white.opacity(0.65))
             }
             .frame(minWidth: 30, minHeight: 28)
         case .bitrate:
@@ -1425,13 +1503,13 @@ struct SessionStatusRail: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.55)
                     .frame(width: 26)
-                    .foregroundStyle(Theme.accentText)
+                    .foregroundStyle(.white)
                 Text(shown.unit)
                     .scaledFont(size: 10, weight: .medium)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
                     .frame(width: 30)
-                    .foregroundStyle(Theme.accentText.opacity(0.65))
+                    .foregroundStyle(.white.opacity(0.65))
             }
             .frame(minWidth: 30, minHeight: 28)
         }

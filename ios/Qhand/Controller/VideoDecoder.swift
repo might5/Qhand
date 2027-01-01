@@ -70,6 +70,11 @@ final class VideoDecoder {
     /// 画面其实在正常刷新，但首帧回调再也不会触发，界面就一直停在「正在等待画面…」。
     private var framesOnLayer = 0
     var onFirstFrame: (() -> Void)?
+    /// 真正解出来的一帧有多大（像素）：界面按它摆画面，而不是按被控端**上报**的尺寸摆。
+    /// 两者会错开一小截 —— 被控端换方向时先报新尺寸、画面还在传旧尺寸的帧，
+    /// 按上报值摆就把旧帧拉成新比例，屏幕上看就是「撕裂」。只在尺寸变化时回调一次（主线程）
+    var onFrameSize: ((CGSize) -> Void)?
+    private var frameSizeCache: CGSize?
     /// 画面平均色（R/G/B，0…1）。会话页拿它铺状态栏和 Dock 背后的环境底色，
     /// 这样那两条不再是死黑；限流到 0.5 秒最多一次，界面自己做过渡
     var onAmbient: ((CGFloat, CGFloat, CGFloat) -> Void)?
@@ -98,6 +103,8 @@ final class VideoDecoder {
             self.layer = l
             // 换了显示层就重新数首帧：复用仍然连着的会话、再进来时也能再报一次「画面来了」
             self.framesOnLayer = 0
+            // 帧尺寸也重新报一次：复用会话换到另一台设备时，不能沿用上一台的画面比例
+            self.frameSizeCache = nil
             self.dropPending()
             self.releaseSession()
             self.needKey = true
@@ -339,6 +346,7 @@ final class VideoDecoder {
     /// 解出来的画面交给显示层（立即显示；音画同步时最多再等 50 ms）
     private func show(_ image: CVImageBuffer, pts: Int64) {
         guard let layer else { return }
+        noteFrameSize(image)
         sampleAmbient(image)
         if imageFormat == nil || !CMVideoFormatDescriptionMatchesImageBuffer(imageFormat!, imageBuffer: image) {
             var f: CMVideoFormatDescription?
@@ -370,6 +378,15 @@ final class VideoDecoder {
             }
         }
         enqueue()
+    }
+
+    /// 记一帧画面的真实像素尺寸：变了才回主线程报一次。
+    /// 只在解码队列里读写 `frameSizeCache`，界面拿到的永远是通过主线程回调传出去的那一份
+    private func noteFrameSize(_ image: CVImageBuffer) {
+        let size = CGSize(width: CVPixelBufferGetWidth(image), height: CVPixelBufferGetHeight(image))
+        guard size.width >= 2, size.height >= 2, size != frameSizeCache else { return }
+        frameSizeCache = size
+        DispatchQueue.main.async { [weak self] in self?.onFrameSize?(size) }
     }
 
     /// 一帧画面的平均色：缩到 1×1 求平均（`CIAreaAverage`），几百微秒的事

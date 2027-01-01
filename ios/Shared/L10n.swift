@@ -248,7 +248,7 @@ enum L {
         "hide_keyboard": "收起键盘", "display_n": "显示器 %d", "display_primary": "主显示器",
         // 底部 Dock（快捷键 + 应用资源库）
         "menu_keys_shared": "对方系统的快捷键，点一下直接发过去",
-        "dock_keys_title": "Dock 键位", "dock_keys_hint": "点一下加上，再点一下拿掉",
+        "dock_keys_title": "Dock 键位",
         "dock_func_keys": "功能键", "dock_keys_system": "对方系统的快捷键",
         "dock_live_keys": "实时信息", "dock_metric_live": "帧率 · 延时",
         "dock_keys_reset": "恢复默认", "dock_keys_empty": "还没有键，从下面挑一个加上",
@@ -544,7 +544,7 @@ enum L {
         "hide_keyboard": "Hide keyboard", "display_n": "Display %d", "display_primary": "Main display",
         // Bottom dock (shortcut keys + app library)
         "menu_keys_shared": "Keyboard shortcuts of the remote system — tap to send one",
-        "dock_keys_title": "Dock keys", "dock_keys_hint": "Tap to add, tap again to remove",
+        "dock_keys_title": "Dock keys",
         "dock_func_keys": "Actions", "dock_keys_system": "Remote system shortcuts",
         "dock_live_keys": "Live info", "dock_metric_live": "FPS · Latency",
         "dock_keys_reset": "Reset", "dock_keys_empty": "No keys yet — pick one below",

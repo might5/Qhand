@@ -863,7 +863,7 @@ test("防窥：对方明说没开 / 开不了就立刻散场，压根不支持�
   assert.equal(s.turning, false, "一直不说就不能白等：过场照常散");
 });
 
-test("防窥开起来那一下正好在换屏：Windows 上也不能散在「真实屏没了、防窥的屏还没来」的空档里", () => {
+test("防窥开起来那一下正好在换屏：换尺寸的过场还盖着，不会散在「真实屏没了、防窥的屏还没来」的空档里", () => {
   const h = sessionHarness();
   const s = h.session;
   s.privacyWanted = true;
@@ -871,11 +871,14 @@ test("防窥开起来那一下正好在换屏：Windows 上也不能散在「真
   Object.assign(s, { state: "live", hostPlatform: "windows", hostOs: "Windows", painted: true, firstStable: true });
   s.onEvent({ type: "privacy", state: "on", detail: null });
   assert.equal(s.turning, true, "开起来了：等防窥那块屏画上屏");
-  // 换屏顺带把尺寸也变了（Windows 上换尺寸本来不盖过场）
+  const settle = h.timers.at(-1)!;
+  // 换屏顺带把尺寸也变了：换尺寸一律盖着（各端一个口径，以前 Windows 是例外）
   s.resizing = true;
-  assert.equal(s.turning, true, "这一下例外：宁可按换尺寸的规矩走，也不能露出空档");
-  h.timers.at(-1)!();
-  assert.equal(s.turning, false, "画上屏、稳住了才散");
+  assert.equal(s.turning, true, "换尺寸期间盖着，宁可按换尺寸的规矩走，也不能露出空档");
+  settle();
+  assert.equal(s.turning, true, "防窥的屏稳住了，可换尺寸还没做完：继续盖着");
+  s.resizing = false;
+  assert.equal(s.turning, false, "换尺寸做完、防窥的屏也稳住了才散");
 });
 
 test("连接时没要防窥（或者连上之后才自己点开开关）：过场不受防窥影响", () => {
@@ -994,6 +997,48 @@ test("换尺寸的过场等被控端那块屏真的换好才散：Windows 上不
   assert.equal(h.delays.at(-1), 450, "实际生效之后再等 450ms 让显存里那帧换成新桌面");
   h.timers.at(-1)?.();
   assert.equal(s.resizing, false, "两样都到齐、余量也给过了才散");
+});
+
+test("对方一点动静都没有就早退：换尺寸挂上后没有任何新帧、屏也没换，就把画面放出来", () => {
+  const h = sessionHarness(undefined, { clock: true });
+  const s = h.session;
+  const win: any = { innerWidth: 1440, innerHeight: 900, devicePixelRatio: 1 };
+  Object.assign(s, {
+    sid: 7, hostPlatform: "mac", hostOs: "macOS", state: "live",
+    painted: true, firstStable: true,
+    hostEl: { ownerDocument: { defaultView: win } },
+    displays: [{ index: 0, name: "built-in", x: 0, y: 0, width: 1440, height: 900, primary: true }],
+    shown: [0], currentDisplay: 0,
+  });
+  Object.assign(h.store, { adaptiveRes: true, adaptiveMode: "auto" });
+  Object.assign(win, { innerWidth: 1000, innerHeight: 700 });
+  s.pushViewport(true, s.resizeHintNeeded());
+  assert.equal(s.resizing, true, "过场照常挂上");
+  // 一直没动静的止损排在最后（见 RESIZE_IDLE_MS）：和 iOS 的 turnIdleGiveUp 一个口径
+  assert.equal(h.delays.at(-1), 900, "挂上过场就排一个「一直没动静」的止损");
+  h.timers.at(-1)!();
+  assert.equal(s.resizing, false, "对方根本不重建这块屏：别糊着让用户干等");
+});
+
+test("有新尺寸的画面进来就不早退：止损只放行「一点动静都没有」那种", () => {
+  const h = sessionHarness(undefined, { clock: true });
+  const s = h.session;
+  const win: any = { innerWidth: 1440, innerHeight: 900, devicePixelRatio: 1 };
+  Object.assign(s, {
+    sid: 7, hostPlatform: "mac", hostOs: "macOS", state: "live",
+    painted: true, firstStable: true,
+    hostEl: { ownerDocument: { defaultView: win } },
+    displays: [{ index: 0, name: "built-in", x: 0, y: 0, width: 1440, height: 900, primary: true }],
+    shown: [0], currentDisplay: 0,
+  });
+  Object.assign(h.store, { adaptiveRes: true, adaptiveMode: "auto" });
+  Object.assign(win, { innerWidth: 1000, innerHeight: 700 });
+  s.pushViewport(true, s.resizeHintNeeded());
+  const idle = h.timers.at(-1)!;
+  // 新尺寸的画面先上来（被控端还在换屏）：有进展，止损不再放行
+  s.onPainted(1000, 700);
+  idle();
+  assert.equal(s.resizing, true, "画面已经在换：继续等被控端把屏也换好");
 });
 
 test("macOS 上同一套判据只是余量更小：不等固定时长，也不拖慢", () => {

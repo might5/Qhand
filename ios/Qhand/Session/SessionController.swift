@@ -164,6 +164,17 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private let videoWindow = UIView()
     /// 窗口圆角：轻微一档，看着像屏幕本身有 R 角，而不是被切了一刀
     private static let windowRadius: CGFloat = 12
+    /// 画面外面那一圈玻璃边（形状同 Dock 胶囊的边）
+    ///
+    /// 窗口本身只负责裁画面、不画东西，所以这圈边单独一层贴在上面、跟着 `videoWindow.frame` 走：
+    /// 「上亮下暗」的一条 1pt 渐变描边是液态玻璃边缘把光顶起来的样子，
+    /// 外面再压一条 3pt、极淡的同形状描边当前晕，画面就有一圈玻璃边而不是被硬切一刀
+    /// 是否把每次布局的口径写进 `qh_layout.txt`（`-QhandLayoutDump 1` 才开）
+    private let layoutDump = UserDefaults.standard.bool(forKey: "QhandLayoutDump")
+    private let videoRim = UIView()
+    private let rimStroke = CAShapeLayer()
+    private let rimGlow = CAShapeLayer()
+    private let rimGradient = CAGradientLayer()
 
     /// 环境底色：画面周围那几块留白（状态栏那一条、Dock 背后、竖屏看横屏桌面时上下的黑边）
     /// 以前是画布的黑底，一眼全黑。现在取画面自己的平均色，压暗一点铺成上下渐变 ——
@@ -179,16 +190,16 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     /// 功能面板浮层（原来点悬浮球才开的那张卡片）。**进会话就建好、一直活着**：关着时透明，
     /// 打开只是把它亮出来 —— 现建 SwiftUI 树 + 液态玻璃首帧渲染那一下就是「菜单出来要等一下」的来源。
     /// 现在的入口是 Dock 右端那颗合并按钮（Mac 长按 / 其它设备短按）
-    private var orbHost: UIHostingController<OrbToolbar>?
+    private var orbHost: QhandHostingController<OrbToolbar>?
     /// 浮层现在是不是开着：`orbHost` 常驻之后，开没开不能再拿它判断
     private var orbOpen = false
-    private var overlayHost: UIHostingController<SessionOverlay>!
+    private var overlayHost: QhandHostingController<SessionOverlay>!
     /// 底部 Dock（快捷键 + 应用资源库）。**占着画面下方一条**，不是浮在上面的悬浮层：
     /// 它占掉的高度在 `availableRect()` 里从画面可用区扣掉，被控端那块屏按新比例走
-    private var dockHost: UIHostingController<SessionDock>!
+    private var dockHost: QhandHostingController<SessionDock>!
     /// 点完 Dock 上一颗之后的提示气泡：Dock 的宿主只有 Dock 那么大，画在它里面会被裁掉，
     /// 所以在画面这一层单独挂一个小宿主，两秒后自己淡掉
-    private var dockTipHost: UIHostingController<DockTipBubble>?
+    private var dockTipHost: QhandHostingController<DockTipBubble>?
     /// 气泡现在跟着的那颗按钮：`(文案, 按钮在 Dock 里的位置)`。转屏、Dock 换位之后按它重新摆
     private var dockTipState: (text: String, rect: CGRect)?
     /// Dock 那块的位置容器：`UIHostingController` 的根视图背景默认不透明、还会自己吃手势，
@@ -196,7 +207,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private let dockContainer = DockPassView()
     /// 横屏左侧那条「只报数」的玻璃条（时间 / 电量 / 帧率 / 延时）：位置、厚度、长度全跟右侧 Dock
     /// 对称。竖屏不显示 —— 竖屏有系统状态栏，不用自己画
-    private var statusRailHost: UIHostingController<SessionStatusRail>!
+    private var statusRailHost: QhandHostingController<SessionStatusRail>!
     private let statusRailContainer = DockPassView()
     /// 帧率 / 延时胶囊：画面上自己一层（能拖、能钉在状态栏那一行）
     /// 当前 Dock 总厚度（竖屏是高度、横屏是宽度），`0` 表示 Dock 关着
@@ -220,15 +231,14 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         return view.bounds.width >= view.bounds.height
     }
     /// Dock 上的面板（应用资源库 / 自定义快捷键）开没开：开着要多让一块高度给画面
-    private var dockPanelOpen = false
     /// 提示条外壳：`SessionBanner` 还挂着 `.prompts(_:)` 修饰器，返回的是擦除后的视图，
-    /// 所以类型定成 `AnyView`，不能再写死成 `UIHostingController<SessionBanner>`
-    private var bannerHost: UIHostingController<AnyView>!
+    /// 所以类型定成 `AnyView`，不能再写死成 `QhandHostingController<SessionBanner>`
+    private var bannerHost: QhandHostingController<AnyView>!
     /// 提示条内容真正占的高度，以及量出这个高度时的宽度（SessionBanner 报上来的，见 `bannerHeightChanged`）
     private var bannerContentHeight: CGFloat = 0
     private var bannerContentWidth: CGFloat = 0
     /// 转屏过场（见 `playTurn`）：盖在画面上的那颗轨道球，方向翻了才露出来
-    private var turnHost: UIHostingController<TurnOverlay>!
+    private var turnHost: QhandHostingController<TurnOverlay>!
     private let turnUI = TurnState()
     private var turnWork: DispatchWorkItem?
     /// 转屏过场的计时器：0.12 秒一探「新尺寸的画面来了没有」（见 `turnTick`）
@@ -243,6 +253,10 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     /// 画面尺寸最后一次变动的时刻（被控端按新方向重建那块屏的时刻），以及上次看到的尺寸
     private var videoSizeChangedAt: CFTimeInterval = 0
     private var lastSeenVideoSize: CGSize?
+    /// 真正解出来、已经在屏上的那一帧有多大（像素，见 `VideoDecoder.onFrameSize`）。
+    /// 画面按它摆比例，不按被控端上报的 `videoSize` —— 被控端换方向时会先报新尺寸、
+    /// 还接着推旧尺寸的帧，按上报值摆就是把旧帧拉成新比例，屏上看着就是「撕裂」
+    private var renderedVideoSize: CGSize?
     private var turnBaseVideoAlpha: CGFloat = 1
     private var turnBaseGameAlpha: CGFloat = 1
     /// 这一次连接里「首次连接」的过场是不是已经盖过了（见 `trackConnectTurn`）。
@@ -274,15 +288,21 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         static let scale: CGFloat = 0.988
         /// 连接场景的兜底：那时候底下没画面，等对方建屏是应该的
         static let giveUpAfter: TimeInterval = 8
-        /// 转屏 / 重建画面的兜底：本机已经把画面按新方向摆好了，被控端那边不重建
+        /// 转屏 / 重建画面的兜底：本机已经把画面按新方向摆好了，被控端那边一直不动
         /// （自适应分辨率关着、老被控端不认 viewport、对方卡住）时，不该让用户对着模糊干等。
-        /// 实测（iPhone Air + 本机 Mac 被控端）反向转回竖屏那次 `videoSize` 一直没变，硬吃到兜底才散；
-        /// 0.9 秒是「正常的重建路径都来得及、明显没重建的也不至于糊着难受」的交点
-        static let turnGiveUp: TimeInterval = 0.9
+        ///
+        /// 以前这里是 0.9 秒，而且**不看条件**到点就散：Mac 做被控端时要换那块屏的分辨率
+        /// （display mode 切换 + 编码器重建），经常一秒多才好，0.9 秒散开时画面上还是旧尺寸的帧 ——
+        /// 用户看到的就是「过场没了、画面还没适配好、还撕裂」。现在只拿它当**上限**：
+        /// 有进展（尺寸变了 / 新帧在来）就继续等到真的换好，一点动静都没有才早退（见 `turnIdleGiveUp`）
+        static let turnGiveUp: TimeInterval = 4
+        /// 对方完全没动静时的早退：尺寸没换、帧数也没涨，说明它根本不会重建这块屏，
+        /// 再糊下去只是让用户干等（自适应分辨率关着、老被控端不认 viewport 就是这种）
+        static let turnIdleGiveUp: TimeInterval = 0.9
     }
     /// 上一次布局时的方向（宽 > 高 即横屏）：真翻过来才播过场，键盘收起 / 弹出这种只改尺寸的不算
     private var lastLandscape: Bool?
-    private var accessory: UIHostingController<KeyBar>!
+    private var accessory: QhandHostingController<KeyBar>!
     /// 等画面看门狗：连上了却一直没帧时主动要关键帧
     private var waitTimer: Timer?
     private var waitTicks = 0
@@ -296,10 +316,6 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     /// 推到顶就停住，正在输入的框还在键盘底下。现在按「输入焦点」定位（见 `computeKeyboardShift`），
     /// 该往上让多少就让多少，必要时画面顶部可以移出屏幕。
     private var keyboardShift: CGFloat = 0
-    /// 最近一次手指落在画面上的点（view 坐标）：键盘弹起时按它判断输入框在哪
-    private var lastTouchPoint: CGPoint?
-    /// 上面那个点是什么时候记的 —— 太久以前的点击跟这次键盘没关系，不作数
-    private var lastTouchAt: CFTimeInterval = 0
     private var touchIds: [ObjectIdentifier: Int] = [:]
     private var nextTouchId = 0
     private var activeTouches: [ObjectIdentifier: UITouch] = [:]
@@ -337,8 +353,18 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     required init?(coder: NSCoder) { fatalError() }
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
-    override var prefersHomeIndicatorAutoHidden: Bool { true }
-    override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { .all }
+    /// 底部小白条**必须留着显示**
+    ///
+    /// 苹果的标准做法只有两条路，只能选一条：
+    /// - 想「第一次上滑不生效、连滑两次才回桌面」→ 必须让小白条显示，并把
+    ///   `preferredScreenEdgesDeferringSystemGestures` 声明为 `.bottom`；
+    /// - 想让小白条自动隐藏 → 系统就不再提供任何延迟，滑一下直接回桌面。
+    ///
+    /// 两件同时设时隐藏优先、延迟失效（Apple 框架工程师在开发者论坛的原话：iPhone X 之后
+    /// home 手势无法被 `preferredScreenEdgesDeferringSystemGestures` 拦下，真要「滑两次」
+    /// 只能靠小白条本身）。这里选前者：宁可多一条小白条，也不让人滑 Dock 时被弹出去
+    override var prefersHomeIndicatorAutoHidden: Bool { false }
+    override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { .bottom }
     override var canBecomeFirstResponder: Bool { true }
 
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
@@ -382,6 +408,26 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         videoWindow.layer.cornerCurve = .continuous
         videoWindow.addSubview(video)
         view.addSubview(videoWindow)
+
+        // 玻璃边：不吃手势、不挡画面中间，只画最外面那一圈
+        videoRim.backgroundColor = .clear
+        videoRim.isUserInteractionEnabled = false
+        rimStroke.fillColor = UIColor.clear.cgColor
+        rimStroke.strokeColor = UIColor.white.cgColor
+        rimStroke.lineWidth = 1
+        rimGradient.startPoint = CGPoint(x: 0.5, y: 0)
+        rimGradient.endPoint = CGPoint(x: 0.5, y: 1)
+        rimGradient.locations = [0, 0.42, 1]
+        rimGradient.colors = [UIColor(white: 1, alpha: 0.42).cgColor,
+                              UIColor(white: 1, alpha: 0.15).cgColor,
+                              UIColor(white: 1, alpha: 0.06).cgColor]
+        rimGradient.mask = rimStroke
+        rimGlow.fillColor = UIColor.clear.cgColor
+        rimGlow.strokeColor = UIColor(white: 1, alpha: 0.10).cgColor
+        rimGlow.lineWidth = 3
+        videoRim.layer.addSublayer(rimGlow)
+        videoRim.layer.addSublayer(rimGradient)
+        view.addSubview(videoRim)
         // 光标画在窗口里面：跟着画面一起被裁、被圆角收拾，画面裁切之后不会有指针飘在窗口外
         cursorLayer.zPosition = 10
         cursorLayer.isHidden = true
@@ -414,7 +460,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         keyField.onEnter = { [weak self] in self?.keyboard.press("Enter") }
         keyField.onComposing = { [weak self] s in self?.keyboard.composing = s }
         keyField.onPresses = { [weak self] p, down in self?.hardwareKeys(p, down) ?? false }
-        accessory = UIHostingController(rootView: KeyBar(state: keyboard, os: session.os, hide: { [weak self] in self?.setKeyboard(false) }))
+        accessory = QhandHostingController(rootView: KeyBar(state: keyboard, os: session.os, hide: { [weak self] in self?.setKeyboard(false) }))
         accessory.view.backgroundColor = .clear
         accessory.sizingOptions = [.intrinsicContentSize]
         accessory.view.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: 54)
@@ -427,7 +473,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
         // 会话里需要人点一下的提示（例如对方发来文件、点「保存到文件」）用系统 `.alert`：
         // 会话界面是 UIKit 推出来的一屏，挂在首页那次 `.prompts` 上弹不出来，所以在这一屏自己挂一份
-        bannerHost = UIHostingController(rootView: AnyView(SessionBanner(session: session, app: app, onHeight: { [weak self] h in
+        bannerHost = QhandHostingController(rootView: AnyView(SessionBanner(session: session, app: app, onHeight: { [weak self] h in
             self?.bannerHeightChanged(h)
         }).prompts(app)))
         bannerHost.view.backgroundColor = .clear
@@ -442,7 +488,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         view.addSubview(bannerHost.view)
         bannerHost.didMove(toParent: self)
 
-        overlayHost = UIHostingController(rootView: SessionOverlay(session: session, close: { [weak self] in self?.disconnect(confirm: false) }))
+        overlayHost = QhandHostingController(rootView: SessionOverlay(session: session, close: { [weak self] in self?.disconnect(confirm: false) }))
         overlayHost.view.backgroundColor = .clear
         addChild(overlayHost)
         view.addSubview(overlayHost.view)
@@ -454,7 +500,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         view.addSubview(dockContainer)
         // Dock 永远横排贴底：横屏也只转按钮方向，位置不动
         dockState.vertical = false
-        dockHost = UIHostingController(rootView: SessionDock(
+        dockHost = QhandHostingController(rootView: SessionDock(
             app: app,
             session: session,
             actions: DockActions(
@@ -472,12 +518,21 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
                 feature: { [weak self] open in
                     guard let self else { return }
                     if open { self.openOrb() } else { self.closeOrb() }
+                },
+                // Dock 上的「＋」/长按不动：打开功能面板、直接落在快捷键页
+                dockKeys: { [weak self] in
+                    guard let self else { return }
+                    self.orbAnchor.pendingPage = .dockKeys
+                    self.closeOrb()
+                    self.openOrb()
                 }
             ),
-            onPanel: { [weak self] open in self?.dockPanelChanged(open) },
             host: dockState
         ))
         dockHost.view.backgroundColor = .clear
+        // Dock 跟功能面板一样按暗色渲染：系统 List / 导航栏在浅色下会给键位面板铺一层不透明白卡，
+        // 把玻璃和画面全挡住。Dock 条自己的颜色全是显式给的，换暗色不影响外观
+        dockHost.overrideUserInterfaceStyle = .dark
         dockHost.safeAreaRegions = []
         // 容器规范：先 addChild，再把 view 挂进去，最后 didMove
         addChild(dockHost)
@@ -490,14 +545,14 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         statusRailContainer.backgroundColor = .clear
         statusRailContainer.isHidden = true
         view.addSubview(statusRailContainer)
-        statusRailHost = UIHostingController(rootView: SessionStatusRail(session: session, host: dockState))
+        statusRailHost = QhandHostingController(rootView: SessionStatusRail(session: session, host: dockState))
         statusRailHost.view.backgroundColor = .clear
         statusRailHost.safeAreaRegions = []
         addChild(statusRailHost)
         statusRailContainer.addSubview(statusRailHost.view)
         statusRailHost.didMove(toParent: self)
 
-        turnHost = UIHostingController(rootView: TurnOverlay(state: turnUI))
+        turnHost = QhandHostingController(rootView: TurnOverlay(state: turnUI))
         turnHost.view.backgroundColor = .clear
         turnHost.view.isUserInteractionEnabled = false
         addChild(turnHost)
@@ -506,6 +561,15 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
         gestures.out = self
         session.decoder.onFirstFrame = { [weak self] in DispatchQueue.main.async { self?.ui.hasVideo = true; self?.updateOverlay() } }
+        // 上屏那一帧的真实尺寸变了（转屏、被控端重建、换显示器）：这一笔比上报的 `videoSize` 可信，
+        // 画面比例按它摆，旧尺寸的帧就不会被拉成新比例（见 `renderedVideoSize`）
+        session.decoder.onFrameSize = { [weak self] size in
+            guard let self, self.renderedVideoSize != size else { return }
+            self.renderedVideoSize = size
+            // 画面真的换尺寸了：把「尺寸刚变」的时刻也推一下，过场据此重新等它稳住
+            self.videoSizeChangedAt = CACurrentMediaTime()
+            self.view.setNeedsLayout()
+        }
         // 画面平均色（解码器每半秒最多给一次）：拿来铺状态栏、Dock 背后的环境底色
         session.decoder.onAmbient = { [weak self] r, g, b in self?.updateAmbient(r, g, b) }
         // 连上了却一帧都不来（被控端换了显示器、刚被唤醒、关键帧丢在半路）时，光等没用：
@@ -539,6 +603,18 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         scroll.cancelsTouchesInView = false
         scroll.delegate = self
         view.addGestureRecognizer(scroll)
+        // 底部边缘再挂一支**什么都不做**的边缘手势
+        //
+        // 它只做一件事：把「从底部往上滑」这条边缘手势从系统手里先接过来。
+        // 布局一点不动的前提下，能拦住「滑 Dock 时顺手退了桌面」的就只有这一层 ——
+        // `preferredScreenEdgesDeferringSystemGestures` 声明了只代表「想优先」，
+        // 真到竞技场里还得 App 自己也在这条边缘上盯着一支手势，系统才肯把第一次让出来。
+        // `cancelsTouchesInView = false`：接走的是边缘手势，Dock 的横滑、点击照常收到
+        let homeEdge = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(homeEdgeHeld(_:)))
+        homeEdge.edges = .bottom
+        homeEdge.cancelsTouchesInView = false
+        homeEdge.delegate = self
+        view.addGestureRecognizer(homeEdge)
         view.addInteraction(UIPointerInteraction(delegate: self))
 
         NotificationCenter.default.addObserver(self, selector: #selector(keyboardFrame(_:)), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
@@ -565,6 +641,10 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         super.viewDidAppear(animated)
         session.decoder.setLayer(video.displayLayer)
         becomeFirstResponder()
+        // 底层子控制器都挂上之后再问一次：边缘手势归谁，UIKit 是按「最上层子控制器」算的，
+        // 早于 addChild 调用的话，它拿到的还是挂载前的答案
+        setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
+        setNeedsUpdateOfHomeIndicatorAutoHidden()
         #if DEBUG
         if UserDefaults.standard.bool(forKey: "QhandNoTips") { app.settings.tipsShown = true }
         if UserDefaults.standard.bool(forKey: "QhandSelfTest") { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.selfTest() } }
@@ -810,6 +890,11 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         ambientLayer.frame = b
+        // 渐变方向跟着屏幕转：竖屏是上→下（两端亮、中间最暗），底部那截最亮，Dock 玻璃压在上面就是亮的；
+        // 横屏整块屏转了 90°，同一条渐变要跟着躺倒成左→右，右边（Dock 贴的那侧）才和竖屏底部一样亮。
+        // 以前不转，横屏 Dock 底下取到的是渐变中段最暗那一档，玻璃看着就比竖屏暗一截
+        ambientLayer.startPoint = b.width > b.height ? CGPoint(x: 0, y: 0.5) : CGPoint(x: 0.5, y: 0)
+        ambientLayer.endPoint = b.width > b.height ? CGPoint(x: 1, y: 0.5) : CGPoint(x: 0.5, y: 1)
         CATransaction.commit()
         // 过场那层玻璃永远铺满：转屏过程中它自己跟着 frame 走，转完还是糊的
         turnVeil.frame = b
@@ -834,11 +919,16 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         let h = max(measured > 0 ? measured : bannerFit.height, 1)
         bannerHost.view.frame = CGRect(x: (b.width - w) / 2, y: insets.top + 8, width: w, height: h)
         layoutDock(b)
+        // 键盘上推量必须按「Dock 收掉之后」的窗口算：`layoutDock` 在键盘弹起时会把 Dock 藏起来，
+        // 窗口随即往下长一截（见 `availableRect`）。早一步算出来的 shift 是按旧窗口（Dock 还占位）
+        // 推的，比需要的少一截 —— 用户看到的就是「第一次推得不够，再点一次才够」
+        computeKeyboardShift()
         layoutVideo()
         // 浮层贴的是 Dock 右端那颗合并按钮：要等 Dock 摆完才知道它在哪，所以锚点放在这里刷
         if orbHost != nil { syncOrbAnchor() }
-        // 胶囊能拖到任意位置（包括压到状态栏那一行），所以给它的范围是整块屏幕
-        dumpLayout(b)
+        // 胶囊能拖到任意位置（包括压到状态栏那一行），所以给它的范围是整块屏幕。
+        // 布局口径只在排查布局问题时落盘：默认关掉，每帧布局写一次文件是白烧 IO（长会话里一直发热）
+        if layoutDump { dumpLayout(b) }
         // 方向真的翻过来了（不是键盘、不只是尺寸变了）才播一遍过场
         turnIfNeeded(b.width > b.height)
     }
@@ -913,9 +1003,9 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         // 离贴边那一侧的距离：竖屏是离底，横屏是离右，横竖屏同一个数（见 `dockBottomGap`）
         let gap = dockBottomGap(insets)
         if landscape {
-            // 竖条的厚度（= 竖屏时的高度）：Dock 条 + 面板展开时向左长出去的那一块。
-            // 面板浮在画面上，`dockReserve` 不随面板变
-            let thick = dockReserve + (dockPanelOpen ? SessionDock.panelBlockWidth : 0)
+            // 竖条的厚度（= 竖屏时的高度）：只有 Dock 条本身。快捷键面板并进功能面板后，
+            // Dock 不再随任何面板长高/长胖
+            let thick = dockReserve
             dockHeight = thick
             // 长度：跟竖屏那条一样长，两端各留 `dockSideGap`，中间那道 12pt 的内缩由容器补齐；
             // 屏高比它短时（矮屏机型）才收，别溢出屏幕
@@ -938,10 +1028,8 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             repositionDockTip()
             return
         }
-        // 玻璃自己那一块（Dock 条 + 面板）。面板展开时容器朝上长一块，玻璃跟着长，
-        // 但**画面不参与**：多出来的这块浮在画面上（`dockReserve` 不随面板变）
-        let panelBlock = SessionDock.panelBlockHeight
-        let glass = dockReserve + (dockPanelOpen ? panelBlock : 0)
+        // 玻璃自己那一块：只有 Dock 条（快捷键面板并进功能面板，Dock 不随面板长高）
+        let glass = dockReserve
         dockHeight = glass
         // 宽度：左右边界跟首页那条标签栏**对齐** —— 从胶囊左沿到搜索钮右沿那一整块，
         // 两边各 `dockSideGap`（iPhone 18 Pro 竖屏量出来：胶囊左沿 21pt、搜索钮右沿 21.3pt）。
@@ -978,7 +1066,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         dockTipHost?.removeFromParent()
         dockTipHost = nil
 
-        let host = UIHostingController(rootView: DockTipBubble(text: text))
+        let host = QhandHostingController(rootView: DockTipBubble(text: text))
         host.view.backgroundColor = .clear
         host.safeAreaRegions = []
         host.loadViewIfNeeded()
@@ -1009,7 +1097,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         placeDockTip(host)
     }
 
-    private func placeDockTip(_ host: UIHostingController<DockTipBubble>) {
+    private func placeDockTip(_ host: QhandHostingController<DockTipBubble>) {
         let size = host.view.bounds.size
         host.view.frame = CGRect(origin: dockTipOrigin(size: size), size: size)
     }
@@ -1093,17 +1181,6 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     /// 底边基准：首页系统标签栏实测落点（20.7pt，取整 21），横竖屏共用
     private let dockBottomGapBase: CGFloat = 21
-
-    /// Dock 里的面板开合了：面板**浮在画面上**，画面尺寸、比例一律不动
-    ///
-    /// 以前这里会按新高度重报一次分辨率，自适应分辨率开着时被控端那块屏跟着换宽高比、
-    /// 整个桌面重排一遍 —— 开一下快捷键面板，画面「被推开」并抖一下，就是这条引起的。
-    /// 现在只重摆 Dock 容器（玻璃向上长高覆盖画面），`availableRect()` 一点没变。
-    private func dockPanelChanged(_ open: Bool) {
-        guard dockPanelOpen != open else { return }
-        dockPanelOpen = open
-        view.setNeedsLayout()
-    }
 
     /// 画面能用的区域：**四周按同一套边距对称地让**，画面在屏幕正中间
     ///
@@ -1195,9 +1272,13 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     /// 差得多（竖屏看横屏桌面）画面只占中间一条、四周全是留白 —— 用户说的「变小」就是它。
     /// 现在永远铺满：宽或高哪一边先到就按哪一边撑满，另一边溢出窗口，被 `videoWindow` 裁掉。
     /// 溢出量就是可以左右 / 上下拖看的余量（见 `clampOffset`），画面不会丢内容。
+    ///
+    /// 比例取「已经上屏的那一帧」的真实尺寸（`renderedVideoSize`），拿不到才退回上报值：
+    /// 转屏那一小截里被控端已经报了新尺寸、画面还接着推旧尺寸的帧，按上报值摆会把旧帧
+    /// 横向或纵向拉满窗口 —— 屏上看到的就是「撕裂」，等新帧真到了再跳一下比例。
     private func fillRect() -> CGRect {
         let win = windowRect()
-        guard let vs = session.videoSize, vs.width > 0, vs.height > 0 else { return win }
+        guard let vs = renderedVideoSize ?? session.videoSize, vs.width > 0, vs.height > 0 else { return win }
         let s = max(win.width / vs.width, win.height / vs.height)
         let size = CGSize(width: vs.width * s, height: vs.height * s)
         return CGRect(x: win.midX - size.width / 2, y: win.midY - size.height / 2,
@@ -1211,30 +1292,28 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         return base.offsetBy(dx: 0, dy: -keyboardShift)
     }
 
-    /// 键盘弹起后画面要上移多少 —— 按「正在输入的那一行」定，不是按画面底边定
+    /// 键盘弹起后画面要上移多少 —— 一律让**整个画面**让开键盘，不按手指落点缩量
     ///
-    /// 三条规矩：
-    /// 1. **优先看手指**：用户点哪儿弹出键盘，那儿就是输入框（远端窗口里那一格），
-    ///    只要那一点会被键盘压住，就把画面往上让到它露出来为止；
-    /// 2. **没手指记录时看画面下沿**：从菜单 / 药丸开键盘时没有点击点，
-    ///    就按「画面下沿也要露在键盘上方」推，这样底部那排内容（输入框常在的位置）一定看得见；
-    /// 3. **只挪不改尺寸**：上移量不参与分辨率上报，被控端那块屏不会被缩、字不会变小。
+    /// 以前的规矩是「优先看手指」：点哪儿就把那一点挪到键盘上方，点得高就少推一点。真机上不行：
+    /// 手指点的是远端输入框里那一格，要露的却是整块输入区，按点算出来的量总差一截 ——
+    /// 用户的实际感受是「要点两次，第一次退得不够，第二次推的才是整个窗口」（第二次恰好没有落点、
+    /// 按画面下沿算的那次）。实测数据也印证：有落点时 shift 只有 77～205，没有落点时 371～408。
+    ///
+    /// 现在的两条规矩：
+    /// 1. **画面下沿让到键盘上方**：`limit` 再往上留 `margin` 给键盘上方那条快捷键条，
+    ///    键盘弹出来画面就整块让开，输入框不用猜在哪，一次到位；
+    /// 2. **只挪不改尺寸**：上移量不参与分辨率上报，被控端那块屏不会被缩、字不会变小。
     private func computeKeyboardShift() {
         guard keyboardHeight > 0 else {
             keyboardShift = 0
             return
         }
-        // 关注点按**看得到的那一块**算：铺满之后画面可能比窗口大，超出屏幕的部分不算数
+        // 按**看得到的那一块**算：铺满之后画面可能比窗口大，超出屏幕的部分不算数
         let base = windowRect()
         // 键盘上沿再往上留一点：键盘上方还有那条快捷键条（KeyBar），输入框别贴着它
         let margin: CGFloat = 52
         let limit = view.bounds.height - keyboardHeight - margin
-        // 关注点：手指点过的位置（且确实落在画面上、还是刚刚点的），没有就按画面下沿
-        var focus = base.maxY
-        if let p = lastTouchPoint, CACurrentMediaTime() - lastTouchAt < 20, base.insetBy(dx: -1, dy: -1).contains(p) {
-            focus = p.y
-        }
-        var shift = max(0, focus - limit)
+        var shift = max(0, base.maxY - limit)
         // 上限：画面自身高度的七成（再多就整块跑出屏幕，用户找不着方向了）
         shift = min(shift, max(base.height * 0.7, 0))
         keyboardShift = shift
@@ -1298,6 +1377,15 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         videoWindow.frame = win
+        // 玻璃边贴着窗口内沿 0.5pt 画：和画面裁切出来的圆角完全重合，不会露出一条缝
+        videoRim.frame = win
+        rimStroke.path = UIBezierPath(roundedRect: CGRect(x: 0.5, y: 0.5,
+                                                          width: max(0, win.width - 1),
+                                                          height: max(0, win.height - 1)),
+                                      cornerRadius: max(0, Self.windowRadius - 0.5)).cgPath
+        rimGradient.frame = CGRect(origin: .zero, size: win.size)
+        rimGlow.path = UIBezierPath(roundedRect: CGRect(origin: .zero, size: win.size),
+                                    cornerRadius: Self.windowRadius).cgPath
         // 画面铺满窗口：坐标换到窗口自己的坐标系里，超出的部分由窗口裁掉（见 `fillRect()`）
         let r = contentRect
         video.frame = CGRect(x: r.minX - win.minX, y: r.minY - win.minY, width: r.width, height: r.height).integral
@@ -1388,9 +1476,16 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         // 兜底：对方一直不重建（自适应分辨率关着、机器卡住、或者本来就不换方向）时不能一直盖着
         let work = DispatchWorkItem { [weak self] in self?.finishTurn() }
         turnWork = work
-        // 连接场景等对方建屏（底下没画面，等得值）；转屏 / 重建画面本机已经摆好了，
-        // 对方不重建就别糊着，0.9 秒到点就放画面出来
-        let limit = turnUI.connecting ? TurnMotion.giveUpAfter : TurnMotion.turnGiveUp
+        // 三段分开给：连接场景等对方建屏，8 秒；转屏等它真的换好，4 秒；
+        // 「重建画面」它本来就不改尺寸，硬等没意义，还是 0.9 秒（跟以前一样）
+        let limit: TimeInterval
+        if turnUI.connecting {
+            limit = TurnMotion.giveUpAfter
+        } else if turnUI.rebuild {
+            limit = TurnMotion.turnIdleGiveUp
+        } else {
+            limit = TurnMotion.turnGiveUp
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + limit, execute: work)
     }
 
@@ -1425,6 +1520,20 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         // 新尺寸下的第一帧已经画出来了（帧数比「尺寸变化那一刻」多），不是拿旧画面充数
         let shown = session.decoder.framesShown
         let frames = shown > turnFramesAtSize
+        // 对方一点动静都没有：没换尺寸、也没有新帧 —— 说明它根本不会重建这块屏，
+        // 再糊着只是让用户干等（自适应分辨率关着、老被控端不认 viewport 就是这种）。
+        // 这时早点放画面出来，比对着模糊等到上限强。「重建画面」不看这条：它本来就要求新帧
+        if !turnUI.rebuild, app.settings.adaptiveRes,
+           elapsed >= TurnMotion.turnIdleGiveUp,
+           session.videoSize == turnStartSize, shown == turnFramesAtSize {
+            #if DEBUG
+            if UserDefaults.standard.bool(forKey: "QhandTurnTest") {
+                NSLog("[qh_turn] idle-give-up +%.0fms", elapsed * 1000)
+            }
+            #endif
+            finishTurn()
+            return
+        }
         // 画面「静下来」= 尺寸不再变（连续改尺寸时继续等）。
         // 以前这里还要求「最近 settle 这么久没有新帧」，被控端画面一直在动（视频、动画、光标闪）时
         // 那个条件永不成立，过场只能一路吃到兜底才散；「新画面真的到了」由上面的 `frames` 单独保证，
@@ -1648,10 +1757,6 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
                 let first = activeTouches.isEmpty
                 activeTouches[ObjectIdentifier(t)] = t
                 if first {
-                    // 记下手指落点：键盘弹起时按它判断「正在输入的框在哪」，只对上屏位置负责，
-                    // 不改发出去的坐标（见 computeKeyboardShift）
-                    lastTouchPoint = t.location(in: view)
-                    lastTouchAt = CACurrentMediaTime()
                     gestures.down(p(t), ms)
                 } else {
                     gestures.pointerDown(p(t), activeTouches.values.map(p), ms)
@@ -1848,8 +1953,6 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             self.view.setNeedsLayout()
             self.view.layoutIfNeeded()
         }
-        // 键盘收起时把这条记录清掉：下次弹键盘如果没点画面（从菜单开），按画面下沿算
-        if h == 0 { lastTouchPoint = nil }
     }
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
@@ -2002,6 +2105,12 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         updateCursorLayer()
     }
 
+    /// 底部边缘上滑：这里什么都不做 —— 目的只是让这条手势归 App，
+    /// 系统那条「上滑回桌面」就不会在第一次上滑时抢走（见上面挂手势那段的注释）
+    @objc private func homeEdgeHeld(_ g: UIScreenEdgePanGestureRecognizer) {
+        if g.state == .began { _ = g.translation(in: view) }
+    }
+
     @objc private func scroll(_ g: UIPanGestureRecognizer) {
         guard session.phase == .live, !session.viewOnly else { return }
         let t = g.translation(in: view)
@@ -2031,7 +2140,17 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             disconnect: { [weak self] in self?.orbThen { self?.disconnect(confirm: true) } },
             minimize: { [weak self] in self?.orbThen { self?.app.showingSession = false } },
             rebuildCapture: { [weak self] in self?.orbThen { self?.rebuildCapture() } },
-            close: { [weak self] in self?.closeOrb() }
+            close: { [weak self] in self?.closeOrb() },
+            // 快捷键页：读 Dock 现在放的是哪几颗，改完写回偏好并让 Dock 条重读一次
+            dockItems: { [weak self] in
+                guard let self else { return [] }
+                return DockStore.load(os: self.session.os)
+            },
+            setDockItems: { [weak self] items in
+                guard let self else { return }
+                DockStore.save(items)
+                self.dockState.reloadToken += 1
+            }
         )
     }
 
@@ -2039,7 +2158,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     /// 这样打开那一下不再现建 SwiftUI 树、不再等液态玻璃首帧渲染
     private func installOrb() {
         guard orbHost == nil else { return }
-        let host = UIHostingController(rootView: OrbToolbar(app: app, session: session,
+        let host = QhandHostingController(rootView: OrbToolbar(app: app, session: session,
                                                            anchor: orbAnchor, actions: orbActions))
         host.view.backgroundColor = .clear
         host.overrideUserInterfaceStyle = .dark
@@ -2118,6 +2237,39 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         // 面板不许压到 Dock 玻璃：竖屏给玻璃顶边的 y，横屏给玻璃左边的 x（`SessionDock.body` 的 padding
         // 让玻璃在容器里内缩，竖屏顶边不缩、横屏左边不缩，所以直接取容器对应边）
         put(\.dockOuter, landscape ? (dockState.dockOnLeft ? f.maxX : f.minX) : f.minY)
+        // 功能面板落在**键位面板那一块**：位置和尺寸都照键位面板算，两块面板占同一个位置。
+        // 竖屏 Dock 是贴底的横条 —— 面板就在条上面（玻璃左右各内缩 `glassInsetSide`、
+        // 高 `panelHeight`、底边离条 `panelGap`）；横屏 Dock 是竖条 —— 面板在它靠画面那一侧
+        // （宽 `panelWidth`、上下跟玻璃齐平、离条 `panelGap`）。
+        // 这里取的是「条本身」的边沿，所以键位面板展开与否算出来都是同一个位置
+        let barLen = SessionDock.barHeight
+        if landscape {
+            let barInner = dockState.dockOnLeft
+                ? f.minX + SessionDock.glassInsetBottom + barLen
+                : f.maxX - SessionDock.glassInsetBottom - barLen
+            let w = SessionDock.panelWidth
+            put(\.cardW, w)
+            put(\.cardX, dockState.dockOnLeft ? barInner + SessionDock.panelGap
+                                              : barInner - SessionDock.panelGap - w)
+            put(\.cardY, f.minY + SessionDock.glassInsetSide)
+            put(\.cardH, f.height - 2 * SessionDock.glassInsetSide)
+        } else {
+            let barTop = f.maxY - SessionDock.glassInsetBottom - barLen
+            let w = f.width - 2 * SessionDock.glassInsetSide
+            // 竖屏高度跟横屏那一块**同一个宽高比**：横屏那块宽 `panelWidth`、高 = 屏幕短边减去
+            // 上下两侧的玻璃内缩（横屏时上下方向就是竖屏的左右方向）。竖屏按同一比例把高度放大，
+            // 两块面板只是朝向不同，形状是同一块 —— 行高 44 之后竖屏 292 已经装不下几行了
+            let shortSide = min(view.bounds.width, view.bounds.height)
+            let aspectH = shortSide - 2 * SessionDock.glassInsetSide
+            let want = w * aspectH / SessionDock.panelWidth
+            // 上沿给画面和安全区留一条，别让面板一路顶到屏幕顶上；算出来比原来还矮就按原来的来
+            let room = barTop - SessionDock.panelGap - insets.top - SessionDock.panelTopGap
+            let h = max(min(want, room), SessionDock.panelHeight)
+            put(\.cardH, h)
+            put(\.cardY, barTop - SessionDock.panelGap - h)
+            put(\.cardX, f.minX + SessionDock.glassInsetSide)
+            put(\.cardW, w)
+        }
         if orbAnchor.dockVertical != landscape { orbAnchor.dockVertical = landscape }
         if orbAnchor.dockOnLeft != dockState.dockOnLeft { orbAnchor.dockOnLeft = dockState.dockOnLeft }
         put(\.top, insets.top)
@@ -2143,7 +2295,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
                 self?.presentedViewController?.dismiss(animated: true) { self?.editGame(l) }
             })
         }
-        let host = UIHostingController(rootView: page)
+        let host = QhandHostingController(rootView: page)
         host.overrideUserInterfaceStyle = .dark
         if let sheet = host.sheetPresentationController {
             sheet.detents = [.medium(), .large()]
@@ -2164,7 +2316,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         closeOrb()
         // 收起远程会话的隐藏输入框：不然弹窗的密码框抢不到焦点（键盘还是那一个）
         keyField.resignFirstResponder()
-        let host = UIHostingController(rootView: UnlockDialog(session: session, reason: reason, done: { [weak self] in
+        let host = QhandHostingController(rootView: UnlockDialog(session: session, reason: reason, done: { [weak self] in
             // 弹窗关掉之后把隐藏输入框接回去，硬键盘继续直接打到对方。
             // 等一小会儿：这时候 dismiss 的动画还没走完，presentedViewController 还挂着
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
@@ -2216,7 +2368,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             self.dismiss(animated: true)
             self.game.isHidden = self.keyboardHeight > 0
         })
-        let host = UIHostingController(rootView: editor)
+        let host = QhandHostingController(rootView: editor)
         host.modalPresentationStyle = .overFullScreen
         host.view.backgroundColor = .clear
         host.overrideUserInterfaceStyle = .dark
@@ -2225,7 +2377,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     private func showTips() {
         let mode: Gestures.Mode = gestures.mode
-        let host = UIHostingController(rootView: GestureTips(mode: mode, os: session.os))
+        let host = QhandHostingController(rootView: GestureTips(mode: mode, os: session.os))
         host.overrideUserInterfaceStyle = .dark
         if let sheet = host.sheetPresentationController {
             sheet.detents = [.large()]
@@ -2450,4 +2602,26 @@ final class PortraitRestore {
         AppDelegate.orientationLock = .all
         refreshRoot()
     }
+}
+
+/// 会话页里所有 SwiftUI 层的宿主控制器
+///
+/// 只在外层 `SessionController` 上写 `preferredScreenEdgesDeferringSystemGestures` 不够：
+/// 这些宿主是全屏铺开的子控制器，UIKit 判断「屏幕边缘手势先归谁」时问的是**最上层那个**
+/// 子控制器，而 `UIHostingController` 的默认值是 `.none` —— 外层那句 `.all` 就被盖掉了，
+/// 结果手指在 Dock 上一滑，系统直接当成「上滑回桌面 / 切应用」。
+///
+/// 这里统一声明 `.all`：底部上滑这类系统手势第一次先交给 App，要连滑两次才生效。
+/// 底部小白条也一并藏掉（原来只在外层藏，子控制器一盖照样露出来）
+final class QhandHostingController<V: View>: UIHostingController<V> {
+    // 与外层 `SessionController` 同一口径：小白条留着显示 + 只延迟底部边缘（见那边的注释）。
+    // 子控制器必须再写一遍：UIKit 问的是最上层那个子控制器
+    override var prefersHomeIndicatorAutoHidden: Bool { false }
+    override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { .bottom }
+
+    override init(rootView: V) {
+        super.init(rootView: rootView)
+    }
+
+    required init?(coder: NSCoder) { fatalError("QhandHostingController 只从代码创建") }
 }
