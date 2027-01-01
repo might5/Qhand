@@ -10,6 +10,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -592,6 +593,7 @@ private fun TvHome(onSettings: () -> Unit) {
  * 名字与状态压在封面下沿。确认键：连接；长按确认键 / 菜单键：删除（松开之后才弹出确认，
  * 免得这次的松开落到对话框的按钮上）
  */
+@OptIn(ExperimentalFoundationApi::class)   // combinedClickable：一颗组件同时接鼠标左键与长按
 @Composable
 private fun TvDeviceCard(
     d: SavedDevice,
