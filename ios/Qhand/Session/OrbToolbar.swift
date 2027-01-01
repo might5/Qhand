@@ -698,8 +698,10 @@ struct OrbToolbar: View {
                     get: { fpsValues.firstIndex(of: session.quality.fps) ?? 0 },
                     set: { applyFps(fpsValues[$0]) }
                 )) {
+                    // 四档挤在一个分段控件里：只写数字（单位由左侧「帧率」标题交代），读屏仍念完整的「30 fps」
                     ForEach(fpsValues.indices, id: \.self) { k in
-                        Text(L.t("fps_value", fpsValues[k])).tag(k)
+                        Text("\(fpsValues[k])").tag(k)
+                            .accessibilityLabel(L.t("fps_value", fpsValues[k]))
                     }
                 } label: {
                     rowText(L.t("quality_fps"))
@@ -769,7 +771,7 @@ struct OrbToolbar: View {
         }
     }
 
-    private let fpsValues = [60, 90, 120]
+    private let fpsValues = [30, 60, 90, 120]
 
     /// 滑块现在显示的位置（kbps 原值）
     private var shownRate: Double {

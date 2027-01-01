@@ -107,7 +107,7 @@ struct AppSettings: Codable, Equatable {
     /// 默认码率（kbps）：0 = 就用 `preset` 那一档的码率；拖到吸附点以外就记在这里
     /// （0.5–30 Mbps 自由值，或 `Preset.rateUnlimitedKbps` = 无限制）
     var bitrateKbps: Int = 0
-    /// 默认帧率：只走 `AppSettings.fpsLevels` 三档（与协议 `qhand_proto::session::FPS_LEVELS`、
+    /// 默认帧率：只走 `AppSettings.fpsLevels` 四档（与协议 `qhand_proto::session::FPS_LEVELS`、
     /// 桌面端 presets.ts、Android 的 `Settings.fps` 同一套），每次连接都按这一档开始；
     /// 它同时决定被控端采集的节拍与虚拟屏的刷新率。画质档只管分辨率与码率，不再带帧率
     var fps: Int = AppSettings.defaultFps
@@ -214,8 +214,9 @@ struct AppSettings: Codable, Equatable {
     static func load() -> AppSettings { SharedStore.read(SharedStore.settingsFile, as: AppSettings.self) ?? AppSettings() }
     func save() { SharedStore.write(SharedStore.settingsFile, self) }
 
-    /// 帧率档位：60 / 90 / 120，和协议 `qhand_proto::session::FPS_LEVELS`、桌面端 presets.ts、Android 同一套
-    static let fpsLevels = [60, 90, 120]
+    /// 帧率档位：30 / 60 / 90 / 120，和协议 `qhand_proto::session::FPS_LEVELS`、桌面端 presets.ts、Android 同一套；
+    /// 30 档专供长时间挂着看、嫌手机发烫或流量紧的场景，默认仍是最高档
+    static let fpsLevels = [30, 60, 90, 120]
     /// 默认帧率：取最高档，屏幕带不动时由被控端吸附到它能跑的那一档
     static let defaultFps = 120
 
