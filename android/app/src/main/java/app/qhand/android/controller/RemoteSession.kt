@@ -195,6 +195,13 @@ class RemoteSession(
     /** 这一次连上之后（同一段锁屏里）自动试过几次，见 [MAX_UNLOCK_TRIES] */
     private var unlockTries = 0
 
+    /**
+     * 本机刚按过快捷操作里的「锁屏」的时刻（见 [system]）。被控端锁屏后会把锁屏状态报回来，
+     * 那段逻辑会拿存着的密码自动投——自己刚锁上又被自己解开，这个键就等于没用。
+     * 所以在这个时刻之后 [SELF_LOCK_WINDOW_MS] 内报上来的锁屏不自动解（手动点「解锁屏幕」照样能解）
+     */
+    private var selfLockedAt = 0L
+
     /** 要防窥模式（开关）：重连时在连接选项里带上，对方就一直保持着。跟着对方说的状态变；开局按设置里的默认 */
     @Volatile
     private var privacyWanted = app.settings.value.privacy
@@ -1111,6 +1118,10 @@ class RemoteSession(
             return
         }
         if (!unlockable.value || closed) return
+        // 这次锁屏是本机按「锁屏」按出来的：留着锁，不要自动解开。标记只用一次就作废
+        val selfLock = selfLockedAt != 0L && SystemClock.elapsedRealtime() - selfLockedAt <= SELF_LOCK_WINDOW_MS
+        selfLockedAt = 0L
+        if (selfLock) return
         // 已经发出去了、正在等用户输密码、刚解开：不重复发起
         when (unlockState.value) {
             is UnlockState.Sending, is UnlockState.Asking, is UnlockState.Done -> return
@@ -1289,7 +1300,10 @@ class RemoteSession(
     /** 把文本同步到对方的剪贴板（对方之后可以粘贴） */
     /** 系统操作（只有对方在 Hello 里列出的才发） */
     fun system(action: SystemAction) {
-        if (hello.value?.actions?.contains(action) == true) input(listOf(Input.system(action)))
+        if (hello.value?.actions?.contains(action) != true) return
+        // 按的是「锁屏」：记一下，对方马上报回来的那次锁屏是这台自己按的，别拿密码又把它解开（见 onLockChanged）
+        if (action == SystemAction.LOCK_SCREEN) selfLockedAt = SystemClock.elapsedRealtime()
+        input(listOf(Input.system(action)))
     }
 
     fun sendClipboard(text: String) {
@@ -1351,6 +1365,12 @@ class RemoteSession(
 
         /** 同一段锁屏最多自动试几次（用尽后要用户自己点"解锁屏幕"，见 [onLockChanged]） */
         const val MAX_UNLOCK_TRIES = 3
+
+        /**
+         * 按过「锁屏」之后这么久内报上来的锁屏都当成本机自己按的，不自动解锁（见 [selfLockedAt]）。
+         * 对方没能锁上（被系统拦了、它自己又解了）时这个标记会作废，不至于把下一次真锁屏也跳过
+         */
+        private const val SELF_LOCK_WINDOW_MS = 10_000L
 
         /** 画面尺寸稳住这么久才算「画面稳了」（自动投递密码要等它，见 [waitScreenStable]） */
         private const val SCREEN_STABLE_MS = 500L

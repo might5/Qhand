@@ -152,6 +152,10 @@ final class RemoteSession {
     @ObservationIgnored private var privacyWanted = false
     /// 这一段锁屏里已经投过几次密码（对方也数着，超过就不认了）。只在主线程上用
     @ObservationIgnored private var unlockTries = 0
+
+    /// 本机刚按过快捷操作里的「锁屏」的时刻（见 `system(_:)`）：对方马上报回来的那次锁屏是自己按的，
+    /// 不能再拿记着的密码把它解开——自己锁完自己掀开，这个键就等于没用。只看一次就作废
+    @ObservationIgnored private var selfLockedAt: Date?
     @ObservationIgnored private var zoomShown: CGSize?
     @ObservationIgnored private var zoomWanted: CGSize?
     @ObservationIgnored private var zoomWork: DispatchWorkItem?
@@ -984,12 +988,23 @@ final class RemoteSession {
     /// 一段锁屏里最多投几次（对方也数着，超了它直接拒）
     static let maxUnlockTries = 3
 
+    /// 按过「锁屏」之后这么久之内报上来的锁屏都当成本机自己按的，不自动解锁（见 `selfLockedAt`）。
+    /// 对方没能锁上（被系统拦了）时标记会自然作废，不至于把下一次真的锁屏也跳过
+    static let selfLockWindow: TimeInterval = 10
+
     /// 对方的锁屏状态变了：开着开关、记着密码就直接投，否则弹窗要一次密码。已经投过、超出次数都不再来
     private func onLockChanged() {
         guard unlockable, !closed, locked == true else {
             unlockTries = 0
             unlockState = .idle
+            // 锁开了：这一轮「自己按的锁屏」也一起作废
+            selfLockedAt = nil
             return
+        }
+        // 这次锁屏是本机按「锁屏」按出来的：留着锁，不要自动解开（手动点「解锁屏幕」照样能解）
+        if let at = selfLockedAt {
+            selfLockedAt = nil
+            if Date().timeIntervalSince(at) <= RemoteSession.selfLockWindow { return }
         }
         guard unlockState != .sending else { return }
         if unlockTries >= RemoteSession.maxUnlockTries {
@@ -1121,6 +1136,8 @@ final class RemoteSession {
             // 采集链马上要断一下重来：这期间它报的"采集失败"是预期内的，别当成故障提示给用户
             captureQuietUntil = Date().addingTimeInterval(4)
         }
+        // 按的是「锁屏」：记一下，对方马上报回来的那次锁屏是这台自己按的，别拿密码又把它解开
+        if a == .lockScreen { selfLockedAt = Date() }
         if a == .restartCapture || hello?.actions.contains(a) == true { input([Input.system(a)]) }
     }
 

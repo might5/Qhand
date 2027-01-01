@@ -163,6 +163,12 @@ const RESIZE_PAINT_SETTLE_WINDOWS_MS = 450;
  * （被控端 `SIZE_SETTLE`）、再热切、再重建采集，过场真要亮好几秒；但万一被控端换得飞快，
  * 过场一闪就散也是坏的——球还没看清就没了，等于没有过场。给一个下限兜住。
  */
+/**
+ * 按过快捷操作里的「锁屏」之后这么久之内报上来的锁屏，都当成本机自己按的，不自动解锁（见 selfLockedAt）。
+ * 对方没能锁上（被系统拦了、它自己又解了）时这个标记会自然作废，不至于把下一次真的锁屏也跳过。
+ */
+const SELF_LOCK_WINDOW_MS = 10_000;
+
 const RESIZE_MIN_MS = 260;
 const RESIZE_MIN_WINDOWS_MS = 900;
 const RESIZE_GIVE_UP_MS = 8000;
@@ -398,6 +404,11 @@ export class RemoteSession {
   unlockState: UnlockState = { kind: "idle" };
   /** 这个锁屏周期里自动试了几次（解开或者对方不锁了就清零，见 unlock.ts 的 MAX_TRIES） */
   private unlockTries = 0;
+  /**
+   * 本机刚按过「锁屏」的时刻（见 sendSystem）：对方马上报回来的那次锁屏是自己按的，不能再拿存着的密码
+   * 解开——自己锁完自己掀开，这个键就等于没用。只看一次就作废（见 onLockChanged）
+   */
+  private selfLockedAt = 0;
   /** 对方复制的文件（网页版：等用户点下载，见 files.ts）；没有时为 null */
   remoteFiles: { clip: number; items: FileEntry[] } | null = null;
   /** 正在把对方复制的文件取下来：已经取了多少、一共多少（字节） */
@@ -1267,6 +1278,8 @@ export class RemoteSession {
   private async onLockChanged() {
     if (this.locked !== true) {
       this.unlockTries = 0;
+      // 锁开了：这一轮「自己按的锁屏」一起作废
+      this.selfLockedAt = 0;
       window.clearTimeout(this.unlockRetryTimer);
       window.clearTimeout(this.unlockTimer);
       if (this.unlockState.kind !== "idle") {
@@ -1277,6 +1290,12 @@ export class RemoteSession {
     }
     // 对方没开这个开关（或者平台做不到）：不打扰用户，界面上也不显示解锁入口
     if (!this.unlockable || this.disposed) return;
+    // 这次锁屏是本机按「锁屏」按出来的：留着锁，不要自动解开（手动点「解锁屏幕」照样能解）
+    if (this.selfLockedAt !== 0) {
+      const fresh = Date.now() - this.selfLockedAt <= SELF_LOCK_WINDOW_MS;
+      this.selfLockedAt = 0;
+      if (fresh) return;
+    }
     if (this.unlockTries >= MAX_TRIES) {
       this.unlockState = { kind: "failed", reason: "denied" };
       this.emit();
@@ -3091,6 +3110,8 @@ export class RemoteSession {
 
   /** 系统操作（对方是手机时的返回、主页……；只发对方在 hello 里列出的） */
   sendSystem(action: SystemAction) {
+    // 按的是「锁屏」：记一下，对方马上报回来的那次锁屏是这台自己按的，别拿存着的密码又把它解开
+    if (action === "lockScreen") this.selfLockedAt = Date.now();
     // 「重启采集」不作为能力声明（桌面被控端不声明系统操作），控制端可以无条件发
     if (action === "restartCapture" || this.hostActions.includes(action)) this.enqueue([{ type: "system", action }], true);
   }
