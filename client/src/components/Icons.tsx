@@ -316,16 +316,16 @@ export const IconRefresh = (p: P) =>
       <path d="M17.2 2.9v3.6h3.6" />
     </>,
   );
-/** 重建画面 / 重新采集（`restartCapture`）：两个循环箭头。与 iOS Dock 的
- *  `arrow.triangle.2.circlepath` 同名同形 —— 别和普通刷新（`IconRefresh` 的 arrow.clockwise）混用 */
+/** 重建画面 / 重新采集（`restartCapture`）：逆时针返回箭头 = 重新采一次画面。
+ *  对应 SF Symbol `arrow.counterclockwise`（与 iOS Dock 的 `.rebuild`、iOS 功能面板同名同形）。
+ *  方向要和 `IconRefresh` 的 `arrow.clockwise`（顺时针，普通刷新）相反，两者不能互换：
+ *  顺时针是全行业通用的刷新图形，会读成刷新界面/重连。 */
 export const IconRestart = (p: P) =>
   base(
-    { sym: "arrow.triangle.2.circlepath", ...p },
+    { sym: "arrow.counterclockwise", ...p },
     <>
-      <path d="M20 11.4a8 8 0 0 0-13.9-5.2L3.4 8.8" />
-      <path d="M3.4 4.6v4.2h4.2" />
-      <path d="M4 12.6a8 8 0 0 0 13.9 5.2l2.7-2.6" />
-      <path d="M20.6 19.4v-4.2h-4.2" />
+      <path d="M4.6 12a7.4 7.4 0 1 0 2.2-5.3" />
+      <path d="M6.8 2.9v3.6h3.6" />
     </>,
   );
 export const IconChevron = (p: P) => base({ sym: "chevron.right", ...p }, <path d="M9.4 5.8l6.2 6.2-6.2 6.2" />);

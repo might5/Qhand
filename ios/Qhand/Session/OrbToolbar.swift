@@ -198,7 +198,7 @@ struct OrbToolbar: View {
                         .menuRowInk(rowInk)
                 }
                 Toggle(isOn: Binding(get: { session.avSyncOn }, set: { _ in session.setAvSync(!session.avSyncOn) })) {
-                    Label(L.t("av_sync"), systemImage: "waveform.path")
+                    Label(L.t("av_sync"), systemImage: "waveform.circle")
                         .menuRowInk(rowInk)
                 }
                 if let r = actions.rotate {
@@ -274,7 +274,7 @@ struct OrbToolbar: View {
     private var quickOps: some View {
         Section {
             Toggle(isOn: Binding(get: { session.fillWindows }, set: { _ in actions.fillWindows() })) {
-                Label(L.t("menu_fill_windows"), systemImage: "arrow.up.left.and.arrow.down.right")
+                Label(L.t("menu_fill_windows"), systemImage: "square.resize")
                     .menuRowInk(rowInk)
             }
             // 调度中心是 mac 的叫法，Windows / Linux 上同一个位置是「任务视图」
@@ -331,7 +331,7 @@ struct OrbToolbar: View {
     private var moreRows: some View {
         if computer, app.settings.chipShown("restart") {
             Button { actions.rebuildCapture() } label: {
-                Label(L.t("menu_restart_capture"), systemImage: "arrow.clockwise")
+                Label(L.t("menu_restart_capture"), systemImage: "arrow.counterclockwise")
                     .menuRowInk(rowInk)
             }
         }
@@ -466,9 +466,14 @@ struct OrbToolbar: View {
             DockHaptic.tap()
             toggleDock(.action(a))
         } label: {
-            dockRow(Label(a.title(os: session.os),
-                          systemImage: a.icon(os: session.os, soundOn: session.audioOn, micOn: session.micOn,
-                                              privacyOn: session.privacyState?.active ?? false)),
+            // 图标两种来源：自绘的三颗（音画同步 / 重建画面 / 补屏）走 Assets，
+            // 其余仍是系统符号 —— 与 Dock 条上同一颗按钮共用同一个视图，画法不会分叉
+            dockRow(Label {
+                Text(a.title(os: session.os))
+            } icon: {
+                DockActionIcon(action: a, os: session.os, soundOn: session.audioOn, micOn: session.micOn,
+                               privacyOn: session.privacyState?.active ?? false)
+            },
                     added: added,
                     usable: usable)
         }
@@ -754,7 +759,7 @@ struct OrbToolbar: View {
                     app.settings.hidpi = v
                     session.hidpiChanged()
                 })) {
-                    Label(L.t("hidpi"), systemImage: "sparkles")
+                    Label(L.t("hidpi"), systemImage: "rectangle.grid.3x2")
                         .menuRowInk(rowInk)
                 }
             } footer: {

@@ -73,12 +73,17 @@ enum DockAction: String, Codable, CaseIterable, Identifiable {
         // 三端同一套语义（桌面端 IconEye/IconEyeSlash、Android Visibility/VisibilityOff）：
         // 眼睛 = 看得见（防窥关着），眼睛被划掉且实心 = 对方那块屏黑着（防窥开着）
         case .privacy: return privacyOn ? "eye.slash.fill" : "eye"
-        case .avSync: return "waveform.path"
+        // 音画同步：圆框套波形 = 音频回路本身。跟声音用的 speaker.wave.2（喇叭 + 声波）区分开，
+        // 圆框这一层让它在 20pt 下不会跟音量键读成同一颗
+        case .avSync: return "waveform.circle"
         case .fit: return "arrow.down.right.and.arrow.up.left"
         case .fitNow: return "rectangle.arrowtriangle.2.inward"
         case .adaptive: return "rectangle.inset.filled"
-        case .hidpi: return "sparkles"
-        case .fill: return "arrow.up.left.and.arrow.down.right"
+        // 高分辨率补屏：3×2 像素格 = 一块屏里像素更密。
+        // 不要换回 sparkles —— 那颗读起来是「优化 / 美化」，看不出跟分辨率有关
+        case .hidpi: return "rectangle.grid.3x2"
+        // 窗口满屏：虚线框里的双向斜箭头 = 把窗口撑满那块屏
+        case .fill: return "square.resize"
         case .mission: return "rectangle.3.group"
         case .lock: return "lock"
         case .screenshot: return "camera.viewfinder"
@@ -87,8 +92,24 @@ enum DockAction: String, Codable, CaseIterable, Identifiable {
         case .rotate: return "rectangle.landscape.rotate"
         case .display: return "display"
         case .files: return "doc.badge.arrow.up"
-        case .rebuild: return "arrow.triangle.2.circlepath"
+        // 重建画面：逆时针返回箭头 = 重新采一次画面。
+        // 单向逆时针与「刷新」用的顺时针 arrow.clockwise 区分开，避免读成刷新界面/重连
+        case .rebuild: return "arrow.counterclockwise"
         case .minimize: return "house"
+        }
+    }
+
+    /// 自绘矢量图标（Assets.xcassets 里的 imageset 名）；返回 nil 的动作走系统符号 `icon(...)`
+    ///
+    /// 三颗自绘图形（音画同步 / 重建画面 / 高分辨率补屏）已经**停用**，一律返回 nil，
+    /// 图标回落 `icon(...)` 的系统符号：`waveform.circle`、`arrow.counterclockwise`、
+    /// `rectangle.grid.3x2`。对应的 imageset 仍留在 Assets.xcassets 里（没有删），要恢复只把下面三行注释放开
+    var assetIcon: String? {
+        switch self {
+        // case .avSync: return "DockAVSync"
+        // case .rebuild: return "DockRebuild"
+        // case .hidpi: return "DockHiDPI"
+        default: return nil
         }
     }
 
@@ -121,6 +142,31 @@ enum DockAction: String, Codable, CaseIterable, Identifiable {
             case .android, .ios, .unknown: return nil
             }
         default: return nil
+        }
+    }
+}
+
+/// 功能键的图标：有自绘矢量就用它，没有就退回系统符号（两条路都当模板图着色）
+///
+/// Dock 条和键位面板（`OrbToolbar` 里那一行行的 `Label`）共用这一个视图，
+/// 免得以后换图形要改两处、或者两处画得不一样
+struct DockActionIcon: View {
+    let action: DockAction
+    let os: OsKind
+    var soundOn = false
+    var micOn = false
+    var privacyOn = false
+
+    var body: some View {
+        if let name = action.assetIcon {
+            // 描边图形放在 24 的格子里，缩到 20 后笔画粗细与旁边系统符号接近
+            Image(name)
+                .renderingMode(.template)
+                .resizable()
+                .scaledToFit()
+                .frame(width: 20, height: 20)
+        } else {
+            Image(systemName: action.icon(os: os, soundOn: soundOn, micOn: micOn, privacyOn: privacyOn))
         }
     }
 }
@@ -1074,9 +1120,16 @@ struct SessionDock: View {
         } label: {
             // 「显示器」那颗右边跟一个序号：远程有多块屏时，一眼看得出现在看的是第几块
             HStack(spacing: 1) {
-                Image(systemName: a.icon(os: session.os, soundOn: session.audioOn, micOn: session.micOn,
-                                         privacyOn: session.privacyState?.active ?? false))
-                    .scaledFont(size: ordinal == nil ? 19 : 15, weight: .semibold)
+                // 自绘的三颗（音画同步 / 重建画面 / 补屏）按 20×20 摆，
+                // 其余仍是系统符号、跟着字号放大；序号只跟「显示器」有关，那几颗走字号那条路
+                if a.assetIcon != nil {
+                    DockActionIcon(action: a, os: session.os, soundOn: session.audioOn, micOn: session.micOn,
+                                   privacyOn: session.privacyState?.active ?? false)
+                } else {
+                    Image(systemName: a.icon(os: session.os, soundOn: session.audioOn, micOn: session.micOn,
+                                             privacyOn: session.privacyState?.active ?? false))
+                        .scaledFont(size: ordinal == nil ? 19 : 15, weight: .semibold)
+                }
                 if let n = ordinal {
                     Text("\(n)")
                         .scaledFont(size: 10, weight: .heavy)
