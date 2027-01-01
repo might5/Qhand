@@ -35,6 +35,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.AspectRatio
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Monitor
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -513,6 +514,27 @@ private fun InfoBar(session: RemoteSession, name: String, modifier: Modifier) {
     }
 }
 
+/**
+ * 主栏里的「解锁屏幕」：对方锁着屏、而且开着「允许远程解锁本机屏幕」时才出现。
+ *
+ * 手机端这条藏在「键盘与输入」二级页底部（[UnlockSection]），电视上要先翻进去才找得到；而对方锁屏的
+ * 时候画面本来就是一片锁屏，最该一眼看到的地方是主栏。点一下走现成流程：本机存过密码就直接拿它投一次，
+ * 没存过才弹输入框（「记住」默认勾着）—— 输一次之后连着这台设备就自动解锁，和手机上「别的连可以」是同一件事。
+ */
+@Composable
+private fun TvUnlockRow(session: RemoteSession) {
+    val unlockable by session.unlockable.collectAsState()
+    val locked by session.locked.collectAsState()
+    // 对方没开「允许远程解锁本机屏幕」、或者屏幕根本没锁：这一行不出现
+    if (unlockable && locked == true) {
+        MenuListRow(
+            icon = Icons.Outlined.LockOpen,
+            label = stringResource(R.string.unlock_menu),
+            onClick = { session.askUnlock(null) },
+        )
+    }
+}
+
 /** 画面缩放的档位（只有电视有：手机上是手势缩放，见 [RemoteView.zoomed]） */
 @Composable
 private fun TvScaleRow() {
@@ -596,7 +618,11 @@ private fun TvMenuPanel(
                     firstFocus = first,
                     // 电视菜单纵向空间足，「音频」直接摆主栏，不再压进「更多」折叠
                     audioInMain = true,
-                    extra = { TvScaleRow() },
+                    // 对方锁着屏的时候，解锁是这一屏最要紧的事：主栏就给一行，不用再翻进「键盘与输入」
+                    extra = {
+                        TvUnlockRow(session)
+                        TvScaleRow()
+                    },
                 )
                 Page.VIDEO -> SubPage(stringResource(R.string.cat_video), { onPage(Page.MAIN) }) {
                     VideoCategoryPage(

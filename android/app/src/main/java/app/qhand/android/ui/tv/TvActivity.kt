@@ -9,8 +9,10 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.focusable
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +28,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -53,8 +56,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -86,10 +91,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.qhand.android.QhandApp
@@ -597,7 +604,8 @@ private fun TvDeviceCard(
     onClick: () -> Unit,
 ) {
     val ctx = LocalContext.current
-    var focused by remember { mutableStateOf(false) }
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
     val longPress = remember { booleanArrayOf(false) }
     val shape = RoundedCornerShape(18.dp)
     Box(
@@ -605,7 +613,6 @@ private fun TvDeviceCard(
             .fillMaxWidth()
             .aspectRatio(16f / 10f)
             .scale(if (focused) 1.03f else 1f)
-            .onFocusChanged { focused = it.isFocused }
             .onPreviewKeyEvent { e ->
                 val k = e.key.nativeKeyCode
                 when {
@@ -627,9 +634,15 @@ private fun TvDeviceCard(
                     else -> false
                 }
             }
-            // 外接鼠标：左键就是「连这台」，按住不放和遥控器长按确认键一样是删（行内删除键已经去掉）
-            .pointerTapLong(onClick = { if (!connecting) onClick() }, onLongPress = onDelete)
-            .focusable(),
+            // 外接鼠标：左键就是「连这台」，按住不放和遥控器长按确认键一样是删（行内删除键已经去掉）。
+            // 键盘那条（确认键和长按、菜单键）已经在上面 onPreviewKeyEvent 里吃掉并返回 true，
+            // 不会再传到这里重复触发
+            .combinedClickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = { if (!connecting) onClick() },
+                onLongClick = onDelete,
+            ),
     ) {
         // 内容层：圆角裁剪只裁封面和压在上面的文字（等于 .hc-cover 的 overflow: hidden），
         // 焦点白框留在这一层外面画，不然描边会被圆角裁掉一半
@@ -735,13 +748,32 @@ private fun TvCodeSheet(
     onConnect: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface) {
+    // 刚才那一下是鼠标还是遥控器：遥控器才画焦点框。默认不画——弹窗一打开焦点就落在「1」上，
+    // 一进来就白着一颗键，看着像「只有这颗能点」（那阵子鼠标点哪都没反应，印象更差）
+    var keyRing by remember { mutableStateOf(false) }
+    // usePlatformDefaultWidth：Dialog 默认宽度上限（约 560dp）是给手机竖屏的，电视上会让卡片只占半边
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        CompositionLocalProvider(LocalTvFocusRing provides keyRing) {
+        Surface(shape = RoundedCornerShape(26.dp), color = MaterialTheme.colorScheme.surface) {
             Column(
                 Modifier
-                    .padding(horizontal = 30.dp, vertical = 26.dp)
+                    // 电视按大屏重排：占屏宽三分之二（上限 800dp），内容整体居中，键和字都比手机那套大一号。
+                    // 竖向要压住——1080p 的电视只有 720dp 高，四行键盘加标题一行一行堆起来很容易顶到边
+                    .fillMaxWidth(0.68f)
+                    .widthIn(max = 800.dp)
+                    .padding(horizontal = 44.dp, vertical = 24.dp)
+                    // 鼠标或手指一碰，焦点框就收起来（只看着，不消费事件）
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                awaitPointerEvent()
+                                keyRing = false
+                            }
+                        }
+                    }
                     // 弹窗是独立的窗口，首页那层按键拦截收不到这里的事件：遥控器的数字键在这儿接
                     .onPreviewKeyEvent { e ->
+                        if (e.type == KeyEventType.KeyDown) keyRing = true
                         if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                         val k = e.key.nativeKeyCode
                         when {
@@ -767,7 +799,8 @@ private fun TvCodeSheet(
                             }
                             else -> false
                         }
-                    }
+                    },
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
                     stringResource(
@@ -777,9 +810,11 @@ private fun TvCodeSheet(
                             else -> R.string.tv_enter_code
                         },
                     ),
-                    style = MaterialTheme.typography.titleLarge,
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
                 )
-                Spacer(Modifier.height(2.dp))
+                Spacer(Modifier.height(6.dp))
                 Text(
                     stringResource(
                         when {
@@ -789,37 +824,48 @@ private fun TvCodeSheet(
                         },
                     ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 16.sp,
+                    textAlign = TextAlign.Center,
                     maxLines = 2,
                 )
                 Spacer(Modifier.height(14.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     if (addrMode) {
-                        // 地址是一整串，不是一格一位：宽度跟着内容长（长了字号缩一档，别顶出弹窗）
-                        val cell = RoundedCornerShape(12.dp)
+                        // 地址是一整串，不是一格一位：占满整行宽度（长了字号缩一档），电视上看着像一条输入条
+                        val cell = RoundedCornerShape(14.dp)
                         Box(
                             Modifier
-                                .width((addr.length.coerceIn(12, 26) * 14 + 44).dp)
-                                .height(56.dp)
+                                .weight(1f)
+                                .height(68.dp)
                                 .background(MaterialTheme.colorScheme.surfaceContainerHighest, cell)
-                                .border(2.dp, if (error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary, cell)
-                                .padding(horizontal = 14.dp),
+                                .border(
+                                    2.dp,
+                                    if (error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                    cell,
+                                )
+                                .padding(horizontal = 24.dp),
                             contentAlignment = Alignment.CenterStart,
                         ) {
                             Text(
                                 addr,
                                 fontFamily = Mono,
-                                fontSize = if (addr.length > 20) 18.sp else 22.sp,
+                                fontSize = if (addr.length > 22) 22.sp else 28.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                             )
                         }
                     } else {
                         for (i in 0 until 6) {
-                            if (i == 3) Spacer(Modifier.width(8.dp))
-                            val cell = RoundedCornerShape(12.dp)
+                            // 六位控制码：格子之间留缝，中间（三位一组）留大一点的缝
+                            if (i > 0) Spacer(Modifier.width(if (i == 3) 20.dp else 10.dp))
+                            val cell = RoundedCornerShape(14.dp)
                             Box(
                                 Modifier
-                                    .size(width = 50.dp, height = 56.dp)
+                                    .size(width = 64.dp, height = 72.dp)
                                     // 格子只放一位数字，不需要圆角裁剪：裁了只会把 2dp 高亮描边削掉一半
                                     .background(MaterialTheme.colorScheme.surfaceContainerHighest, cell)
                                     .border(
@@ -829,56 +875,77 @@ private fun TvCodeSheet(
                                     ),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text(code.getOrNull(i)?.toString() ?: "", fontFamily = Mono, fontSize = 30.sp, fontWeight = FontWeight.SemiBold)
+                                Text(code.getOrNull(i)?.toString() ?: "", fontFamily = Mono, fontSize = 34.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
-                    if (busy) {
-                        Spacer(Modifier.width(20.dp))
-                        CircularProgressIndicator(Modifier.size(32.dp))
-                    }
+                    if (busy) CircularProgressIndicator(Modifier.size(32.dp))
                 }
                 Text(
                     error ?: "",
                     color = if (error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                     // 地址模式的提示是整句中文（格式错 / 连不上），一行装不下
+                    fontSize = 16.sp,
+                    textAlign = TextAlign.Center,
                     maxLines = 2,
-                    modifier = Modifier.padding(top = 6.dp).heightIn(min = 22.dp),
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 24.dp),
                 )
                 Spacer(Modifier.height(6.dp))
-                // 数字键盘（地址模式多一行 `.0:`）
+                // 数字键盘（地址模式多一行 `.0:`）。一行三颗 140dp 的键，加间距正好 452dp
                 val rows = if (addrMode) listOf("123", "456", "789", ".0:") else listOf("123", "456", "789")
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     rows.forEachIndexed { r, row ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                             row.forEachIndexed { c, d ->
-                                TvKey(d.toString(), if (r == 0 && c == 0) Modifier.focusRequester(firstKey) else Modifier) {
-                                    if (addrMode) onTypeAddr(d) else onType(d)
-                                }
+                                TvKey(
+                                    label = d.toString(),
+                                    modifier = if (r == 0 && c == 0) Modifier.focusRequester(firstKey) else Modifier,
+                                    width = 140.dp,
+                                    height = 68.dp,
+                                    labelSize = 28.sp,
+                                ) { if (addrMode) onTypeAddr(d) else onType(d) }
                             }
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        TvKey(icon = Icons.AutoMirrored.Outlined.Backspace) { onDropLast() }
+                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        TvKey(icon = Icons.AutoMirrored.Outlined.Backspace, width = 140.dp, height = 68.dp) { onDropLast() }
                         if (addrMode) {
                             // 地址不等六位，也就不自动连：输完自己按「连接」（半截地址连过去只会白等一轮）
-                            TvKey(stringResource(R.string.connect), accent = true, enabled = addr.isNotEmpty() && !busy, wide = true) { onConnect() }
+                            TvKey(
+                                label = stringResource(R.string.connect),
+                                accent = true,
+                                enabled = addr.isNotEmpty() && !busy,
+                                width = 296.dp,
+                                height = 68.dp,
+                                labelSize = 28.sp,
+                            ) { onConnect() }
                         } else {
-                            TvKey("0") { onType('0') }
-                            TvKey(stringResource(R.string.connect), accent = true, enabled = code.length == 6 && !busy, wide = true) { onConnect() }
+                            TvKey(label = "0", width = 140.dp, height = 68.dp, labelSize = 28.sp) { onType('0') }
+                            TvKey(
+                                label = stringResource(R.string.connect),
+                                accent = true,
+                                enabled = code.length == 6 && !busy,
+                                width = 140.dp,
+                                height = 68.dp,
+                                labelSize = 28.sp,
+                            ) { onConnect() }
                         }
                     }
                 }
                 // 两种模式互相切换：配对（对方要配对码）时只有控制码，不给切
                 if (!pairing) {
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(12.dp))
                     TvKey(
                         label = stringResource(if (addrMode) R.string.tv_use_code else R.string.tv_use_addr),
                         wide = true,
+                        width = 452.dp,
+                        height = 64.dp,
+                        labelSize = 22.sp,
                     ) { onMode(if (addrMode) AddMode.CODE else AddMode.ADDR) }
                 }
             }
         }
+        } // CompositionLocalProvider(LocalTvFocusRing)：焦点框开关只在这个弹窗里生效
     }
 }
 
@@ -904,32 +971,12 @@ private fun paperBrush(os: String?): Brush = when (OsKind.of(os)) {
     OsKind.UNKNOWN -> Home.wallpaperGeneric
 }
 
+/** 要不要画焦点框（白底 + 放大）。焦点框是给遥控器看的，它得知道现在停在哪颗键上；
+ * 鼠标有指针，再画一圈白底反而像「只有这颗能点」。切换见 `TvCodeSheet` */
+private val LocalTvFocusRing = compositionLocalOf { true }
+
 /** 封面上的字：一层淡阴影，浅色壁纸上也读得清 */
 private val coverShadow = Shadow(color = Color.Black.copy(alpha = 0.45f), offset = Offset(0f, 1f), blurRadius = 4f)
-
-/**
- * 外接鼠标的点击。遥控器走 [clickOnCenter]，鼠标是另一条路：Android 不会把鼠标左键翻译成「确认键」，
- * 界面上没有指针手势就一点反应都没有——首页敲控制码、选设备、开关都得能用鼠标点
- */
-fun Modifier.pointerTap(onClick: () -> Unit): Modifier = pointerInput(Unit) {
-    detectTapGestures(onTap = { onClick() })
-}
-
-/** 鼠标点一下 = 点击，按住不放 = 长按（设备卡：长按删，和遥控器长按确认键同一件事） */
-fun Modifier.pointerTapLong(onClick: () -> Unit, onLongPress: () -> Unit): Modifier = pointerInput(Unit) {
-    detectTapGestures(onTap = { onClick() }, onLongPress = { onLongPress() })
-}
-
-/** 遥控器的确认键 / 回车 = 点击 */
-fun Modifier.clickOnCenter(onClick: () -> Unit): Modifier = onPreviewKeyEvent { e ->
-    val k = e.key.nativeKeyCode
-    if (k == AndroidKeyEvent.KEYCODE_DPAD_CENTER || k == AndroidKeyEvent.KEYCODE_ENTER || k == AndroidKeyEvent.KEYCODE_NUMPAD_ENTER) {
-        if (e.type == KeyEventType.KeyUp) onClick()
-        true
-    } else {
-        false
-    }
-}
 
 @Composable
 private fun TvKey(
@@ -942,30 +989,51 @@ private fun TvKey(
     enabled: Boolean = true,
     wide: Boolean = false,
     height: androidx.compose.ui.unit.Dp = 48.dp,
+    /** 固定宽度。电视那个添加设备的弹窗要按大屏重排，手机这套 76dp 在 1080p 上太小；null 走原来的规则 */
+    width: androidx.compose.ui.unit.Dp? = null,
+    /** 键上的字多大。和 [width] 一起放大 */
+    labelSize: androidx.compose.ui.unit.TextUnit = 22.sp,
     onClick: () -> Unit,
 ) {
-    var focused by remember { mutableStateOf(false) }
+    // 焦点状态从 clickable 的 interactionSource 读：点一下、聚焦、遥控器确认都走 clickable 同一个节点，
+    // 不再自己挂 onFocusChanged + focusable 两套焦点源（容易不同步）
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val ring = focused && LocalTvFocusRing.current
     val bg = when {
-        focused -> Color.White
+        ring -> Color.White
         accent && enabled -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.surfaceContainerHigh
     }
     val fg = when {
-        focused -> Color(0xFF1C1C1C)
+        ring -> Color(0xFF1C1C1C)
         !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)
         else -> MaterialTheme.colorScheme.onSurface
     }
     Row(
         modifier
             .height(height)
-            .then(if (wide) Modifier else Modifier.width(if (label != null && label.length > 1) 120.dp else 76.dp))
-            .scale(if (focused) 1.06f else 1f)
+            .then(
+                when {
+                    width != null -> Modifier.width(width)
+                    wide -> Modifier
+                    label != null && label.length > 1 -> Modifier.width(120.dp)
+                    else -> Modifier.width(76.dp)
+                },
+            )
+            .scale(if (ring) 1.06f else 1f)
             .clip(RoundedCornerShape(14.dp))
             .background(bg)
-            .onFocusChanged { focused = it.isFocused }
-            .clickOnCenter { if (enabled) onClick() }
-            .pointerTap { if (enabled) onClick() }
-            .focusable()
+            // 触摸、外接鼠标左键、遥控器确认键三条路都交给 clickable。以前拆成 clickOnCenter +
+            // pointerTap + focusable 三段：鼠标按下时内层 focusable 先把这次 Press 拿去聚焦，
+            // 外层 detectTapGestures 就看不到「还没被消费的落下」，鼠标点这个弹窗里的键全都没反应
+            // （遥控器的数字键走 onPreviewKeyEvent，跟焦点无关，所以一直好用）
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+                onClick = onClick,
+            )
             .padding(horizontal = 18.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
@@ -973,7 +1041,7 @@ private fun TvKey(
         icon?.let { Icon(it, label, tint = fg) }
         leading?.let { it(); if (label != null) Spacer(Modifier.width(10.dp)) }
         if (icon != null && label != null && wide) Spacer(Modifier.width(10.dp))
-        if (label != null && (icon == null || wide)) Text(label, color = fg, fontSize = 22.sp, fontWeight = FontWeight.Medium)
+        if (label != null && (icon == null || wide)) Text(label, color = fg, fontSize = labelSize, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -1079,7 +1147,8 @@ private fun TvSettingRow(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    var focused by remember { mutableStateOf(false) }
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
     val bg = if (focused) Brand.c1 else MaterialTheme.colorScheme.surfaceContainerHigh
     val fg = if (focused) Color.White else MaterialTheme.colorScheme.onSurface
     val sub = if (focused) Color.White.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
@@ -1090,10 +1159,11 @@ private fun TvSettingRow(
             .scale(if (focused) 1.02f else 1f)
             .clip(RoundedCornerShape(14.dp))
             .background(bg)
-            .onFocusChanged { focused = it.isFocused }
-            .clickOnCenter { onClick() }
-            .pointerTap { onClick() }
-            .focusable()
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick,
+            )
             .padding(horizontal = 20.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
