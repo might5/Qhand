@@ -45,7 +45,7 @@ export interface ConnDefaults {
    * 具体格式 = 用户手选，连接后不再自动换（见 defaultQuality 里的 manualCodec）
    */
   codec: CodecChoice;
-  /** 连上时的帧率：只有 60 / 90 / 120 三档，同时决定被控端虚拟显示器的刷新率 */
+  /** 连上时的帧率：只有 30 / 60 / 90 / 120 四档，同时决定被控端虚拟显示器的刷新率 */
   fps: number;
   /** 选路偏好：自动 / 优先直连 / 仅中转（见 lib/api.ts 的 RoutePolicy） */
   route: RoutePolicy;
@@ -78,7 +78,7 @@ const isPreset = (v: unknown): v is PresetId => PRESETS.some((p) => p.id === v);
 const isCodec = (v: unknown): v is Codec => CODEC_PRIORITY.some((c) => c === v);
 const isCodecChoice = (v: unknown): v is CodecChoice => v === "auto" || isCodec(v);
 const isRoute = (v: unknown): v is RoutePolicy => v === "auto" || v === "preferDirect" || v === "relayOnly";
-/** 帧率只认 60 / 90 / 120 三档（见 presets.ts 的 FPS_LEVELS） */
+/** 帧率只认 30 / 60 / 90 / 120 四档（见 presets.ts 的 FPS_LEVELS） */
 const isFps = (v: unknown): v is number => FPS_LEVELS.some((f) => f === v);
 const bool = (v: unknown, fallback: boolean) => (typeof v === "boolean" ? v : fallback);
 /** 码率滑块的值：0（跟着档位）或者 0.5 Mbps–无限制 之间 */

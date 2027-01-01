@@ -215,28 +215,34 @@ const COMMON: &[(u32, u32)] = &[
     (1680, 1050),
 ];
 
-/// 虚拟显示器注册的刷新率档位：只有 60 / 90 / 120 三档，和控制端选的帧率一一对应
+/// 虚拟显示器注册的刷新率档位：只有 30 / 60 / 90 / 120 四档，和控制端选的帧率一一对应
 /// （和 macOS 的 `mac::HZ_RATES`、协议的 `QualitySettings::fps` 是同一套档位）
-const HZ_LEVELS: [u32; 3] = [60, 90, 120];
+const HZ_LEVELS: [u32; 4] = [30, 60, 90, 120];
 
-/// 把任意刷新率吸附到 [`HZ_LEVELS`] 里最近的一档：虚拟屏只留这三档，144/165 之类的落到 120。
-/// 分界点和协议的 `snap_fps` 保持一致（并列时取高一档），两处不能各算一套
+/// 把任意刷新率吸附到 [`HZ_LEVELS`] 里最近的一档：虚拟屏只留这四档，144/165 之类的落到 120。
+/// 分界点和协议的 `snap_fps` 保持一致（并列时取高一档），两处不能各算一套。
+/// 30 是控制端能选的最低档，选了就给 30；比 30 还小只可能是后台省流（或者 0 这种没读到的值），
+/// 屏不跟着掉下去，按 60 给
 pub(super) fn snap_hz(hz: u32) -> u32 {
-    if hz < 75 {
-        HZ_LEVELS[0]
-    } else if hz < 105 {
-        HZ_LEVELS[1]
-    } else {
-        HZ_LEVELS[2]
+    if hz < HZ_LEVELS[0] {
+        return HZ_LEVELS[1];
     }
+    let mut best = HZ_LEVELS[0];
+    for pair in HZ_LEVELS.windows(2) {
+        let mid = (pair[0] + pair[1]) / 2;
+        if hz >= mid {
+            best = pair[1];
+        }
+    }
+    best
 }
 
-/// 设置文件里最多列几个分辨率（每个再乘上三档刷新率）。留够控制端常用的那些，又不至于让驱动的模式表
+/// 设置文件里最多列几个分辨率（每个再乘上四档刷新率）。留够控制端常用的那些，又不至于让驱动的模式表
 /// 大到拖慢启用；超出的按"最近用过"淘汰（见 [`write_settings`]）
 const MAX_LISTED: usize = 48;
 
 /// 设置文件的内容：一个显示器，`mode` 排第一（首选），`known` 是上次也列在这里的尺寸（控制端用过），
-/// 再加上几个常见的分辨率。刷新率只给 60 / 90 / 120 三档（想要的档排在最前），其余档位一概不注册。
+/// 再加上几个常见的分辨率。刷新率只给 30 / 60 / 90 / 120 四档（想要的档排在最前），其余档位一概不注册。
 /// 不写全局的刷新率：驱动会把它们和每个分辨率组合一遍，和单独写的重复
 pub(super) fn settings_xml(mode: Mode, known: &[(u32, u32)]) -> String {
     let mut list: Vec<(u32, u32, Vec<u32>)> = Vec::new();
@@ -623,8 +629,8 @@ mod tests {
             &[],
         );
         let first = xml.find("<width>").unwrap();
-        // 144 不在三档里：吸附到 120 排在最前，另外两档补在后面
-        assert!(xml[first..].starts_with("<width>2560</width>\n            <height>1440</height>\n            <refresh_rate>120</refresh_rate>\n            <refresh_rate>60</refresh_rate>\n            <refresh_rate>90</refresh_rate>"));
+        // 144 不在四档里：吸附到 120 排在最前，另外三档补在后面（30 也是可选的一档）
+        assert!(xml[first..].starts_with("<width>2560</width>\n            <height>1440</height>\n            <refresh_rate>120</refresh_rate>\n            <refresh_rate>30</refresh_rate>\n            <refresh_rate>60</refresh_rate>\n            <refresh_rate>90</refresh_rate>"));
         assert_eq!(
             xml.matches("<width>2560</width>\n            <height>1440</height>")
                 .count(),
@@ -636,7 +642,7 @@ mod tests {
         // XML 注释里不能有 --
         assert!(!xml.replace("<!--", "").replace("-->", "").contains("--"));
         let plain = settings_xml(Mode::default(), &[]);
-        // 每个分辨率都只有 60 / 90 / 120 三档（主分辨率也在内），别的档位一个都不注册
+        // 每个分辨率都只有 30 / 60 / 90 / 120 四档（主分辨率也在内），别的档位一个都不注册
         let resolutions = plain.matches("<width>").count();
         for hz in HZ_LEVELS {
             assert_eq!(

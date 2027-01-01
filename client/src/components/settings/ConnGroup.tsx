@@ -155,7 +155,7 @@ export function ConnGroup() {
       </Row>
       <div className="am-hint">{t("settings.conn.codecHint")}</div>
 
-      {/* 帧率：只有 60 / 90 / 120 三档，改一项就存。这个值同时决定被控端采集的节拍
+      {/* 帧率：只有 30 / 60 / 90 / 120 四档，改一项就存。这个值同时决定被控端采集的节拍
           和虚拟显示器的刷新率（见 host/pipeline.rs 与 virtual_display 的 set_quality） */}
       <Row label={t("settings.conn.fps")}>
         <div className="segmented wrap" role="group" aria-label={t("settings.conn.fps")}>

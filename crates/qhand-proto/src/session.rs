@@ -1149,8 +1149,8 @@ pub const INPUT_MAX_AGE: Duration = Duration::from_secs(2);
 #[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct QualitySettings {
-    /// 帧率：用户可选 60 / 90 / 120 三档，同时决定被控端虚拟显示器的刷新率
-    /// （非这三档的值会在 [`QualitySettings::sanitized`] 里吸附到最近的一档；
+    /// 帧率：用户可选 30 / 60 / 90 / 120 四档，同时决定被控端虚拟显示器的刷新率
+    /// （非这四档的值会在 [`QualitySettings::sanitized`] 里吸附到最近的一档；
     /// 控制端后台省流用的 ≤ [`FPS_THROTTLE_MAX`] 例外，原样保留）
     #[n(0)]
     pub fps: u8,
@@ -1186,31 +1186,36 @@ pub(crate) fn is_false(v: &bool) -> bool {
     !*v
 }
 
-/// 用户能选的帧率：这三档和虚拟显示器的刷新率一一对应（采集节拍、虚拟屏刷新率、协议里的 fps 共用一套）
-pub const FPS_LEVELS: [u8; 3] = [60, 90, 120];
+/// 用户能选的帧率：这四档和虚拟显示器的刷新率一一对应（采集节拍、虚拟屏刷新率、协议里的 fps 共用一套）。
+/// 最低那档给 30：手机当控制端、长时间挂着看的时候，60 的一半就够用，发热与流量都少一半
+pub const FPS_LEVELS: [u8; 4] = [30, 60, 90, 120];
 
 /// 控制端在后台/窗口隐藏时用的低帧节流上限（见 client 的 `BACKGROUND_FPS`、iOS 的 `RemoteSession`）：
 /// 这是省流手段，不是用户选的档位，[`snap_fps`] 原样留着不吸附（虚拟屏那边照样按 [`FPS_LEVELS`] 取档）
 pub const FPS_THROTTLE_MAX: u8 = 10;
 
-/// 帧率归一：用户档位吸附到 [`FPS_LEVELS`] 里最近的一档（老客户端传 30/144 之类的值也能落到三档上），
-/// 后台节流用的低帧（≤ [`FPS_THROTTLE_MAX`]）原样保留，0 抬到 1
+/// 帧率归一：用户档位吸附到 [`FPS_LEVELS`] 里最近的一档（144 之类的值落到 120），
+/// 后台节流用的低帧（≤ [`FPS_THROTTLE_MAX`]）原样保留，0 抬到 1。
+/// 相邻两档取中点，落在中点或更高就算下一档（45 → 60、75 → 90、105 → 120），
+/// 与虚拟屏那边的 `snap_hz` / `nearest_hz` 是同一套分界，几处不能各算一套
 pub fn snap_fps(fps: u8) -> u8 {
     if fps <= FPS_THROTTLE_MAX {
-        fps.max(1)
-    } else if fps < 75 {
-        FPS_LEVELS[0]
-    } else if fps < 105 {
-        FPS_LEVELS[1]
-    } else {
-        FPS_LEVELS[2]
+        return fps.max(1);
     }
+    let mut best = FPS_LEVELS[0];
+    for pair in FPS_LEVELS.windows(2) {
+        let mid = (u16::from(pair[0]) + u16::from(pair[1])) / 2;
+        if u16::from(fps) >= mid {
+            best = pair[1];
+        }
+    }
+    best
 }
 
 impl Default for QualitySettings {
     fn default() -> Self {
         Self {
-            fps: FPS_LEVELS[2],
+            fps: FPS_LEVELS[3],
             bitrate_kbps: 4_000,
             max_short: 1080,
             adaptive: true,
@@ -1432,13 +1437,17 @@ mod tests {
         );
     }
 
-    /// 用户选的帧率只有 60 / 90 / 120 三档，别的值吸附到最近的一档；后台省流用的低帧原样留着
+    /// 用户选的帧率只有 30 / 60 / 90 / 120 四档，别的值吸附到最近的一档；后台省流用的低帧原样留着
     #[test]
-    fn fps_snaps_to_the_three_levels() {
+    fn fps_snaps_to_the_levels() {
         for fps in FPS_LEVELS {
             assert_eq!(snap_fps(fps), fps);
         }
-        assert_eq!(snap_fps(30), 60);
+        assert_eq!(snap_fps(30), 30);
+        assert_eq!(snap_fps(15), 30);
+        assert_eq!(snap_fps(44), 30);
+        // 正好卡在两档中间取高一档：45 → 60
+        assert_eq!(snap_fps(45), 60);
         assert_eq!(snap_fps(60), 60);
         assert_eq!(snap_fps(74), 60);
         assert_eq!(snap_fps(75), 90);
@@ -1454,6 +1463,7 @@ mod tests {
         assert_eq!(snap_fps(0), 1);
         // 默认档就是最高档
         assert_eq!(QualitySettings::default().fps, 120);
+        // 33 离 30 更近，吸附到 30 那一档
         assert_eq!(
             QualitySettings {
                 fps: 33,
@@ -1461,7 +1471,7 @@ mod tests {
             }
             .sanitized()
             .fps,
-            60
+            30
         );
     }
 

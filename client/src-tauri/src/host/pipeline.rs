@@ -259,7 +259,7 @@ fn degrade_codec(settings: &mut QualitySettings, failed: &mut Vec<Codec>) -> boo
 fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out: Outbox) {
     capture::raise_priority();
     let mut settings = *ctrl.settings.lock().unwrap();
-    // 采集与节流都按控制端选的帧率来（只有 60 / 90 / 120 三档，见 `QualitySettings::fps`）。
+    // 采集与节流都按控制端选的帧率来（只有 30 / 60 / 90 / 120 四档，见 `QualitySettings::fps`）。
     // ScreenCaptureKit 的 `minimumFrameInterval` 只封顶不补帧，所以屏上跑不满这个值时自然按屏的节拍投帧。
     // 同一个值也送给虚拟显示器当刷新率（见设置变化分支里的 `virtual_display::set_quality`）
     let mut fps = settings.fps;

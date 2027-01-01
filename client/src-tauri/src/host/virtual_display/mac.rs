@@ -118,17 +118,18 @@ const MAIN_QUIET: Duration = Duration::from_secs(3);
 const STARTING: Duration = Duration::from_millis(100);
 /// 打开防窥之后这么久黑窗口还没盖上（主线程没处理），就算没能打开
 const COVER_WAIT: Duration = Duration::from_secs(5);
-/// 虚拟显示器的刷新率档位：只有 60 / 90 / 120 三档，和帧率（`QualitySettings::fps`）一一对应。
+/// 虚拟显示器的刷新率档位：只有 30 / 60 / 90 / 120 四档，和帧率（`QualitySettings::fps`）一一对应。
 /// 全部注册进 `settings.modes`，系统设置 → 显示器 里就能挑（多档才出选单）。合成节拍跟的是
 /// **当前选中的那一档**（实测：注册 50/60/75 选中 75 时 ScreenCaptureKit 稳定采到 75.0fps、
 /// p99 间隔 13.33ms），控制端选的帧率也落在这一套档位上。换档走
 /// [`VirtualDisplay::sync_refresh_rate`]，只替换模式、不重建屏
-const HZ_RATES: [f64; 3] = [60.0, 90.0, 120.0];
+const HZ_RATES: [f64; 4] = [30.0, 60.0, 90.0, 120.0];
 /// 建屏用的刷新率（[`HzWant::default`] 算出来也是它）：默认取最高档，控制端选了别的档
 /// 由 [`set_quality`] 换过去
 const HZ: f64 = 120.0;
-/// 自动档的刷新率不低于它：屏太慢，控制端操作起来一卡一卡的
-const HZ_MIN: f64 = HZ_RATES[0];
+/// 后台省流时的刷新率下限：屏太慢，控制端操作起来一卡一卡的。
+/// 30 那一档是用户能选的最低档，控制端明确选了 30 帧就降到 30；比 30 还低的只可能是省流压下来的帧率，屏不跟着掉
+const HZ_MIN: f64 = 60.0;
 /// 虚拟显示器的身份（"AH"、"vd"）：一直一样，macOS 按它记住排列和窗口的位置
 const VENDOR: u32 = 0x4148;
 const PRODUCT: u32 = 0x7664;
@@ -216,7 +217,7 @@ fn mirror(id: CGDirectDisplayID, of: CGDirectDisplayID) {
     }
 }
 
-/// 控制端要的虚拟显示器刷新率：控制端选的帧率（60 / 90 / 120，其余值由协议层吸附）
+/// 控制端要的虚拟显示器刷新率：控制端选的帧率（30 / 60 / 90 / 120，其余值由协议层吸附）
 /// 就是这一档，落在 [`HZ_RATES`] 里最近的一档上：屏上只有注册过的模式能换
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct HzWant {
@@ -249,8 +250,10 @@ fn shown_hz(id: CGDirectDisplayID) -> Option<f64> {
 
 /// 现在该用的刷新率
 fn wanted_hz() -> f64 {
-    let fps = HZ_WANT.lock().unwrap().fps;
-    nearest_hz(f64::from(fps).clamp(HZ_MIN, *HZ_RATES.last().unwrap()))
+    let fps = f64::from(HZ_WANT.lock().unwrap().fps);
+    // 30 档是用户选的，照降到 30；比 30 还小只可能是后台省流，那时屏按 HZ_MIN 跑
+    let floor = if fps >= HZ_RATES[0] { HZ_RATES[0] } else { HZ_MIN };
+    nearest_hz(fps.clamp(floor, *HZ_RATES.last().unwrap()))
 }
 
 /// 注册过的档位里离 `hz` 最近的一档：只有注册过的模式能换，离得远也比没得换好。
@@ -1606,19 +1609,24 @@ mod hz_tests {
         assert_eq!(nearest_hz(120.0), 120.0);
         assert_eq!(nearest_hz(144.0), 120.0);
         assert_eq!(nearest_hz(90.0), 90.0);
-        assert_eq!(nearest_hz(15.0), 60.0);
+        // 30 那一档进来之后，最近的档就是 30（省流低帧由 `wanted_hz` 的 floor 兜到 60，见下）
+        assert_eq!(nearest_hz(15.0), 30.0);
         assert_eq!(nearest_hz(70.0), 60.0);
         // 正好卡在两档中间：取高一档，和协议那边 `snap_fps(75) == 90` 对齐
         assert_eq!(nearest_hz(75.0), 90.0);
         // 帧率落在三档上，不足 60 的抬到 60
         *HZ_WANT.lock().unwrap() = HzWant { fps: 120, epoch: 1 };
         assert_eq!(wanted_hz(), 120.0);
-        *HZ_WANT.lock().unwrap() = HzWant { fps: 15, epoch: 2 };
+        // 用户明确选的 30 帧：屏也降到 30
+        *HZ_WANT.lock().unwrap() = HzWant { fps: 30, epoch: 2 };
+        assert_eq!(wanted_hz(), 30.0);
+        // 省流把帧率压到 30 以下：屏不跟着掉，仍按 60
+        *HZ_WANT.lock().unwrap() = HzWant { fps: 15, epoch: 3 };
         assert_eq!(wanted_hz(), 60.0);
         // 90 落在 90 上，76 抬到 90
-        *HZ_WANT.lock().unwrap() = HzWant { fps: 90, epoch: 3 };
+        *HZ_WANT.lock().unwrap() = HzWant { fps: 90, epoch: 4 };
         assert_eq!(wanted_hz(), 90.0);
-        *HZ_WANT.lock().unwrap() = HzWant { fps: 76, epoch: 4 };
+        *HZ_WANT.lock().unwrap() = HzWant { fps: 76, epoch: 5 };
         assert_eq!(wanted_hz(), 90.0);
         *HZ_WANT.lock().unwrap() = HzWant::default();
         assert_eq!(wanted_hz(), HZ);

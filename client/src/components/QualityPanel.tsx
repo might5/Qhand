@@ -141,7 +141,7 @@ export function QualityPanel({
             </>
           )}
 
-          {/* 帧率：只有 60 / 90 / 120 三档（见 presets 的 FPS_LEVELS），和对方虚拟显示器的刷新率是同一套档位。
+          {/* 帧率：只有 30 / 60 / 90 / 120 四档（见 presets 的 FPS_LEVELS），和对方虚拟显示器的刷新率是同一套档位。
               改这里只动本次远程（「连接默认」在设置面板里），和上面几项一样是重发一次设置 */}
           <Label text={t("quality.fps")} hint={t("quality.fpsHint")} />
           <div className="segmented" role="group" aria-label={t("quality.fps")}>

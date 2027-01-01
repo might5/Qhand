@@ -12,7 +12,7 @@ export interface Preset {
  * 帧率档位：只有 60 / 90 / 120 三档，和虚拟显示器的刷新率一一对应（见「连接默认」里的帧率行）。
  * 控制端提的这个值同时决定被控端采集的节拍与虚拟屏的刷新率 —— 三处必须是同一套档位。
  */
-export const FPS_LEVELS = [60, 90, 120] as const;
+export const FPS_LEVELS = [30, 60, 90, 120] as const;
 
 /** 默认帧率：取最高档，屏幕带不动时由被控端吸附到它能跑的那一档 */
 export const FPS = 120;
