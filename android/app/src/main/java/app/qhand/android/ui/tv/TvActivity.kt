@@ -832,8 +832,12 @@ private fun TvCodeSheet(
                 )
                 Spacer(Modifier.height(14.dp))
                 Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    // 地址是一整串、要占满一行；控制码是六颗固定宽的格子，宽度交给内容，
+                    // 由外层 Column 的 CenterHorizontally 居中。
+                    // 这里不能再套 spacedBy(16dp)：卡片内容区只有 456dp，六颗 64dp 加格子间的
+                    // 显式留缝已经是 444dp，再按每缝 16dp 补 5 道就是 524dp，最后一格会被右边裁掉
+                    if (addrMode) Modifier.fillMaxWidth() else Modifier,
+                    horizontalArrangement = if (addrMode) Arrangement.spacedBy(16.dp) else Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (addrMode) {
@@ -1180,10 +1184,10 @@ private fun TvSettingRow(
 /**
  * 电视上的「连接默认」：每次连接开始时用的那套参数。
  *
- * 手机端的入口在设置页的「视频与画面」（画质 / 帧率 / 编码 / 防窥）和「网络与设备」（选路）里；
+ * 手机端的入口在设置页的「视频与画面」（画质 / 帧率 / 编码 / 窗口满屏 / 防窥）和「网络与设备」（选路）里；
  * 电视上没有那个设置页，于是单开一页，对话框直接复用手机端那一套，写的是同一份 [Settings]
  * （[app.qhand.android.controller.RemoteSession] 开局按 preset / fps / bitrateKbps / codec /
- * privacy / route 开画质、防窥与选路）。改完只影响下一次连接，不打断正在跑的会话。
+ * fillWindows / privacy / route 开画质、铺满、防窥与选路）。改完只影响下一次连接，不打断正在跑的会话。
  */
 @Composable
 private fun TvConnDefaults(onBack: () -> Unit) {
@@ -1219,6 +1223,7 @@ private fun TvConnDefaults(onBack: () -> Unit) {
         ) { dialog = "rate" }
         TvSettingRow(stringResource(R.string.quality_fps), stringResource(R.string.fps_value, s.fps)) { dialog = "fps" }
         TvSettingRow(stringResource(R.string.codec), codecSettingName(s.codec)) { dialog = "codec" }
+        TvSettingRow(stringResource(R.string.fill_windows), if (s.fillWindows) onText else offText) { dialog = "fill" }
         TvSettingRow(stringResource(R.string.privacy_toggle), if (s.privacy) onText else offText) { dialog = "privacy" }
         TvSettingRow(stringResource(R.string.route_pref), routeName(s.route)) { dialog = "route" }
         Spacer(Modifier.height(6.dp))
@@ -1292,6 +1297,18 @@ private fun TvConnDefaults(onBack: () -> Unit) {
             onSelect = { on ->
                 dialog = null
                 app.updateSettings { it.copy(privacy = on) }
+            },
+        )
+        "fill" -> ChoiceDialog(
+            title = stringResource(R.string.fill_windows),
+            options = listOf(false, true),
+            selected = s.fillWindows,
+            label = { on -> Text(if (on) onText else offText) },
+            onDismiss = { dialog = null },
+            onSelect = { on ->
+                dialog = null
+                // 只记进「连接默认」：每次连上（含重连）由 RemoteSession.pushFill 表态一次
+                app.updateSettings { it.copy(fillWindows = on) }
             },
         )
         "route" -> ChoiceDialog(
