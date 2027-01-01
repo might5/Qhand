@@ -3,6 +3,18 @@
 格式：每个版本一节，标题写成 `## vX.Y.Z` 或 `## vX.Y.Z-rc.N`。
 发布时 `.github/workflows/release.yml` 会把与 tag 同名的那一节插到 Release 说明的最前面，所以标题必须和 tag 完全一致。
 
+## v1.0.2-rc.10 — 2027-01-01
+
+这一版把攒着的四件活一起出：Dock 四颗功能键换成定下来的系统符号，局域网发现可选网卡广播，按过快捷操作里的「锁屏」之后 10 秒内不再自动解锁，电视端输入弹窗的点击与焦点收成一套并按 1080p 重排。
+
+- **Dock 四颗图标换成系统符号**（`ios/Qhand/Session/SessionDock.swift`、`ios/Qhand/Session/OrbToolbar.swift`、`client/src/components/Icons.tsx`）：音画同步 `video.and.waveform` → `waveform.circle`（圆框波形，与音量用的 `speaker.wave.2` 分开，20pt 下不会读成同一颗）；重建画面 `arrow.triangle.2.circlepath.camera` → `arrow.counterclockwise`（逆时针，方向与刷新用的 `arrow.clockwise` 相反，避免读成刷新界面/重连）；高分辨率补屏 `sparkles` → `rectangle.grid.3x2`（3×2 像素格，替掉读起来像「优化/美化」的星群）；窗口满屏 `arrow.up.left.and.arrow.down.right` → `square.resize`（虚线框里双向斜箭头）。Dock 条与长按功能面板同名同形一起改（面板里原本是 `waveform.path` / `arrow.clockwise`，一并对齐）；桌面端 `IconRestart` 的 `data-sym` 与自绘 SVG 一起换成逆时针箭头，普通刷新 `IconRefresh` 不动。三颗自绘 `Dock*.imageset` 保留在 `Assets.xcassets` 里，`assetIcon` 仍返回 nil 走系统符号，要恢复只放开三行注释。
+- **局域网发现可选网卡广播**（新增 `crates/qhand-link/src/discover/iface.rs`，`broadcast.rs`、`mod.rs`、`crates/qhand-mobile/src/lan.rs`、`client/src-tauri/src/{config,lan,lib}.rs`、`winsvc/ipc.rs`、`client/src/lib/api.ts`、`backend/tauri.ts`、`settings/LocalGroups.tsx`、`locales/{zh,en}.ts`）：列出本机网卡（名字、地址、能不能用），设置里选一块之后 UDP 广播的目的地址与 mDNS 公告的地址都只走它，对面不会拿到连不上的地址；收不受影响，哪块网卡上来的都收。默认仍是每块能用的网卡都发。「只发现别人」「关闭」两档不广播，不显示这一项；选过的那块不在了（拔了、关了、改名）照实标出来，暂时按所有网卡发，插回来就恢复。值落在 `config` 里，写盘后发现模块马上重开两条通道。
+- **按过「锁屏」10 秒内不自动解锁**（`android/.../controller/RemoteSession.kt`、`ios/Qhand/Controller/RemoteSession.swift`、`client/src/lib/session.ts`）：自己按锁屏、又被存着的密码立刻掀开，这个键等于没用。三端同一套判定——记下按锁屏的时刻（`SELF_LOCK_WINDOW_MS = 10_000`），这段时间内报上来的锁屏当成本机自己按的，不自动解锁；手动点「解锁屏幕」照样能解。标记只看一次就作废，锁开了也清零，对方没能锁上时不至于把下一次真的锁屏也跳过。
+- **电视端输入弹窗点击与焦点**（`android/.../ui/tv/TvActivity.kt`）：鼠标点弹窗里的键一直没反应——以前拆成 `clickOnCenter` + `pointerTap` + `focusable` 三段，鼠标按下时内层 `focusable` 先把这次 Press 拿去聚焦，外层 `detectTapGestures` 看不到落下。现在触摸、外接鼠标左键、遥控器确认键三条路都交给同一个 `clickable`，焦点框也从它的 `interactionSource` 读，不再自己挂两套焦点源。大屏按 1080p 重排：`Dialog` 默认 560dp 宽度上限是给手机竖屏的，改为占屏宽三分之二（上限 800dp）、内容居中、键和字大一档，竖向压住——1080p 电视只有 720dp 高；地址模式占满整行、长了自动缩一档字号，六位控制码按三位一组留缝。焦点框默认不画（弹窗一开焦点落在「1」上，一进来就白着一颗键，看着像只有那颗能点），鼠标或手指一碰就收起来，遥控器才画。
+- **电视端补「解锁屏幕」入口**（`android/.../ui/session/TvSession.kt`）：主栏锁屏后出现，首次输入密码并记住之后自动解锁。
+- **Android versionCode**：`1000210`（1×1000000 + 0×10000 + 2×100 + 10）。
+- **本机验证**：`tsc --noEmit` 通过，`node --experimental-strip-types --test tests/*.test.ts` 189/189 通过，`check-design.mjs --strict` 与 `check-native-materials.mjs --strict` 均 error 0；`cargo check -p qhand-link`、`-p qhand-mobile`、`client/src-tauri` 通过；iOS 按 CI 同一条 xcodebuild Release 命令构建 `** BUILD SUCCEEDED **` 并装机 iPhone Air（安装序号 3040）。本机没有 JDK 与 Android SDK，Android 侧未本地编译，交 CI 验证。
+
 ## v1.0.2-rc.9 — 2027-01-01
 
 这一版是界面手感的一轮集中打磨：Dock 与功能面板的排布、横屏配色、画面窗口描边、转屏过场、键盘让位都改了，桌面端同步了转屏与换尺寸的过场口径。
