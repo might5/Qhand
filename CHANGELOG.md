@@ -3,6 +3,21 @@
 格式：每个版本一节，标题写成 `## vX.Y.Z` 或 `## vX.Y.Z-rc.N`。
 发布时 `.github/workflows/release.yml` 会把与 tag 同名的那一节插到 Release 说明的最前面，所以标题必须和 tag 完全一致。
 
+## v1.0.2-rc.9 — 2027-01-01
+
+这一版是界面手感的一轮集中打磨：Dock 与功能面板的排布、横屏配色、画面窗口描边、转屏过场、键盘让位都改了，桌面端同步了转屏与换尺寸的过场口径。
+
+- **功能面板与 Dock**（`ios/Qhand/Session/OrbToolbar.swift`）：行高统一到 46pt（`rowHeight` + 每个 `Section` 的 `.listRowInsets` + `defaultMinListRowHeight`，行内容显式 `minHeight` 居中）；Dock 快捷键并入功能面板二级页（`OrbPage.dockKeys`）；Dock 长按拖动排序改为松手时一次 `items.move(...)`，带边缘自动滚动；竖屏面板加高。顶栏仍用系统 `NavigationStack + List(.insetGrouped)`，不自绘。
+- **Dock 键位页说明文案取消**（`OrbToolbar.swift`、`ios/Shared/L10n.swift`）：不再显示说明块，中英文 `dock_keys_hint` 词条一并删除，只留 `dock_keys_title`。
+- **横屏状态胶囊配色**（`SessionDock.swift` 的 `SessionStatusRail.cell(_:)`）：正常内容从主题色改白字，单位透明度 0.65 / 0.75，信号正常态也用白；低电量、低帧率、高延迟仍用告警色，未收到数据仍用淡灰，左右两侧统一。
+- **画面窗口玻璃边**（`SessionController.swift`）：新增 `videoRim` + `rimStroke` + `rimGlow` + `rimGradient`，1pt 上亮下暗渐变描边、3pt 淡外晕，内沿 0.5pt、圆角 `windowRadius - 0.5`，随 `videoWindow.frame` 同步，`isUserInteractionEnabled = false` 不吃点击。
+- **转屏过场不再固定 0.9 秒收场**（`SessionController.swift`、`ios/Qhand/Controller/VideoDecoder.swift`）：`TurnMotion.turnGiveUp` 由 0.9 抬到 4 秒，新增 `turnIdleGiveUp = 0.9`——有进展（尺寸变、有新帧、屏尺寸通知）就继续等，完全没动静才早退；`VideoDecoder` 新增 `onFrameSize`，用 `CVPixelBufferGetWidth/Height` 报真实上屏帧尺寸，画面比例改按 `renderedVideoSize ?? session.videoSize` 摆，被控端先报新尺寸还推旧尺寸帧时不会把旧帧拉成新比例。
+- **键盘上推整块画面让开**（`SessionController.swift` 的 `computeKeyboardShift()`）：一律按 `windowRect()` 下沿推，`limit = view.bounds.height - keyboardHeight - 52`，位移上限为画面高度的 70%；不再按手指落点缩量，删掉落点记录与重推分支。
+- **横竖屏玻璃亮暗不一致**（`SessionController.swift` 的 `ambientLayer`）：底色渐变原来写死竖向，横屏 Dock 贴右侧压在中段最暗档上。现在 `layout()` 按窗口宽高转置方向——横屏左→右、竖屏上→下，横屏左右两端对应竖屏上下两端，Dock 无论贴哪侧都落在亮段。
+- **桌面端同步转屏 / 换尺寸过场**（`client/src/lib/session.ts`、`client/tests/session.test.ts`）：新增 `RESIZE_IDLE_MS = 900` 与 `resizeIdleTimer`，`turning` 去掉 Windows 例外，行为与 iOS 一个口径——对方一点动静都没有就早退，有新尺寸的画面进来就不早退。`npx tsc --noEmit` 通过，`node --experimental-strip-types --test tests/*.test.ts` 189/189 通过，`npx vite build` 成功。
+- **Android versionCode**：`1000209`（1×1000000 + 0×10000 + 2×100 + 9）。
+- **本机验证**：`check-design.mjs --strict`、`check-native-materials.mjs --strict` 均通过；`cargo check --release --offline`（`client/src-tauri`）通过；iOS 按 CI 同一条 xcodebuild 命令、全新派生目录 `build/dd_ci_rc9` 全量验证 `** BUILD SUCCEEDED **`。
+
 ## v1.0.2-rc.8 — 2027-01-01
 
 修设置面板「被控行为」里逐个断开控制端点了没反应。
