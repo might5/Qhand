@@ -92,7 +92,7 @@ data class Settings(
      */
     val bitrateKbps: Int = 0,
     /**
-     * 默认帧率：只走 [FPS_LEVELS] 三档（与协议 `qhand_proto::session::FPS_LEVELS`、桌面端 presets.ts 同一套），
+     * 默认帧率：只走 [FPS_LEVELS] 四档（与协议 `qhand_proto::session::FPS_LEVELS`、桌面端 presets.ts 同一套），
      * 每次连接都按这一档开始；它同时决定被控端采集的节拍与虚拟屏的刷新率
      */
     val fps: Int = FPS_DEFAULT,
@@ -208,8 +208,8 @@ data class Settings(
         .put("identity", identity)
 
     companion object {
-        /** 帧率档位：60 / 90 / 120，和协议 `qhand_proto::session::FPS_LEVELS`、桌面端 presets.ts 同一套 */
-        val FPS_LEVELS = listOf(60, 90, 120)
+        /** 帧率档位：30 / 60 / 90 / 120，和协议 `qhand_proto::session::FPS_LEVELS`、桌面端 presets.ts 同一套 */
+        val FPS_LEVELS = listOf(30, 60, 90, 120)
 
         /** 默认帧率：取最高档（同桌面端的 FPS = 120），屏幕带不动时由被控端吸附到它能跑的那一档 */
         const val FPS_DEFAULT = 120

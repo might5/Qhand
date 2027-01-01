@@ -1544,7 +1544,7 @@ private fun Quality(session: RemoteSession) {
         maxLines = 1,
         modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 2.dp),
     )
-    // 帧率单独一档，一律带单位（60 fps / 90 fps / 120 fps）；分辨率上限跟着上面的码率档位走（见 core/Model.kt 的 Preset）
+    // 帧率单独一档，一律带单位（30 fps / 60 fps / 90 fps / 120 fps）；分辨率上限跟着上面的码率档位走（见 core/Model.kt 的 Preset）
     QualitySeg(
         R.string.quality_fps,
         Settings.FPS_LEVELS.map { "$it fps" },

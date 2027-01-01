@@ -41,7 +41,7 @@ data class Quality(
 }
 
 /** 画质预设：与桌面控制台（client/src/lib/presets.ts）相同。
- *  帧率只走 60 / 90 / 120 三档（见 `qhand_proto::session::FPS_LEVELS`），三档以外的值会被协议吸附。
+ *  帧率只走 30 / 60 / 90 / 120 四档（见 `qhand_proto::session::FPS_LEVELS`），四档以外的值会被协议吸附。
  *
  *  一档只管码率与分辨率上限：帧率是独立的维度（桌面端的「连接默认」里帧率也是单列一行，
  *  见 client/src/lib/presets.ts 的 FPS_LEVELS），由设置里的 `Settings.fps` 决定，
