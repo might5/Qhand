@@ -44,6 +44,8 @@ static SHARED: LazyLock<Arc<Discover>> = LazyLock::new(|| {
         os,
         port: 0,
         mode: config::watch_lan_discovery(),
+        // 只从设置里挑的那块网卡广播（没挑就全部）
+        iface: config::lan_iface(),
     });
     Arc::new(discover)
 });
@@ -196,6 +198,62 @@ pub fn serve(session: Session) -> Lan {
         _task: task,
         _sync: sync,
     }
+}
+
+/// 一块网卡（设置里「只从这块网卡广播」的候选项）
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Iface {
+    /// 接口名（`en0`、`eth0`、Windows 的网卡名）：设置里存的就是它
+    pub name: String,
+    /// 这块网卡现在的 IPv4 地址
+    pub ip: String,
+    /// 定向广播地址；掩码不正常时是 `null`
+    pub broadcast: Option<String>,
+    /// 现在能不能用来广播（不是回环、不是 169.254、网卡是起着的）
+    pub usable: bool,
+    /// 设置里选的正是这一块
+    pub selected: bool,
+}
+
+/// 本机的网卡（能用的排前面）：设置页那个下拉的选项。
+///
+/// 设置里选过的那块被拔掉了也照样返回（`selected` 为真、`usable` 为假），界面能说清"它不在了"
+pub fn ifaces() -> Vec<Iface> {
+    let selected = iface();
+    qhand_link::discover::ifaces()
+        .into_iter()
+        .map(|i| Iface {
+            selected: selected.as_deref() == Some(i.name.as_str()),
+            name: i.name,
+            ip: i.ip.to_string(),
+            broadcast: i.broadcast.map(|b| b.to_string()),
+            usable: i.usable,
+        })
+        .collect()
+}
+
+/// 现在只从哪块网卡广播（`None`：所有能用的网卡都发）
+pub fn iface() -> Option<String> {
+    config::lan_iface()
+}
+
+/// 换网卡：写进 `config.toml`，正在跑的发现马上跟着换（广播目的地址重算、mDNS 重新注册）。
+/// `None`：所有能用的网卡都发
+pub fn set_iface(iface: Option<&str>) -> anyhow::Result<()> {
+    let next = iface
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string);
+    if config::lan_iface() == next {
+        // 文件里已经是它了：也照样同步一次发现层（例如进程刚起来、发现还没读到）
+        shared().set_iface(next);
+        return Ok(());
+    }
+    config::save_lan_iface(next.as_deref())?;
+    shared().set_iface(next.clone());
+    info!(?next, "LAN broadcast interface changed");
+    Ok(())
 }
 
 /// 当前档位（设置页开关的初值）

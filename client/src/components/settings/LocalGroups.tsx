@@ -10,6 +10,7 @@ import { useEffect, useId, useState } from "react";
 import {
   api,
   type LanDiscoveryMode,
+  type LanIface,
   type PairedController,
   type UpdateChannel,
   type UpdateStatus,
@@ -435,6 +436,8 @@ function LanDiscoveryRow() {
         </div>
       </div>
       <div className="am-hint">{t(`settings.lanDiscoveryHint.${current}` as const)}</div>
+      {/* 「只发现别人」「关闭」两档根本不广播，挑网卡没意义，不显示 */}
+      {current === "full" ? <LanIfaceRow /> : null}
       <LanPortRow />
     </div>
   );
@@ -482,6 +485,70 @@ function LanPortRow() {
         />
       </div>
       <div className="am-hint">{t("settings.lanPortHint")}</div>
+    </div>
+  );
+}
+
+/** 从哪块网卡广播（见 Rust 的 `qhand_link::discover::iface`）：默认每块能用的网卡都发。
+ *
+ *  多网卡（虚拟网卡、回环）时有意义：指定一块，UDP 广播和 mDNS 公告都只走它，对面不会拿到
+ *  另一块连不上的地址。收不受影响，哪块网卡来的都收。
+ *  单独一个组件是因为它走的是另一条路：值同时影响发现模块（广播的目的地址、mDNS 注册的地址），
+ *  所以读写用 `lan_ifaces` / `lan_set_iface`，写盘之后发现马上跟着重开两条通道 */
+function LanIfaceRow() {
+  const t = useT();
+  const s = useSettings();
+  const [list, setList] = useState<LanIface[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const current = s?.lan_iface ?? "";
+
+  // 打开面板时读一次网卡；选完再读一次（`selected` 跟着更新，网卡的地址也可能变了）
+  const load = () => {
+    api.lan?.ifaces().then(setList, () => {});
+  };
+  useEffect(load, []);
+
+  const choose = (name: string) => {
+    if (name === current || busy) return;
+    setBusy(true);
+    void api.lan
+      ?.setIface(name === "" ? null : name)
+      .catch((e) => console.warn("can't change the LAN broadcast interface", e))
+      .finally(() => {
+        setBusy(false);
+        load();
+      });
+  };
+
+  // 选过的那块现在不在了（拔了网卡、换了名字）：照实说，别让它悄悄退回"所有网卡"
+  const missing = current !== "" && list !== null && !list.some((i) => i.name === current);
+  return (
+    <div className="am-row am-stack">
+      <div className="am-row-line">
+        <span className="am-label">{t("settings.lanIface")}</span>
+        <select
+          className="sp-input"
+          value={current}
+          disabled={!s || busy || list === null}
+          aria-label={t("settings.lanIface")}
+          onChange={(e) => choose(e.target.value)}
+        >
+          <option value="">{t("settings.lanIface.all")}</option>
+          {(list ?? []).map((i) => (
+            <option key={i.name} value={i.name} disabled={!i.usable}>
+              {i.usable
+                ? `${i.name} · ${i.ip}`
+                : `${i.name} · ${t("settings.lanIface.unusable")}`}
+            </option>
+          ))}
+          {missing ? (
+            <option value={current}>{`${current} · ${t("settings.lanIface.missing")}`}</option>
+          ) : null}
+        </select>
+      </div>
+      <div className="am-hint">
+        {t(missing ? "settings.lanIfaceHint.missing" : "settings.lanIfaceHint")}
+      </div>
     </div>
   );
 }

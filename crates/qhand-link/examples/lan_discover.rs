@@ -16,6 +16,7 @@ fn main() {
             os: "macos".into(),
             port: 0,
             mode,
+            iface: None,
         });
         for i in 1..=4 {
             tokio::time::sleep(Duration::from_secs(3)).await;

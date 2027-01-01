@@ -7,6 +7,13 @@
 //! | mDNS | [`advertise`] / [`browse`] | 注册、浏览 `_qhand._tcp` | 主通道。Apple 设备、Windows、Linux 都有 Bonjour 实现，路由器一般不挡 |
 //! | UDP 广播 | [`broadcast`] | 向 `48015` 广播、监听 | 兜底。mDNS 被挡掉（访客网络、虚拟网卡、某些企业路由器）时还能看见 |
 //!
+//! # 从哪块网卡发（设置里的 `lan_iface`，见 [`iface`]）
+//!
+//! 默认所有网卡都发：哪块能用就在哪块上喊，插拔网线、换 Wi-Fi 都不用管。指定一块之后
+//! 广播只从它发（[`broadcast`] 的目的地址只留它的定向广播地址）、mDNS 只报它的地址
+//! （[`advertise`] 的 `ips`），免得对面拿到另一块（虚拟网卡、回环）的地址连不上。
+//! 收不受影响：端口绑在 `0.0.0.0` 上，哪块网卡来的都收。
+//!
 //! # 档位（设置里的 `lan_discovery`，见 [`LanDiscovery`]）
 //!
 //! * `off`：两条通道都不开，一个字节都不发；
@@ -30,6 +37,7 @@ mod advertise;
 mod broadcast;
 mod browse;
 mod filter;
+mod iface;
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
@@ -44,6 +52,7 @@ use tracing::{debug, info, warn};
 pub use advertise::caps;
 pub use browse::Found;
 pub use filter::{PEER_TIMEOUT, fingerprint, hex, parse_hex};
+pub use iface::{Iface, list as ifaces};
 
 use crate::tasks::OwnedTask;
 
@@ -69,6 +78,9 @@ pub struct Options {
     pub port: u16,
     /// 当前档位（外部改这个 watch 的值，发现跟着关/开）
     pub mode: watch::Receiver<LanDiscovery>,
+    /// 只从这块网卡发（接口名，见 [`ifaces`]）；`None`：所有能用的网卡都发。
+    /// 跑起来之后改它用 [`Discover::set_iface`]（马上生效）
+    pub iface: Option<String>,
 }
 
 /// 局域网发现
@@ -96,6 +108,10 @@ struct Inner {
     ask: Notify,
     /// 当前档位（给主循环用；外部改的是 [`Options::mode`]）
     mode: Mutex<LanDiscovery>,
+    /// 只从这块网卡发（见 [`Options::iface`]）
+    iface: Mutex<Option<String>>,
+    /// 有人在改"从哪块网卡发"：叫醒主循环，按新网卡重开两条通道
+    iface_changed: Notify,
     /// 本机网卡地址（认"这条广播其实是本机自己发的"用，见 [`Inner::is_local`]）
     local: Mutex<LocalIps>,
 }
@@ -135,6 +151,8 @@ impl Discover {
             changes,
             ask: Notify::new(),
             mode: Mutex::new(mode),
+            iface: Mutex::new(opts.iface.clone()),
+            iface_changed: Notify::new(),
             local: Mutex::new(LocalIps::read()),
         });
         let running = Arc::clone(&inner);
@@ -233,6 +251,29 @@ impl Discover {
         self.inner.ask.notify_one();
     }
 
+    /// 换"从哪块网卡发"（设置里选网卡时调用；`None`：所有能用的网卡都发）。
+    ///
+    /// 改完马上生效：广播的目的地址重算、mDNS 用新网卡的地址重新注册（旧的注销掉）。
+    /// 挑的名字在这台机器上不存在时不报错——网卡拔了、名字对不上都算，界面上会标出来
+    pub fn set_iface(&self, iface: Option<String>) {
+        self.ensure();
+        let changed = {
+            let mut now = self.inner.iface.lock().expect("iface poisoned");
+            let changed = *now != iface;
+            *now = iface;
+            changed
+        };
+        if changed {
+            self.inner.iface_changed.notify_one();
+        }
+    }
+
+    /// 现在只从哪块网卡发（`None`：全部）
+    pub fn iface(&self) -> Option<String> {
+        self.ensure();
+        self.inner.iface.lock().expect("iface poisoned").clone()
+    }
+
     /// 停掉（句柄 drop 也会停）
     pub fn stop(self) {
         if let Ok(mut task) = self.task.lock() {
@@ -314,6 +355,7 @@ async fn run(inner: Arc<Inner>, mut mode: watch::Receiver<LanDiscovery>) {
     let mut applied: Option<LanDiscovery> = None;
     let mut applied_caps: u8 = 0xff;
     let mut applied_port: u16 = 0;
+    let mut applied_iface: Option<String> = None;
     let mut ch = Channels::default();
     let mut buf = vec![0u8; broadcast::BUF];
     // 下一次周期唤醒的时刻（广播 + 清超时）：进循环先跑一次，之后按档位和表里有没有东西定
@@ -322,15 +364,24 @@ async fn run(inner: Arc<Inner>, mut mode: watch::Receiver<LanDiscovery>) {
     loop {
         // ── 按档位、按能力，决定开什么、关什么 ──
         let want = *inner.mode.lock().expect("mode poisoned");
+        let iface_now = inner.iface.lock().expect("iface poisoned").clone();
+        let iface_swapped = applied_iface != iface_now;
         let caps_now = inner.caps.load(Ordering::Relaxed);
         let port_now = inner.peer().port;
         // 不听端口了（端口 0）就等于不对外广告：别人连过来也没人接
         if applied != Some(want)
+            || iface_swapped
             || (want.advertising() && (applied_caps != caps_now || applied_port != port_now))
         {
             if applied != Some(want) {
                 info!(mode = want.as_str(), "lan discovery mode");
                 ch = Channels::default();
+            }
+            if iface_swapped {
+                // 换网卡：广播 socket 的目的地址要重算，mDNS 注册的地址也要换一份
+                debug!(?iface_now, "lan discovery: broadcast interface");
+                ch.adv = None;
+                ch.udp = None;
             }
             if want.browsing() {
                 if ch.browser.is_none() {
@@ -340,7 +391,7 @@ async fn run(inner: Arc<Inner>, mut mode: watch::Receiver<LanDiscovery>) {
                     }
                 }
                 if ch.udp.is_none() {
-                    match broadcast::Broadcast::bind().await {
+                    match broadcast::Broadcast::bind(iface_now.as_deref()).await {
                         Ok(u) => ch.udp = Some(u),
                         Err(err) => warn!(%err, "lan discovery: UDP broadcast unavailable"),
                     }
@@ -349,7 +400,8 @@ async fn run(inner: Arc<Inner>, mut mode: watch::Receiver<LanDiscovery>) {
             // 端口、名字、能力变了都要重新注册（TXT 是注册时定下的）
             ch.adv = if want.advertising() && port_now != 0 {
                 let peer = inner.peer();
-                match advertise::Advertiser::start(&peer, &local_addrs(), caps_now) {
+                match advertise::Advertiser::start(&peer, &local_addrs(iface_now.as_deref()), caps_now)
+                {
                     Ok(a) => Some(a),
                     Err(err) => {
                         warn!(%err, "lan discovery: mDNS advertise unavailable");
@@ -362,6 +414,7 @@ async fn run(inner: Arc<Inner>, mut mode: watch::Receiver<LanDiscovery>) {
             applied = Some(want);
             applied_caps = caps_now;
             applied_port = port_now;
+            applied_iface = iface_now;
             // 刚换了档位：从这一刻起重新按广播周期转（原来是 Off 在长睡，恢复要马上生效）
             next_tick = tokio::time::Instant::now() + ANNOUNCE_EVERY;
             if !want.browsing() {
@@ -392,6 +445,8 @@ async fn run(inner: Arc<Inner>, mut mode: watch::Receiver<LanDiscovery>) {
                     }
                 }
             }
+            // 换了"从哪块网卡发"：回循环顶上按新网卡重开两条通道
+            _ = inner.iface_changed.notified() => {}
             // 周期：报自己 + 清理超时的
             _ = tokio::time::sleep_until(next_tick) => {
                 if let (Some(udp), Some(msg), Some(m)) = (&ch.udp, inner.announce(), applied) {
@@ -534,24 +589,12 @@ fn handle_udp(inner: &Inner, packet: &[u8], from: std::net::SocketAddr) {
     }
 }
 
-/// 本机的 IPv4 地址（mDNS 注册时报出去，别人解析记录就能直接连）
-fn local_addrs() -> Vec<IpAddr> {
-    let Ok(ifaces) = if_addrs::get_if_addrs() else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for iface in ifaces {
-        if let if_addrs::IfAddr::V4(v4) = iface.addr {
-            if v4.ip.is_loopback() || v4.ip.is_link_local() {
-                continue;
-            }
-            let ip = IpAddr::V4(v4.ip);
-            if !out.contains(&ip) {
-                out.push(ip);
-            }
-        }
-    }
-    out
+/// 本机的 IPv4 地址（mDNS 注册时报出去，别人解析记录就能直接连）。
+///
+/// 设置了「从哪块网卡发」就只报那一块的地址（见 [`iface`]）：对面拿到的就是广播出来的那块，
+/// 不会拿到虚拟网卡、回环这类连不上的地址
+fn local_addrs(only: Option<&str>) -> Vec<IpAddr> {
+    iface::addrs(only)
 }
 
 /// 本机所有网卡的地址（V4 + V6，跳过回环和链路本地）：用来认"这条广播是本机自己发的"（见 [`Inner::is_local`]）。
@@ -607,12 +650,13 @@ pub fn local_ipv4() -> Option<Ipv4Addr> {
     best.map(|(_, ip)| ip)
 }
 
-/// 报一次"我走了"（正常退出时调用；拿不到通道就算了，别人等 20 秒超时也一样）
-pub async fn goodbye(mode: LanDiscovery, me: [u8; 8]) {
+/// 报一次"我走了"（正常退出时调用；拿不到通道就算了，别人等 20 秒超时也一样）。
+/// `iface`：只从这块网卡发（见 [`Options::iface`]），和平时广播的那个选择一致
+pub async fn goodbye(mode: LanDiscovery, me: [u8; 8], iface: Option<&str>) {
     if !mode.advertising() {
         return;
     }
-    if let Ok(udp) = broadcast::Broadcast::bind().await {
+    if let Ok(udp) = broadcast::Broadcast::bind(iface).await {
         udp.send(&LanMsg::Bye { fp8: me }.encode()).await;
     }
 }

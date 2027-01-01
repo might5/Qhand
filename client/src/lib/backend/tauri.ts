@@ -16,6 +16,7 @@ import type {
   HostPairedSource,
   Lan,
   LanDevice,
+  LanIface,
   LanDiscoveryMode,
   PairedController,
   PopoutFrames,
@@ -170,6 +171,10 @@ const lan: Lan = {
   mode: () => invoke<LanDiscoveryMode>("lan_mode"),
   // Rust 那边写完 config.toml 会发 settings-changed（和 settings_set 一条路），这里只回整份设置
   setMode: (mode) => invoke<SettingsSnapshot>("lan_set_mode", { mode }),
+  ifaces: () => invoke<LanIface[]>("lan_ifaces"),
+  iface: () => invoke<string | null>("lan_iface"),
+  // 同上：Rust 写完 config.toml 会发 settings-changed，这里只回整份设置
+  setIface: (iface) => invoke<SettingsSnapshot>("lan_set_iface", { iface }),
 };
 
 class DesktopConsole extends ConsoleLink implements Backend {

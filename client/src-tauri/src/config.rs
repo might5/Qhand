@@ -153,6 +153,10 @@ pub struct Settings {
     /// 局域网入口的端口（`lan_port`）：固定下来，别人不用等广播、手输 `ip:端口` 就能连
     /// （默认 [`DEFAULT_LAN_PORT`]；0 表示交给系统挑）。模板里没有它：在设置里改了才写入
     pub lan_port: u16,
+    /// 只从这块网卡广播（`lan_iface`）：接口名（`en0`、`eth0`、Windows 的网卡名，见
+    /// `qhand_link::discover::ifaces`）；`None` 是所有能用的网卡都发。模板里没有它：
+    /// 默认全部，在主窗口的设置里选了才写入（[`save_lan_iface`]，马上生效）
+    pub lan_iface: Option<String>,
     /// 服务器分配的控制码和加密过的密钥（`[code]`），用 [`Settings::code`] 解开
     saved_code: Option<(i64, String)>,
 }
@@ -176,6 +180,7 @@ impl Default for Settings {
             theme: crate::theme::Theme::System,
             lan_discovery: LanDiscovery::Full,
             lan_port: DEFAULT_LAN_PORT,
+            lan_iface: None,
             saved_code: None,
         }
     }
@@ -298,6 +303,8 @@ pub struct SettingsSnapshot {
     pub lan_discovery: &'static str,
     /// 局域网入口的端口（0：由系统挑）
     pub lan_port: u16,
+    /// 只从这块网卡广播（接口名）；`null`：所有能用的网卡都发
+    pub lan_iface: Option<String>,
 }
 
 impl SettingsSnapshot {
@@ -315,6 +322,7 @@ impl SettingsSnapshot {
             check_updates: s.check_updates,
             lan_discovery: s.lan_discovery.as_str(),
             lan_port: s.lan_port,
+            lan_iface: s.lan_iface.clone(),
         }
     }
 }
@@ -340,6 +348,13 @@ pub fn snapshot() -> SettingsSnapshot {
 pub fn save_one(key: &str, value: &serde_json::Value) -> Result<bool> {
     // 和现在一样的值不写：面板里拖一下、点一下都会调过来，没必要一遍遍改文件
     let now = snapshot();
+    // 网卡名是字符串（`null` / 空串都算"全部"），单独比一次
+    if key == "lan_iface" {
+        let want = lan_iface_of(key, value)?;
+        if want.as_deref() == now.lan_iface.as_deref() {
+            return Ok(false);
+        }
+    }
     let on = |v: &serde_json::Value| v.as_bool();
     let same = |current: bool| on(value).is_some_and(|v| v == current);
     match key {
@@ -395,11 +410,25 @@ pub fn save_one(key: &str, value: &serde_json::Value) -> Result<bool> {
                 let port = u16_of(key, value)?;
                 put_lan_port(doc, port);
             }
+            "lan_iface" => {
+                let want = lan_iface_of(key, value)?;
+                put_lan_iface(doc, want.as_deref());
+            }
             other => bail!("unknown setting {other:?}"),
         }
         Ok(())
     })?;
     Ok(true)
+}
+
+/// 网卡选择要的是接口名：`null` 或空串是"所有能用的网卡"
+fn lan_iface_of(key: &str, value: &serde_json::Value) -> Result<Option<String>> {
+    match value {
+        serde_json::Value::Null => Ok(None),
+        serde_json::Value::String(s) if s.trim().is_empty() => Ok(None),
+        serde_json::Value::String(s) => Ok(Some(s.trim().to_string())),
+        _ => bail!("{key} needs a string"),
+    }
 }
 
 /// 端口类的设置要的是 0（系统挑）或 1024 以上的整数
@@ -476,6 +505,11 @@ fn parse(text: &str) -> Result<Settings> {
             Ok(port) if port == 0 || port >= 1024 => s.lan_port = port,
             _ => warn!("config.toml: invalid lan_port {v}, using {DEFAULT_LAN_PORT}"),
         }
+    }
+    if let Some(v) = doc.get("lan_iface").and_then(|v| v.as_str()) {
+        let name = v.trim();
+        // 空串就是"没挑网卡"（写盘时清掉那一项也是写空串）
+        s.lan_iface = (!name.is_empty()).then(|| name.to_string());
     }
     if let Some(v) = doc.get("theme").and_then(|v| v.as_str()) {
         match crate::theme::Theme::from_code(v) {
@@ -1470,6 +1504,38 @@ pub fn save_lan_discovery(mode: LanDiscovery) -> Result<()> {
 /// 换档之后让正在跑的发现、局域网入口跟着换（文件已经写过了，见 [`save_lan_discovery`]）
 pub fn apply_lan_discovery(mode: LanDiscovery) {
     LAN_MODE.send_replace(mode);
+}
+
+/// 保存"从哪块网卡广播"（设置里选网卡时，见 [`crate::lan::set_iface`]）：写进文件。
+/// 正在跑的发现换网卡由 [`crate::lan::set_iface`] 调 `Discover::set_iface`，这里只管文件
+pub fn save_lan_iface(iface: Option<&str>) -> Result<()> {
+    edit(|doc| {
+        put_lan_iface(doc, iface);
+        Ok(())
+    })
+}
+
+/// 现在的"从哪块网卡广播"（`None`：所有能用的网卡都发）
+pub fn lan_iface() -> Option<String> {
+    settings().lan_iface.clone()
+}
+
+/// 写入 `lan_iface`（模板里没有：默认所有网卡。选了一块就写这块的名字）
+fn put_lan_iface(doc: &mut DocumentMut, iface: Option<&str>) {
+    put_setting(
+        doc,
+        "lan_iface",
+        toml_edit::value(iface.unwrap_or_default()),
+        lan_iface_note,
+    );
+}
+
+/// `lan_iface` 前面的说明
+fn lan_iface_note() -> String {
+    tr!(
+        "# 局域网发现从哪块网卡广播：写接口名（例如 en0、eth0、WLAN）。空着是每块能用的网卡都发；只写了一块，广播和 mDNS 公告就只走那一块（多网卡、有虚拟网卡时，免得对面拿到连不上的地址）。收不受影响，哪块网卡上来的都收。在主窗口的设置里选了才记下\n",
+        "# Which network interface LAN discovery broadcasts on: the interface name (for example en0, eth0, WLAN). Empty means every usable interface; pick one and both the UDP broadcast and the mDNS announcement go out on that one only (useful with several interfaces or a virtual adapter, so peers don't get an address they can't reach). Receiving is unaffected: whatever interface the packets arrive on is taken. Saved when you pick one in the main window's settings\n"
+    )
 }
 
 /// 现在的局域网发现档位（切换后马上是新值）

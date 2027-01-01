@@ -80,6 +80,8 @@ impl Lan {
                 os,
                 port: 0,
                 mode: rx,
+                // 手机上不挑网卡：插拔、换 Wi-Fi 全靠系统，用户也管不着
+                iface: None,
             }))
         };
         let task = {

@@ -990,6 +990,60 @@ fn set_lan_discovery(
     lan::set_mode(mode).map_err(Problem::failed)
 }
 
+/// 设置面板里选「只从这块网卡广播」（见 [`lan::set_iface`]）；`None` 是所有能用的网卡都发。
+///
+/// Windows 安装版同 [`set_lan_discovery`]：配置文件在安装目录里，写文件交给服务里的被控端
+/// （见 [`winsvc::ipc::ToAgent::SetLanIface`]），两边各自的发现都跟着换
+fn apply_lan_iface(state: &AppState, iface: Option<String>) -> Result<(), Problem> {
+    #[cfg(windows)]
+    if state.service_mode {
+        let sent = {
+            let services = state.services.lock().unwrap();
+            match &services.host {
+                Some(Hosting::Service(link)) => {
+                    link.send(winsvc::ipc::ToAgent::SetLanIface {
+                        iface: iface.clone(),
+                    });
+                    true
+                }
+                _ => false,
+            }
+        };
+        if sent {
+            lan::shared().set_iface(iface);
+            return Ok(());
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = state;
+    lan::set_iface(iface.as_deref()).map_err(Problem::failed)
+}
+
+/// 本机的网卡（设置页「只从这块网卡广播」那个下拉的选项）
+#[tauri::command]
+fn lan_ifaces() -> Vec<lan::Iface> {
+    lan::ifaces()
+}
+
+/// 现在只从哪块网卡广播（`null`：所有能用的网卡都发）
+#[tauri::command]
+fn lan_iface() -> Option<String> {
+    lan::iface()
+}
+
+/// 设置页里选了网卡：写进 config.toml，发现马上跟着换（见 [`apply_lan_iface`]）
+#[tauri::command]
+fn lan_set_iface(app: AppHandle, iface: Option<String>) -> Result<config::SettingsSnapshot, Problem> {
+    let next = iface
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty());
+    apply_lan_iface(&app.state::<AppState>(), next.clone())?;
+    let mut snapshot = config::snapshot();
+    snapshot.lan_iface = next;
+    let _ = app.emit(SETTINGS_CHANGED, &snapshot);
+    Ok(snapshot)
+}
+
 /// 把更新的设置记进 config.toml。Windows 安装版：配置文件由服务里的被控端维护，经命名管道交给它写
 fn save_update_prefs(state: &AppState, channel: update::Channel, check: bool) {
     #[cfg(windows)]
@@ -2143,6 +2197,9 @@ pub fn run() {
             lan_share,
             lan_mode,
             lan_set_mode,
+            lan_ifaces,
+            lan_iface,
+            lan_set_iface,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

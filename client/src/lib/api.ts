@@ -323,6 +323,11 @@ export interface SettingsSnapshot {
    * 对方没开"被发现"时也管用；改完被控端的入口按新端口重起
    */
   lan_port: number;
+  /**
+   * 只从这块网卡广播（接口名，例如 `en0`；见 `qhand_link::discover::iface`）。
+   * `null`：每块能用的网卡都发
+   */
+  lan_iface: string | null;
   /** 登录时自动启动 */
   autostart: boolean;
   update_channel: UpdateChannel;
@@ -770,6 +775,30 @@ export interface Lan {
   mode(): Promise<LanDiscoveryMode>;
   /** 换档：写进 config.toml，发现和局域网入口马上跟着换。返回改完之后的整份设置 */
   setMode(mode: LanDiscoveryMode): Promise<SettingsSnapshot>;
+  /** 本机的网卡（设置里「广播网卡」那个下拉的选项） */
+  ifaces(): Promise<LanIface[]>;
+  /** 现在只从哪块网卡广播（`null`：每块能用的网卡都发） */
+  iface(): Promise<string | null>;
+  /** 换网卡：写进 config.toml，广播和 mDNS 公告马上跟着换。返回改完之后的整份设置 */
+  setIface(iface: string | null): Promise<SettingsSnapshot>;
+}
+
+/**
+ * 一块网卡（`qhand_link::discover::Iface`）：设置里「广播网卡」挑的就是它。
+ *
+ * 认的是接口名而不是地址：插拔网线、换个 Wi-Fi，同一块网卡换的是地址，名字不变，存下来的选择才管得久
+ */
+export interface LanIface {
+  /** 接口名（`en0`、`eth0`、Windows 的网卡名） */
+  name: string;
+  /** 现在的 IPv4 地址 */
+  ip: string;
+  /** 定向广播地址；掩码不正常时是 null */
+  broadcast: string | null;
+  /** 现在能不能用来广播（不是回环、不是 169.254、网卡是起着的） */
+  usable: boolean;
+  /** 设置里选的正是这一块 */
+  selected: boolean;
 }
 
 /** 控制台与控制端服务之间的通道。会话的部分两种运行方式共用（console.ts 的 ConsoleLink） */

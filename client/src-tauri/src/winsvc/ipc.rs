@@ -134,6 +134,9 @@ pub enum ToAgent {
     SetLanDiscovery {
         mode: qhand_proto::discovery::LanDiscovery,
     },
+    /// 主窗口选的「只从这块网卡广播」（`null`：所有能用的网卡都发）：同样由服务写文件，
+    /// 服务里的发现跟着换（见 [`crate::config::save_lan_iface`]）
+    SetLanIface { iface: Option<String> },
 }
 
 async fn send_line<W: AsyncWrite + Unpin>(w: &mut W, msg: &impl Serialize) -> Result<()> {
@@ -414,6 +417,21 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
                 Ok(Err(e)) => warn!("can't save the LAN discovery mode: {e:#}"),
                 Err(e) => warn!("can't save the LAN discovery mode: {e}"),
             }
+        }
+        // 主窗口选的「只从这块网卡广播」：文件由服务写（安装目录只有服务写得进去），
+        // 服务里的发现也跟着换，不用等下次重启
+        ToAgent::SetLanIface { iface } => {
+            let want = iface.clone();
+            let r = tokio::task::spawn_blocking(move || {
+                crate::config::save_lan_iface(want.as_deref())
+            })
+            .await;
+            match r {
+                Ok(Ok(())) => info!(?iface, "LAN broadcast interface saved"),
+                Ok(Err(e)) => warn!("can't save the LAN broadcast interface: {e:#}"),
+                Err(e) => warn!("can't save the LAN broadcast interface: {e}"),
+            }
+            crate::lan::shared().set_iface(iface);
         }
         ToAgent::SetAutostart { on } => {
             let r = tokio::task::spawn_blocking(move || {
