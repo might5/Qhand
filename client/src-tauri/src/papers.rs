@@ -1,5 +1,5 @@
 //! 首页设备卡的真壁纸：被控端每次连上都发一张缩略图（`SessionEvent` 的 wallpaper，base64 的 JPEG，
-//! 最长边 640），首页的设备卡拿它当封面（前端见 `lib/wallpaper.ts`、`components/Cover.tsx`）。
+//! 最长边 1280），首页的设备卡拿它当封面（前端见 `lib/wallpaper.ts`、`components/Cover.tsx`）。
 //!
 //! 只放内存里的话，控制台窗口一关就没了：设备列表还在（`config.toml` 里的 `[[devices]]`），
 //! 卡片却退回系统底图，看起来就是「壁纸没存住」。所以收下来的图写一份到本用户目录下的
