@@ -919,7 +919,12 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         // 只有在同一个宽度下量出来的高度才作数：转屏换了宽度，旧的那份是另一个换行结果
         let measured = abs(bannerContentWidth - w) <= 0.5 ? bannerContentHeight : 0
         let h = max(measured > 0 ? measured : bannerFit.height, 1)
-        bannerHost.view.frame = CGRect(x: (b.width - w) / 2, y: insets.top + 8, width: w, height: h)
+        // 位置以「画面窗口」（那块圆角虚拟屏，见 `windowRect()`）为基准：窗口顶边就是画面边界，
+        // 提示条贴着它看着像被框线压住，所以再往里让 24pt。
+        // 以前按 `insets.top + 8` 摆：iPhone 竖屏的顶部安全区本身就有七十来 pt，算出来几乎正好落在
+        // 窗口顶边上，看着就是顶在画面头顶；窗口比安全区还靠下时（横屏、Dock 让位）也照样跟窗口走
+        let bannerTop = max(insets.top + 8, windowRect().minY + 24)
+        bannerHost.view.frame = CGRect(x: (b.width - w) / 2, y: bannerTop, width: w, height: h)
         layoutDock(b)
         // 键盘上推量必须按「Dock 收掉之后」的窗口算：`layoutDock` 在键盘弹起时会把 Dock 藏起来，
         // 窗口随即往下长一截（见 `availableRect`）。早一步算出来的 shift 是按旧窗口（Dock 还占位）
