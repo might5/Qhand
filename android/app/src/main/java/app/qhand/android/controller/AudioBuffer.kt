@@ -24,7 +24,7 @@ class AudioBuffer(private val rate: Int = 48_000) {
     private var playing = false
     private var starved = false
     private var rebuffer = false
-    private var target = 60 * perMs
+    private var target = 25 * perMs
     private var extra = 0.0
     private var average = 0.0
     private var low = Double.POSITIVE_INFINITY
@@ -181,13 +181,13 @@ class AudioBuffer(private val rate: Int = 48_000) {
     }
 
     private companion object {
-        const val MIN_TARGET_MS = 40.0
+        const val MIN_TARGET_MS = 20.0
         const val MAX_TARGET_MS = 400.0
         /**
          * 目标延迟至少比晚到量多这么多：包到达前缓冲里本来就少半个包（10 ms 的锯齿）、变速的死区（10 ms）、
          * 一个输出块，再留一点余量
          */
-        const val LATE_MARGIN_MS = 30.0
+        const val LATE_MARGIN_MS = 20.0
         /** 晚到超过这么多算断线 / 卡死（缓冲盖不住），不按它加大目标延迟，只当一次断粮 */
         const val MAX_LATE_MS = 250.0
         /** 晚到量的基准（最小的"到达 − 采集"）每秒最多上浮这么多：跟上两端时钟的偏差、换了一条更慢的路 */

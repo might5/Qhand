@@ -46,8 +46,16 @@ class AudioPlayer(
         try {
             Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
             dec = createDecoder()
-            track = createTrack()
-            track.play()
+            val t = createTrack()
+            track = t
+            t.play()
+            // 容量是系统最小值（这台电视 100 ms），但真正变成延迟的是"已写还没播出去"的帧数：
+            // 阻塞写会把整块容量填满（dumpsys 里 FrmRdy 常年等于 FrmCnt），于是 100 ms 全程排队。
+            // 把有效缓冲压到 20 ms（= 一个 HAL 块 960 帧），稳态排队就跟着降下来；
+            // 压不下去时 got 会返回原值，不影响播放。
+            val want = 20 * RATE / 1000
+            val got = runCatching { t.setBufferSizeInFrames(want) }.getOrDefault(-1)
+            Log.i(TAG, "audio buffer: capacity=${t.bufferCapacityInFrames} want=$want got=$got")
             val jitter = AudioBuffer(RATE)
             val inflight = ArrayDeque<AudioPacket>()
             val info = MediaCodec.BufferInfo()
@@ -142,12 +150,19 @@ class AudioPlayer(
         val min = AudioTrack.getMinBufferSize(RATE, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
         check(min > 0) { "AudioTrack.getMinBufferSize: $min" }
         // 抖动由软件缓冲处理，硬件缓冲只留够连续输出的空间。
-        val size = maxOf(min * 2, 40 * RATE / 1000 * FRAME_BYTES)
+        // 不再翻倍：电视上 getMinBufferSize 常到 100 ms 以上，乘 2 就是 200 ms 的恒定排队延迟
+        // （实测电视那条轨 FrmCnt=9620 帧 ≈ 200 ms、FrmRdy 常满）。缓冲开得越小，越有机会落到
+        // fast 混音通路上（fast track 要求缓冲小），而手机端 min 本来就小，乘 2 是白加的延迟。
+        // 小于 20 ms 的设备仍给 20 ms 的连续输出余量，避免一块还没写完就被读空。
+        val size = maxOf(min, 20 * RATE / 1000 * FRAME_BYTES)
         val b = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                    // 老标志（API 21 就有，后来推荐用 PERFORMANCE_MODE_LOW_LATENCY）：
+                    // 少数设备的音频策略只认它来放行 fast 通路，两个都写，成本为零
+                    .setFlags(AudioAttributes.FLAG_LOW_LATENCY)
                     .build(),
             )
             .setAudioFormat(

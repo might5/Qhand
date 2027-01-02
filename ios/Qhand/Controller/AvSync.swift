@@ -159,9 +159,9 @@ final class JitterBuffer {
     private var lateWindows = [Double](repeating: 0, count: 30)
     private var lateIndex = 0
 
-    private static let minTargetMs = 40.0
+    private static let minTargetMs = 20.0
     private static let maxTargetMs = 400.0
-    private static let lateMarginMs = 30.0
+    private static let lateMarginMs = 20.0
     private static let maxLateMs = 250.0
     private static let baseLeakMsPerS = 10.0
 
@@ -170,7 +170,7 @@ final class JitterBuffer {
         perMs = Double(rate) / 1000
         capacity = rate * 3
         samples = [Int16](repeating: 0, count: rate * 6)
-        target = 60 * Double(rate) / 1000
+        target = 25 * Double(rate) / 1000
         windowLeft = rate * 2
         fadeFrames = max(1, Int((Double(rate) * 0.003).rounded()))
     }
