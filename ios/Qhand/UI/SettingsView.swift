@@ -297,8 +297,9 @@ struct SettingsView: View {
                     Text(L.t("game_tip"))
                 }
 
-                // 控制栏：远程画面里那几个低频按钮的开关。原来控制栏上另有一颗齿轮按钮进这一页，
-                // 和首页的设置入口重复，现在统一收在这里
+                // 功能面板：那几个低频行（发送文件 / 适应屏幕 / 重建画面 / 解锁 / 手势说明 / 回到首页）
+                // 在面板里显不显示。控制栏早就换成了浮层功能面板，这里管的就是面板里那几行——
+                // 标题原来还写着「控制栏」，会让人以为开关已经失效
                 Section {
                     ForEach(ToolbarChips.all) { c in
                         Toggle(isOn: Binding(get: { app.settings.chipShown(c.id) },

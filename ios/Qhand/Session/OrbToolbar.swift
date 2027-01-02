@@ -210,11 +210,29 @@ struct OrbToolbar: View {
                             .menuRowInk(rowInk)
                     }
                 }
+            } header: {
+                Text(L.t("group_common"))
             }
             .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
 
-            // 进二级页的四行：标签同样是白字白图标（`NavigationLink` 默认给的是另一档强调色，
-            // 和上面的 `Button` 行混在一起就是「两种颜色」的来源）；右端 chevron 由系统画，不动
+            // 快捷操作：几颗「替对方按一下」的系统键 + 一颗「窗口满屏」开关。
+            // 这些组合键以前只能靠外接键盘按出来（⌃↑ / ⌃⌘Q / ⇧⌘5 …），或者自己去 Dock 的自定义面板里
+            // 挑出来加上；面板里一行一个说法，点一下就是一次按键
+            if !session.viewOnly, systemKeys { quickOps }
+
+            // 会话与窗口：低频，但都是「对这次会话动手」的动作。原来折在自绘的「更多」里，
+            // 展开后是一段没有标题的平铺分区，滚动中分不清它和上面哪几行算一类
+            if moreVisible {
+                Section {
+                    moreRows
+                } header: {
+                    Text(L.t("group_session_window"))
+                }
+            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+            }
+
+            // 设置入口：五个分项页。原来它夹在「常用」和「快捷操作」中间，把动作类行切成两段；
+            // 归到最后 —— 先动作、后分项，从上到下一条线读下来
             Section {
                 NavigationLink(value: OrbPage.audio) {
                     Label(L.t("menu_av"), systemImage: "sparkles.tv")
@@ -243,21 +261,10 @@ struct OrbToolbar: View {
                     Label(L.t("dock_keys_title"), systemImage: "keyboard.badge.ellipsis")
                         .menuRowInk(rowInk)
                 }
+            } header: {
+                Text(L.t("menu_settings"))
             }
             .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
-
-            // 快捷操作：几颗「替对方按一下」的系统键 + 一颗「窗口满屏」开关。
-            // 这些组合键以前只能靠外接键盘按出来（⌃↑ / ⌃⌘Q / ⇧⌘5 …），或者自己去 Dock 的自定义面板里
-            // 挑出来加上；面板里一行一个说法，点一下就是一次按键
-            if !session.viewOnly, systemKeys { quickOps }
-
-            // 低频项（原来折在自绘的「更多」展开里）：系统 List 直接平铺成一个分区
-            if moreVisible {
-                Section {
-                    moreRows
-                }
-            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
-            }
         }
     }
 

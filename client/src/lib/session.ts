@@ -1616,6 +1616,19 @@ export class RemoteSession {
     }
   }
 
+  /**
+   * 首页设备卡上那张「此刻画面」的来源：主窗口正显示的那一路 canvas。
+   *
+   * 这块 canvas 已经交给 Worker 画（`transferControlToOffscreen`），主线程不能再往它上面画，
+   * 但可以当图片源 `drawImage` 出来 —— 卡片因此拿到的是**同一帧**，不必再解一次码、也不必抓帧转 JPEG
+   * （iOS 那边是同一份 `CMSampleBuffer` 再喂一层显示层，两边一个思路）。
+   * 还没连上、画面还没出来（canvas 还是初始的 16×9）就返回 null，卡片自己退回壁纸
+   */
+  get shownCanvas(): HTMLCanvasElement | null {
+    const c = this.canvases[this.mainStreams[0] ?? 0];
+    return c && c.width > 16 && c.height > 16 ? c : null;
+  }
+
   attach(host: HTMLElement) {
     this.detach();
     this.hostEl = host;

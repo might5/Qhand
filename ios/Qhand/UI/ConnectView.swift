@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import UIKit
 
@@ -521,7 +522,8 @@ private struct HomePage: View {
                         onUnlockPassword: { onUnlockPassword(d) },
                         // 封面只换本机偏好：和桌面端一样默默切换、不弹提示，卡片自己会变
                         onCycleCover: { _ = app.devices.cycleCover(d.code) },
-                        onDelete: { onDelete(d) }
+                        onDelete: { onDelete(d) },
+                        onDisconnect: { app.closeSession() }
                     )
                     // 长按拖动排序：顺序只由用户决定（`DeviceStore.move` 落盘），不再有任何自动排序。
                     // 系统 `.draggable` 的预览就是这张卡的快照，抬起、飞行、落位全由系统给，
@@ -939,17 +941,20 @@ private struct TileCover: View {
     /// 真实远程壁纸；没有就 nil
     let paper: UIImage?
     let spinning: Bool
+    /// 会话正在跑时的「此刻画面」（见 `LiveMirror`）：这一层铺在壁纸上面
+    var liveLayer: AVSampleBufferDisplayLayer? = nil
     /// 封面档（本机偏好，来源 `SavedDevice.cover`）。默认真壁纸：只有 `DeviceTile` 会传，
     /// `LanSessionTile`（局域网会话拿不到壁纸）不传就走默认档
     var kind: CoverKind = .auto
     /// 对端系统：只用来挑「渐变」档的配色（桌面端 `f-mac / f-win / f-linux …` 的同一套）
     var os: OsKind = .unknown
 
-    /// 会话画面：iOS 侧解码出来的帧直接进 `AVSampleBufferDisplayLayer`，没有留 CGImage 缓存，
-    /// 所以「画面」档目前没有帧可取，按桌面端 `frame ?? real ?? paper` 的回落顺序落到真壁纸。
-    /// 没有真壁纸时再落到机型符号，不会出现空底
+    /// 静态封面：对方报上来的壁纸。会话正跑着时上面还会再铺一层实时画面（`liveLayer`），
+    /// 那是独立的一层，不走这里 —— 跟桌面端 `frame ?? real ?? paper` 的回落顺序一致：
+    /// 实时画面 → 对方壁纸 → 机型符号。渐变档是用户自己选的「不画图」，任何图都不上
     private var image: UIImage? {
-        kind == .gradient ? nil : paper
+        guard kind != .gradient else { return nil }
+        return paper
     }
 
     var body: some View {
@@ -962,7 +967,9 @@ private struct TileCover: View {
                 LinearGradient(stops: CoverGradient.stops(os),
                                startPoint: .topLeading, endPoint: .bottomTrailing)
             } else if let image {
-                Image(uiImage: image).resizable().scaledToFill()
+                // 壁纸是被控端压过的缩略图（最长边 1280），卡片按 3x 还要再放大一档：
+                // 放大用高质量插值，边缘不会出现廉价的双线性锯齿
+                Image(uiImage: image).resizable().interpolation(.high).antialiased(true).scaledToFill()
             } else {
                 // 还没拿到真实壁纸：一颗系统机型符号，形状与明暗都是系统画的
                 Image(systemName: symbol)
@@ -970,6 +977,12 @@ private struct TileCover: View {
                     .imageScale(.large)
                     .font(.system(size: 34))
                     .foregroundStyle(Color(.tertiaryLabel))
+            }
+            // 实时画面：会话还在跑就铺这一层（透明的，没帧时下面是壁纸）。它和会话页吃的是
+            // 同一条解码通路，所以是真的在动，不是抽一帧定格
+            if let liveLayer {
+                MirrorSurface(layer: liveLayer)
+                    .allowsHitTesting(false)
             }
             if kind != .gradient {
                 // 图档下沿压一点点黑：浅色壁纸下白色加载指示不会消失。
@@ -1144,6 +1157,8 @@ private struct DeviceTile: View {
     /// 菜单里的「封面」：点一下换下一档（本机偏好，立刻存盘）
     let onCycleCover: () -> Void
     let onDelete: () -> Void
+    /// 卡片右下角那颗「断开」：会话在跑时取代「⋯」，在首页就能挂掉
+    let onDisconnect: () -> Void
 
     private var waiting: Bool {
         if case .waitingHost = session?.phase { return true }
@@ -1218,8 +1233,12 @@ private struct DeviceTile: View {
             ZStack(alignment: .topLeading) {
                 TileShell {
                     TileCover(symbol: symbol, paper: paper, spinning: connecting,
+                              liveLayer: live ? LiveMirror.shared.layer(for: device.code) : nil,
                               kind: device.cover, os: device.os)
                 }
+                // 会话还在跑（人已经点过「回到首页」）：卡片外面套一圈呼吸光，
+                // 首页上一眼就能认出「这台还连着」，不用回会话里确认
+                .liveGlow(active: live)
                 .onTapGesture {
                     guard !connecting, !waiting else { return }
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -1250,18 +1269,46 @@ private struct DeviceTile: View {
             // 名称下面那行（控制码 · 系统 · 上次连接）不再跟着染绿
             TileCaption(title: device.title, subtitle: subtitle,
                         subtitleTint: Home.text2) {
-                Menu {
-                    menuItems
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .scaledFont(size: 16, weight: .bold)
-                        .foregroundStyle(Home.text2)
-                        // 画的是 30×20，命中区用负 inset 往外扩到 44 高：既不撑高名称行，
-                        // 手指也够得着（HIG — 最小可点区 44×44）
-                        .frame(width: 30, height: 20)
-                        .contentShape(Rectangle().inset(by: -12))
+                if live {
+                    // 这一台正连着：⋯ 换成断开，图形与写法照会话功能面板右上角那颗
+                    // （`OrbToolbar` 的 `topBarTrailing`：矩形带右箭头 + 「断开」二字，同一种红）。
+                    // 会话页里那套二次确认在这里不做 —— 首页点卡片本来就是「再进去」，断开要的是快
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        onDisconnect()
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "rectangle.portrait.and.arrow.right")
+                                .font(.system(size: 12, weight: .semibold))
+                            Text(L.t("disconnect"))
+                                .font(.system(size: 12, weight: .semibold))
+                        }
+                        .foregroundStyle(Home.bad)
+                        .padding(.horizontal, 8)
+                        .frame(height: 22)
+                        .fixedSize()
+                        // 胶囊画出来只有 22 高：命中区用负 inset 撑到 44，别撑高名称行
+                        .contentShape(Rectangle().inset(by: -11))
+                    }
+                    // 胶囊底和会话过场里那颗「取消连接」同一套玻璃（`.orbGlass(Capsule())`），
+                    // 首页其它地方也都是这一种底，不另画一种
+                    .orbGlass(Capsule(), interactive: true)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L.t("disconnect"))
+                } else {
+                    Menu {
+                        menuItems
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .scaledFont(size: 16, weight: .bold)
+                            .foregroundStyle(Home.text2)
+                            // 画的是 30×20，命中区用负 inset 往外扩到 44 高：既不撑高名称行，
+                            // 手指也够得着（HIG — 最小可点区 44×44）
+                            .frame(width: 30, height: 20)
+                            .contentShape(Rectangle().inset(by: -12))
+                    }
+                    .accessibilityLabel(L.t("more"))
                 }
-                .accessibilityLabel(L.t("more"))
             }
         }
     }
@@ -1890,5 +1937,106 @@ struct PairingSheet: View {
         } else {
             app.connect(code: request.code, pairing: p.pairing, forgetKey: p.forget)
         }
+    }
+}
+
+/// 会话在跑时卡片外面的那圈呼吸光：品牌色渐变描边 + 一层同色外发光，1.8 秒一个来回。
+///
+/// 为什么放在首页而不是只留那颗状态胶囊：回到首页后会话照旧在跑（画面还在往这台手机送，
+/// 只是不显示了），光靠左上角一颗小小的「在线」标签，看不出「这一路正连着」和「只是服务器说它在线」
+/// 的区别。外圈光在余光里就能看见，又不会动到卡面内容。
+///
+/// HIG — Motion：开启「减弱动态效果」时不做呼吸，只留一圈静态细描边（信息还在，不再动）。
+private struct LiveGlow: ViewModifier {
+    let active: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var pulse = false
+
+    func body(content: Content) -> some View {
+        content
+            .overlay {
+                if active {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .strokeBorder(
+                            LinearGradient(colors: [Theme.c1, Theme.c3, Theme.c1],
+                                           startPoint: .topLeading,
+                                           endPoint: .bottomTrailing),
+                            lineWidth: pulse ? 2.4 : 1.2
+                        )
+                        .opacity(pulse ? 0.95 : 0.5)
+                        .allowsHitTesting(false)
+                }
+            }
+            .shadow(color: active ? Theme.c1.opacity(pulse ? 0.38 : 0.12) : .clear,
+                    radius: pulse ? 14 : 7)
+            .onAppear { start() }
+            .onChange(of: active) { _, on in
+                if on { start() } else { pulse = false }
+            }
+    }
+
+    private func start() {
+        guard active, !reduceMotion else {
+            pulse = false
+            return
+        }
+        withAnimation(.easeInOut(duration: 1.8).repeatForever(autoreverses: true)) { pulse = true }
+    }
+}
+
+private extension View {
+    func liveGlow(active: Bool) -> some View { modifier(LiveGlow(active: active)) }
+}
+
+/// 首页卡片上的「此刻画面」：把解码器喂的那一层 `AVSampleBufferDisplayLayer` 原样铺在这里。
+///
+/// 不用 `Image`：那要先把帧转成位图，一帧一次渲染，代价随卡片数量翻倍；这里同一份
+/// `sampleBuffer` 直接进显示层，GPU 顺手裁成卡片大小，画面还是逐帧的。
+/// 透明背景 —— 没帧的时候看不见，底下就是壁纸。
+private struct MirrorSurface: UIViewRepresentable {
+    let layer: AVSampleBufferDisplayLayer
+
+    final class Host: UIView {
+        var surface: AVSampleBufferDisplayLayer?
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            // 卡片尺寸变化（列数、旋转）：跟着改层的 frame，关掉隐式动画，免得画面滑一下
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            surface?.frame = bounds
+            CATransaction.commit()
+        }
+    }
+
+    func makeUIView(context: Context) -> Host {
+        let v = Host()
+        v.backgroundColor = .clear
+        v.isUserInteractionEnabled = false
+        layer.videoGravity = .resizeAspectFill
+        v.surface = layer
+        v.layer.addSublayer(layer)
+        // 告诉解码器「卡片现在真的在屏上」：会话页那一层早就摘了，解码还继续跑就靠这个标记
+        LiveMirror.shared.setAttached(layer, true)
+        return v
+    }
+
+    func updateUIView(_ v: Host, context: Context) {
+        if v.surface !== layer {
+            if let old = v.surface {
+                LiveMirror.shared.setAttached(old, false)
+                old.removeFromSuperlayer()
+            }
+            v.surface = layer
+            v.layer.addSublayer(layer)
+            LiveMirror.shared.setAttached(layer, true)
+        }
+        layer.videoGravity = .resizeAspectFill
+    }
+
+    static func dismantleUIView(_ v: Host, coordinator: ()) {
+        // 卡片滚出屏幕：层摘下来，解码器那边 `mirrorTick` 看到标记为 false 就不再喂帧
+        if let old = v.surface { LiveMirror.shared.setAttached(old, false) }
+        v.surface?.removeFromSuperlayer()
+        v.surface = nil
     }
 }

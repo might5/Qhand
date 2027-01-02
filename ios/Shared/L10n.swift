@@ -50,7 +50,7 @@ enum L {
 
     // MARK: 中文
     static let zhTable: [String: String] = [
-        "cancel": "取消", "close": "关闭", "save": "保存", "delete": "删除", "done": "完成", "undo": "撤销",
+        "cancel": "取消", "cancel_connect": "取消连接", "close": "关闭", "save": "保存", "delete": "删除", "done": "完成", "undo": "撤销",
         "copy": "复制", "copied": "已复制", "share": "分享", "ok": "好", "on": "开", "off": "关", "retry": "立即重试",
         "connect": "连接", "connecting": "连接中…", "disconnect": "断开", "rename": "重命名", "forget": "移除",
         // 设备卡右上角那颗「⋯」的读屏标签（菜单已从长按挪到这里，长按让给拖动排序）
@@ -151,6 +151,7 @@ enum L {
         "av_buffer": "同步缓冲", "av_buffer_desc": "声音多缓冲这么久，吸收网络抖动；画面跟着推后，音画仍对齐",
         "av_buffer_off": "关闭", "av_buffer_ms": "%d ms",
         // 声音与画质面板的三段标题与折叠入口（说明收进 ⓘ，面板里只留标题）
+        "group_common": "常用", "group_session_window": "会话与窗口",
         "group_picture": "画质", "group_codec": "编码格式", "codec_desc": "自动按网络和对方能力选；手动选定的格式在噪声带宽下更吃细节，断流时也更难恢复", "more_advanced": "更多（高级）", "quality_custom": "自定义 · 分辨率与码率已手动指定",
         // 画质第 6 档「自定义」与它展开后的三项手动设置
         "quality_custom_short": "自定义", "quality_res": "分辨率上限", "quality_res_original": "原画",
@@ -241,10 +242,11 @@ enum L {
         "menu_fill_windows": "窗口满屏", "menu_mission": "调度中心", "menu_task_view": "任务视图",
         "menu_force_quit": "强制退出", "menu_task_manager": "任务管理器",
         "menu_quick_ops": "快捷操作",
+        "menu_settings": "设置",
         "menu_quick_ops_desc": "调度中心、锁屏、截屏这几行是替对方按一下它自己的系统快捷键，不是在这台手机上按",
         "menu_help": "手势说明", "menu_files": "发送文件",
         "menu_game": "游戏按键", "menu_minimize": "回到首页", "menu_mode": "操作方式", "menu_more": "更多",
-        "menu_toolbar": "控制栏", "toolbar_hint": "关掉的按钮不会出现在远程控制栏里，需要时回来打开",
+        "menu_toolbar": "功能面板", "toolbar_hint": "关掉的行不会出现在功能面板里，需要时回来打开",
         "hide_keyboard": "收起键盘", "display_n": "显示器 %d", "display_primary": "主显示器",
         // 底部 Dock（快捷键 + 应用资源库）
         "menu_keys_shared": "对方系统的快捷键，点一下直接发过去",
@@ -367,7 +369,7 @@ enum L {
 
     // MARK: English
     static let enTable: [String: String] = [
-        "cancel": "Cancel", "close": "Close", "save": "Save", "delete": "Delete", "done": "Done", "undo": "Undo",
+        "cancel": "Cancel", "cancel_connect": "Cancel connection", "close": "Close", "save": "Save", "delete": "Delete", "done": "Done", "undo": "Undo",
         "copy": "Copy", "copied": "Copied", "share": "Share", "ok": "OK", "on": "On", "off": "Off", "retry": "Retry now",
         "connect": "Connect", "connecting": "Connecting…", "disconnect": "Disconnect", "rename": "Rename", "forget": "Remove",
         "more": "More",
@@ -454,6 +456,7 @@ enum L {
         "av_sync": "Audio/video sync", "av_sync_desc": "Aligns the picture with the sound for videos; adds input latency. Applies while sound is playing",
         "av_buffer": "Sync buffer", "av_buffer_desc": "Extra sound buffering to absorb network jitter; the picture waits the same amount, so sync is kept",
         "av_buffer_off": "Off", "av_buffer_ms": "%d ms",
+        "group_common": "Common", "group_session_window": "Session & window",
         "group_picture": "Picture", "group_codec": "Codec", "codec_desc": "Automatic picks by network and host support; a manual codec keeps more detail on a noisy link but recovers harder when it breaks", "more_advanced": "More (advanced)", "quality_custom": "Custom · resolution and bitrate set by hand",
         "quality_custom_short": "Custom", "quality_res": "Max resolution", "quality_res_original": "Native",
         "quality_fps": "Frame rate", "quality_kbps": "Bitrate (Mbps)",
@@ -537,10 +540,11 @@ enum L {
         "menu_fill_windows": "Fill windows", "menu_mission": "Mission Control", "menu_task_view": "Task view",
         "menu_force_quit": "Force quit", "menu_task_manager": "Task manager",
         "menu_quick_ops": "Quick actions",
+        "menu_settings": "Settings",
         "menu_quick_ops_desc": "Mission Control, lock, screenshot and the like press that machine's own shortcuts for you, not keys on this phone",
         "menu_help": "Gestures", "menu_files": "Send files",
         "menu_game": "Game controls", "menu_minimize": "Home", "menu_mode": "Input mode", "menu_more": "More",
-        "menu_toolbar": "Control bar", "toolbar_hint": "Buttons you turn off here won't appear in the remote control bar",
+        "menu_toolbar": "Function panel", "toolbar_hint": "Rows you turn off here won't appear in the function panel",
         "hide_keyboard": "Hide keyboard", "display_n": "Display %d", "display_primary": "Main display",
         // Bottom dock (shortcut keys + app library)
         "menu_keys_shared": "Keyboard shortcuts of the remote system — tap to send one",

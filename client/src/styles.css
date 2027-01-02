@@ -6241,6 +6241,15 @@ html.os-linux .win-btn {
   background-size: cover;
   background-position: center;
 }
+/* 连着的这一台：卡片上那层「此刻画面」（同一路画面按卡片裁切，见 ConnectView 的 liveRef）。
+   壁纸仍在下面兜底：源画面还没出来时这块 canvas 是空的，看不见它 */
+.hc-live {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
 /* 开源壁纸取不到、或者用户选了「渐变」：按对端系统配色画一块，别留空底 */
 .hc-cover-grad.f-mac {
   background-image: linear-gradient(135deg, #2b1d5e, #6c4bd8 55%, #c387ff);
@@ -6348,6 +6357,27 @@ html.os-linux .win-btn {
 }
 .hc-actions .menu-anchor {
   position: relative;
+}
+/* 连着的这一台：三点菜单换成「断开」胶囊（和 iOS 卡片上那颗同一个形态）。
+   和三点按钮一样压一层深底：封面明暗不定，纯文字在浅壁纸上读不清 */
+.hc-disconnect {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: clamp(20px, calc(var(--card-w) * 0.062), 26px);
+  padding: 0 clamp(6px, calc(var(--card-w) * 0.018), 10px);
+  border: 1px solid rgb(255 255 255 / 14%);
+  border-radius: 999px;
+  background: rgb(0 0 0 / 42%);
+  color: var(--danger);
+  font-size: clamp(11px, calc(var(--card-w) * 0.031), 12.5px);
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.hc-disconnect:hover {
+  background: rgb(232 96 100 / 22%);
 }
 /* 不在这里自绘玻璃（玻璃归原生层）：封面图明暗不定，压一层够实的深底保证图标看得清 */
 .hc-actions .icon-btn {

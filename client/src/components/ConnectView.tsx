@@ -15,7 +15,7 @@ import {
   type QualitySettings,
   type SavedDevice,
 } from "../lib/api";
-import { fmtCode, forgetDevice, openSession, renameDevice, restoreDevice, setDevicePairing } from "../lib/actions";
+import { closeTab, fmtCode, forgetDevice, openSession, renameDevice, restoreDevice, setDevicePairing } from "../lib/actions";
 import { canConnect, deviceKey, deviceTitle, matchDevice, relativeTime } from "../lib/devices";
 import { getLang, useT } from "../lib/i18n";
 import { forgetSeen, restoreSeen, seenLan, useLanSeen, type LanSeen } from "../lib/lanSeen";
@@ -36,6 +36,7 @@ import {
   IconGrid,
   IconKey,
   IconLock,
+  IconLogout,
   IconMonitor,
   IconMore,
   IconPencil,
@@ -795,6 +796,10 @@ function MyDevicesPanel({ onOpen, busy, online }: { onOpen: (d: SavedDevice) => 
               forgetDevice(d.code);
               setRemoved(d);
             }}
+            onDisconnect={() => {
+              const s = sessionOf(d);
+              if (s) closeTab(s.id);
+            }}
           />
         ))}
       </div>
@@ -853,6 +858,7 @@ function DeviceCard({
   onBlocked,
   onEdit,
   onForget,
+  onDisconnect,
 }: {
   d: SavedDevice;
   /** 已经打开的标签（点一下就切过去） */
@@ -869,6 +875,8 @@ function DeviceCard({
   onBlocked: () => void;
   onEdit: (on: boolean) => void;
   onForget: () => void;
+  /** 连着的这一台：卡片右下角那颗「断开」，取代三点菜单（会话页里那套二次确认在这里不做） */
+  onDisconnect: () => void;
 }) {
   const t = useT();
   useSession(session);
@@ -881,6 +889,10 @@ function DeviceCard({
   const [cover, setCover] = useState<CoverKind>(() => readCover(d.code));
   /** 「画面」那一档抓下来的帧：只在选到它、且这台正开着的时候抓一次 */
   const [frame, setFrame] = useState<string | null>(null);
+  /** 这一台正连着（会话活着，人可能已经切到别的标签或者首页） */
+  const live = session?.state === "live";
+  /** 卡片上那张「此刻画面」：同一路画面直接画进来，见下面的 effect */
+  const liveRef = useRef<HTMLCanvasElement | null>(null);
   /** 菜单里「解锁密码」那一行展开着没有 */
   const [pwOpen, setPwOpen] = useState(false);
   const [pw, setPw] = useState("");
@@ -893,6 +905,43 @@ function DeviceCard({
   const [pairIn, setPairIn] = useState("");
   /** 配对码那一行上一次操作的结果 */
   const [pairNote, setPairNote] = useState<string | null>(null);
+
+  // 卡片上的实时画面：把会话那一路 canvas（已经由 Worker 画好）按 cover 裁切画进卡片。
+  // 30 fps 封顶 —— 卡片只有一两百像素宽，跟着 120 fps 空转没有意义；源 canvas 还没画面时这一帧跳过
+  useEffect(() => {
+    if (!live || !session) return;
+    const canvas = liveRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d", { alpha: false });
+    if (!ctx) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    let raf = 0;
+    let at = -Infinity;
+    const tick = (now: number) => {
+      raf = requestAnimationFrame(tick);
+      if (now - at < 30) return;
+      const src = session.shownCanvas;
+      const w = canvas.clientWidth;
+      const h = canvas.clientHeight;
+      if (!src || w <= 0 || h <= 0) return;
+      at = now;
+      const pw = Math.max(1, Math.round(w * dpr));
+      const ph = Math.max(1, Math.round(h * dpr));
+      if (canvas.width !== pw || canvas.height !== ph) {
+        canvas.width = pw;
+        canvas.height = ph;
+      }
+      // 等比裁切（等于 CSS 的 object-fit: cover）：画面不被拉扁，只裁掉多出来的两边
+      const sw = src.width;
+      const sh = src.height;
+      const scale = Math.max(pw / sw, ph / sh);
+      const cw = pw / scale;
+      const ch = ph / scale;
+      ctx.drawImage(src, (sw - cw) / 2, (sh - ch) / 2, cw, ch, 0, 0, pw, ph);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [live, session]);
 
   useEffect(() => {
     if (!menu || !d.hostKey) return;
@@ -1003,6 +1052,8 @@ function DeviceCard({
       {/* 封面：这台电脑现在长什么样（真壁纸 / 正开着的画面 / 按系统配色的渐变） */}
       <span className="hc-cover" aria-hidden>
         <Cover code={paperKey(d.code, d.hostKey)} os={d.os} kind={cover} frame={frame} />
+        {/* 连着的这一台：壁纸上面再铺一层「此刻画面」，和 iOS 首页卡片那层镜像一个意思 */}
+        {live && <canvas className="hc-live" ref={liveRef} aria-hidden />}
       </span>
 
       {/* 左上角：连着的那台报个状态，正在连的那台也一样（没连着、也没在连就不摆胶囊，跟效果图上「在线」那颗同一个位置） */}
@@ -1052,6 +1103,18 @@ function DeviceCard({
       {!editing && (
         // 菜单里点到空白处不能当成「点开这台电脑」：整块拦住冒泡（点击和回车都拦）
         <span className="hc-actions" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+          {live ? (
+            // 连着的这一台：三点换成「断开」（和 iOS 卡片上那颗同一个形态：图标 + 文字 + 胶囊底）
+            <button
+              className="hc-disconnect"
+              title={t("common.disconnect")}
+              aria-label={t("common.disconnect")}
+              onClick={() => onDisconnect()}
+            >
+              <IconLogout size={12} />
+              <span>{t("common.disconnect")}</span>
+            </button>
+          ) : (
           <span className="menu-anchor">
             <button
               className="icon-btn subtle"
@@ -1214,6 +1277,7 @@ function DeviceCard({
               </Popover>
             )}
           </span>
+          )}
         </span>
       )}
     </div>

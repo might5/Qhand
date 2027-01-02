@@ -552,7 +552,9 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         statusRailContainer.addSubview(statusRailHost.view)
         statusRailHost.didMove(toParent: self)
 
-        turnHost = QhandHostingController(rootView: TurnOverlay(state: turnUI))
+        // 连接中的「取消连接」：还没连上（phase != .live）时 `disconnect` 不弹确认框，直接收掉这次连接
+        turnHost = QhandHostingController(rootView: TurnOverlay(state: turnUI,
+                                                                 onCancel: { [weak self] in self?.disconnect(confirm: false) }))
         turnHost.view.backgroundColor = .clear
         turnHost.view.isUserInteractionEnabled = false
         addChild(turnHost)
@@ -2400,6 +2402,8 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private func close() {
         game.releaseAll()
         releaseKeys()
+        // 会话结束：首页卡片上那张"此刻画面"立刻作废，退回对方壁纸
+        LiveMirror.shared.clear(code: session.code)
         app.closeSession()
     }
 }

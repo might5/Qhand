@@ -378,6 +378,9 @@ final class TurnState: ObservableObject {
 /// 尺寸再稳住之后才收（见 `SessionController.turnTick`）。
 struct TurnOverlay: View {
     @ObservedObject var state: TurnState
+    /// 首次连接过场里那颗「取消连接」按下去做什么（`SessionController` 传进来：断开这次连接）。
+    /// 只在 `state.connecting` 时出现 —— 转屏 / 重建画面那次过场不给它，那时候一按就是把整场会话断掉
+    var onCancel: (() -> Void)? = nil
     /// HIG — Motion / Accessibility：减弱动态效果时转屏过场退化
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -391,11 +394,26 @@ struct TurnOverlay: View {
                     .ignoresSafeArea()
                     .contentShape(Rectangle())
                     .onTapGesture {}
-                TurnOrb(landscape: state.landscape, size: state.size,
-                        rebuild: state.rebuild, connecting: state.connecting)
-                    // 减弱动态效果下不再做缩放，只做淡入淡出（HIG — Motion：尊重 Reduce Motion）
-                    .transition(reduceMotion ? .opacity
-                                             : .scale(scale: 0.96).combined(with: .opacity))
+                // 首次连接的过场里再挂一颗「取消连接」：原来这一段只有一颗一直转的球，
+                // 对方迟迟不回话时没有任何退出办法（只能等连接看门狗超时，或者把 app 切走）
+                VStack(spacing: 14) {
+                    TurnOrb(landscape: state.landscape, size: state.size,
+                            rebuild: state.rebuild, connecting: state.connecting)
+                    if state.connecting, let cancel = onCancel {
+                        Button(action: cancel) {
+                            Text(L.t("cancel_connect"))
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(Theme.text)
+                                .padding(.horizontal, 20)
+                                .frame(height: 36)
+                        }
+                        .orbGlass(Capsule(), interactive: true)
+                        .accessibilityLabel(L.t("cancel_connect"))
+                    }
+                }
+                // 减弱动态效果下不再做缩放，只做淡入淡出（HIG — Motion：尊重 Reduce Motion）
+                .transition(reduceMotion ? .opacity
+                                         : .scale(scale: 0.96).combined(with: .opacity))
             }
         }
         // 进：0.26 秒前段陡的曲线（和玻璃淡入同一组参数）；出：稍慢一点，跟着玻璃一起淡

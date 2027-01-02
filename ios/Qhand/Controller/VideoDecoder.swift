@@ -80,6 +80,14 @@ final class VideoDecoder {
     var onAmbient: ((CGFloat, CGFloat, CGFloat) -> Void)?
     /// 取平均色用的 CIContext：不开色彩管理，纯读像素，别为这事牵进一遍颜色换算
     private let ambientContext = CIContext(options: [.workingColorSpace: NSNull()])
+
+    /// 首页卡片上那张「此刻画面」：同一份解码结果再喂一层显示层（`LiveMirror` 按设备留一层）。
+    /// 不抽帧、不转 CGImage、不缩放 —— 直接把同一份 `sampleBuffer` 也 enqueue 给它，
+    /// GPU 按卡片大小裁切，画面是真的在动，开销只有一次合成
+    private var mirror: AVSampleBufferDisplayLayer?
+    /// 卡片那一层此刻是否真的铺在屏幕上（由 `MirrorSurface` 挂上/摘下时通知）。
+    /// 回到首页后会话页的显示层已经摘掉（`layer == nil`），这时解码还能继续跑，靠的就是这两个条件之一
+    private var mirrorVisible = false
     private var lastAmbientNs: Int64 = 0
 
     init(sync: AvSync, requestKeyframe: @escaping () -> Void, onTooLarge: @escaping (Codec, Int, Int) -> Void) {
@@ -112,6 +120,29 @@ final class VideoDecoder {
         }
     }
 
+    /// 首页卡片那一层：只换引用，不惊动主画面（不动关键帧、不清待发队列）。
+    /// 卡片是纯展示，跟着音画同步算渲染时刻没有意义，单独 flush 一下旧的就行
+    func setMirror(_ l: AVSampleBufferDisplayLayer?) {
+        queue.async {
+            if self.mirror === l { return }
+            self.mirror = l
+            l?.sampleBufferRenderer.flush()
+        }
+    }
+
+    /// 卡片那一层挂上 / 摘下屏幕（见 `ConnectView.MirrorSurface`）。
+    /// 挂上而会话页那一层已经摘掉时，从头要一个关键帧 —— 之前那些包都被上面的守卫丢了，接不上
+    func setMirrorVisible(_ l: AVSampleBufferDisplayLayer, _ v: Bool) {
+        queue.async {
+            // 传进来的层不是当前这块（换了设备 / 会话已结束）：不认
+            guard self.mirror === l, self.mirrorVisible != v else { return }
+            self.mirrorVisible = v
+            guard v, self.layer == nil else { return }
+            self.needKey = true
+            self.askKeyframe(force: true)
+        }
+    }
+
     func submit(_ p: VideoPacket) { queue.async { self.onPacket(p) } }
 
     /// 开关音画同步、声音结束：重新计算等待时间
@@ -138,6 +169,7 @@ final class VideoDecoder {
             self.releaseSession()
             self.needKey = true
             self.layer?.sampleBufferRenderer.flush()
+            self.mirror?.sampleBufferRenderer.flush()
             self.askKeyframe(force: true)
         }
     }
@@ -165,7 +197,8 @@ final class VideoDecoder {
     }
 
     private func onPacket(_ p: VideoPacket) {
-        guard !released, layer != nil else {
+        // 画面不在会话页，但首页卡片正铺着这一路：照样得解，否则卡片就停在最后一帧不动
+        guard !released, layer != nil || mirrorVisible else {
             p.ack()
             return
         }
@@ -343,24 +376,51 @@ final class VideoDecoder {
         askKeyframe(force: failures < 3)
     }
 
-    /// 解出来的画面交给显示层（立即显示；音画同步时最多再等 50 ms）
-    private func show(_ image: CVImageBuffer, pts: Int64) {
-        guard let layer else { return }
-        noteFrameSize(image)
-        sampleAmbient(image)
+    /// 抽一张小图交给上层（首页设备卡的实时画面）：节流到 1.5 秒一次，只在有人要的时候转
+    /// 把解出来的这一帧包成 `CMSampleBuffer`（只做包装，不拷贝像素）：两条显示通路共用
+    private func makeSampleBuffer(_ image: CVImageBuffer) -> CMSampleBuffer? {
         if imageFormat == nil || !CMVideoFormatDescriptionMatchesImageBuffer(imageFormat!, imageBuffer: image) {
             var f: CMVideoFormatDescription?
             CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: image, formatDescriptionOut: &f)
             imageFormat = f
         }
-        guard let imageFormat else { return }
-        var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()), decodeTimeStamp: .invalid)
+        guard let imageFormat else { return nil }
+        var timing = CMSampleTimingInfo(duration: .invalid,
+                                       presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()),
+                                       decodeTimeStamp: .invalid)
         var sb: CMSampleBuffer?
-        guard CMSampleBufferCreateReadyWithImageBuffer(allocator: nil, imageBuffer: image, formatDescription: imageFormat,
-                                                       sampleTiming: &timing, sampleBufferOut: &sb) == noErr, let sb else { return }
-        if let arr = CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: true) as? [NSMutableDictionary], let a = arr.first {
+        guard CMSampleBufferCreateReadyWithImageBuffer(allocator: nil, imageBuffer: image,
+                                                       formatDescription: imageFormat,
+                                                       sampleTiming: &timing, sampleBufferOut: &sb) == noErr,
+              let sb else { return nil }
+        if let arr = CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: true) as? [NSMutableDictionary],
+           let a = arr.first {
             a[kCMSampleAttachmentKey_DisplayImmediately] = true
         }
+        return sb
+    }
+
+    /// 喂首页卡片那一层。只有它真的挂在屏幕上（`mirrorVisible`）才喂：
+    /// 卡片滚出屏幕、或人还在会话页（卡片不在屏上）时，这一帧就不必再合成一次
+    private func mirrorTick(_ sb: CMSampleBuffer) {
+        guard let m = mirror, mirrorVisible else { return }
+        let r = m.sampleBufferRenderer
+        if r.status == .failed { r.flush() }
+        // 卡片那一层来不及吃就这一帧不要了（下一帧马上就到）：别让它堆着，也不要 flush 掉在显的那帧
+        guard r.isReadyForMoreMediaData else { return }
+        r.enqueue(sb)
+    }
+
+    /// 解出来的画面交给显示层（立即显示；音画同步时最多再等 50 ms）
+    private func show(_ image: CVImageBuffer, pts: Int64) {
+        // 先包成 sampleBuffer：主画面和首页卡片那一层吃的是同一份，谁在屏上就喂谁。
+        // 这一步放在 `guard let layer` 之前 —— 回到首页后主画面那一层已经摘掉（layer == nil），
+        // 卡片照样要能收到帧
+        let sb = makeSampleBuffer(image)
+        if let sb { mirrorTick(sb) }
+        guard let layer, let sb else { return }
+        noteFrameSize(image)
+        sampleAmbient(image)
         let enqueue = {
             let r = layer.sampleBufferRenderer
             if r.status == .failed { r.flush() }

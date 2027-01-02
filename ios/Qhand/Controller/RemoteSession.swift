@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreGraphics
 import Foundation
 import Observation
@@ -202,6 +203,15 @@ final class RemoteSession {
         decoder = VideoDecoder(sync: sync, requestKeyframe: { [weak self] in
             self?.command { Commands.keyframe($0) }
         }, onTooLarge: { [weak self] c, w, h in self?.onTooLarge(c, w, h) })
+        // 首页卡片上的实时画面：解码器把同一份 sampleBuffer 也喂给这层镜像，
+        // 卡片铺的就是这层（见 `LiveMirror` / `ConnectView.MirrorSurface`），画面是真的在动
+        let mirrorLayer = LiveMirror.shared.layer(for: code)
+        decoder.setMirror(mirrorLayer)
+        // 卡片铺上 / 摘下时告诉解码器：回到首页后会话页那一层已经摘掉（`layer == nil`），
+        // 解码能继续跑全靠这个标记，否则卡片就停在最后一帧
+        LiveMirror.shared.onAttached = { [weak self] l, attached in
+            self?.decoder.setMirrorVisible(l, attached)
+        }
         sender = InputSender { [weak self] events in
             guard let self, !self.viewOnly else { return }
             self.command { Commands.input($0, events) }
@@ -634,7 +644,9 @@ final class RemoteSession {
     private func currentSettings() -> Quality {
         var q = quality
         q.maxShort = decodableMaxShort(q)
-        if background { q.fps = 2 } else if hidden { q.fps = min(q.fps, 5) }
+        // 首页卡片上还在播这一路画面，帧率压到 5 就成幻灯片了 —— 压低到 30 就够（卡片就那么点大），
+        // 真正在看画面的时代价仍然比全速低
+        if background { q.fps = 2 } else if hidden { q.fps = min(q.fps, 30) }
         return q
     }
 
@@ -1208,6 +1220,9 @@ final class RemoteSession {
         stopMic()
         stopAudio()
         decoder.release()
+        // 会话结束：首页卡片上那张"此刻画面"作废，冲掉最后一帧、退回对方壁纸。
+        // 放在这里而不是只留在会话页那条路上 —— 首页点「断开」时根本不经过会话页
+        LiveMirror.shared.clear(code: code)
         if case .failed = phase {} else { phase = .closed }
     }
 
@@ -1250,6 +1265,48 @@ enum VideoFit {
 /// 得重新连一次才有壁纸——设备列表还在，封面却空了，看着就是「壁纸没存住」。
 /// 启动时把盘上那份读回来，之后由下一次连接的新缩略图覆盖（被控端每次连上都会发）。
 /// 和 Android `DevicePapers`、桌面端 `lib/wallpaper.ts` 同一个做法。
+/// 首页设备卡的「此刻画面」：会话还挂着、人已经回到首页时，卡片上直接显示这一路画面。
+///
+/// 和 `DevicePapers` 分工：那一份是对方报上来的**壁纸**（连过一次就有、落盘、下次还用得上）；
+/// 这一份是**正在跑的这一路画面**（会话一断就失效，所以只留在内存里，不落盘）。
+///
+/// 实现上不抽帧、不存图：每台设备留一层 `AVSampleBufferDisplayLayer`，解码器把同一份
+/// `sampleBuffer` 也 enqueue 给它（见 `VideoDecoder.setMirror`）。卡片把这个 layer 铺在
+/// 壁纸上面，于是首页看到的是**真的在动的画面**，代价只有一次 GPU 合成。
+/// 层按控制码缓存复用：卡片滚出屏幕时摘下来、scroll 回来再挂上，都不用重建。
+final class LiveMirror {
+    static let shared = LiveMirror()
+
+    private var layers: [String: AVSampleBufferDisplayLayer] = [:]
+
+    /// 取这一路的镜像层（没有就建一层）。`VideoDecoder` 与首页卡片拿到的是同一个对象
+    func layer(for code: String) -> AVSampleBufferDisplayLayer {
+        if let l = layers[code] { return l }
+        let l = AVSampleBufferDisplayLayer()
+        l.videoGravity = .resizeAspectFill
+        // 卡片是圆角裁切的静态位置，动作全关掉：层的位置变化不需要 CoreAnimation 做过渡
+        l.backgroundColor = UIColor.clear.cgColor
+        layers[code] = l
+        return l
+    }
+
+    /// 会话结束（断开 / 关闭）：把层里最后一帧冲掉，卡片立刻退回壁纸。
+    /// 层本身留着复用（同一台设备再连还是这一层，省得重建）
+    func clear(code: String) {
+        layers[code]?.sampleBufferRenderer.flush()
+    }
+
+    /// 卡片把这一层铺上 / 摘下屏幕时通知（`ConnectView.MirrorSurface` 调）。
+    /// 解码器据此决定还要不要继续解码喂帧 —— 层摘下来就没必要再烧 GPU
+    var onAttached: ((AVSampleBufferDisplayLayer, Bool) -> Void)?
+
+    /// 只传层本身，卡片那边不用知道控制码
+    func setAttached(_ l: AVSampleBufferDisplayLayer, _ attached: Bool) {
+        guard layers.contains(where: { $0.value === l }) else { return }
+        onAttached?(l, attached)
+    }
+}
+
 @Observable
 final class DevicePapers {
     static let shared = DevicePapers()
