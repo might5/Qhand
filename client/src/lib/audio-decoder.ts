@@ -8,6 +8,12 @@ export const CHANNELS = 2;
 const FRAME_SAMPLES = 960;
 export const OPUS: AudioDecoderConfig = { codec: "opus", sampleRate: SAMPLE_RATE, numberOfChannels: CHANNELS };
 
+/**
+ * 判断"正在出声"的窗口：最近这么久之内解出过 PCM 才算。
+ * 只看音频通道开着不够——对方一直静音、或者解码卡住了，也算在响的话，自动音画同步会白白开着
+ */
+const ACTIVE_MS = 300;
+
 export class AudioStream {
   /** 音频线程的端口；null = 不播放（收到的包丢掉） */
   private port: MessagePort | null = null;
@@ -19,12 +25,15 @@ export class AudioStream {
    * 浏览器可能按采样数自己推算输出时间戳，跳过静音段之后就对不上了。
    */
   private inflight: { hostUs: number; start: boolean }[] = [];
+  /** 最近一次把 PCM 交给音频线程的时刻（本线程的 performance.now()）；0 = 还没出过声 */
+  private lastPcmAt = 0;
 
   /** 开始 / 停止播放（主线程打开、关闭了这个会话的声音输出） */
   setPort(port: MessagePort | null) {
     this.closeDecoder();
     this.port?.close();
     this.port = port;
+    if (!port) this.lastPcmAt = 0;
     if (this.extraMs > 0) this.post({ type: "extra", ms: this.extraMs });
   }
 
@@ -36,7 +45,13 @@ export class AudioStream {
   /** 新的会话流：解码器与缓冲都从头开始 */
   reset() {
     this.closeDecoder();
+    this.lastPcmAt = 0;
     this.post({ type: "reset" });
+  }
+
+  /** 现在是不是真的在出声：最近 ACTIVE_MS 之内把 PCM 交给过音频线程 */
+  isActive(nowMs: number): boolean {
+    return this.lastPcmAt > 0 && nowMs - this.lastPcmAt <= ACTIVE_MS;
   }
 
   push(start: boolean, hostUs: number, data: Uint8Array) {
@@ -99,5 +114,6 @@ export class AudioStream {
     // 解码器刚创建时会丢掉开头的编码器前瞻（输出比一包短）：丢的是包的前面部分
     const hostUs = info.hostUs + (Math.max(0, FRAME_SAMPLES - n) / SAMPLE_RATE) * 1e6;
     this.post({ type: "pcm", planes, start: info.start, hostUs }, planes.map((p) => p.buffer));
+    this.lastPcmAt = performance.now();
   }
 }

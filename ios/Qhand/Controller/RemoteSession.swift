@@ -136,6 +136,15 @@ final class RemoteSession {
     @ObservationIgnored private var audio: AudioPlayer?
     @ObservationIgnored private var audioToken: Int64 = 0
     @ObservationIgnored private let audioLock = NSLock()
+    /// 自动音画同步：只在音画同步开关（用户设置）打开时才有它的事——手一动就先把同步断掉
+    /// （操作要跟手），连续 `autoSyncIdleS` 没人碰、而且确实有声音在放，再把同步恢复回来（看视频要对齐）。
+    /// 开关关着时自动逻辑完全不插手。只改这次会话的生效状态，不写回用户设置
+    @ObservationIgnored private(set) var autoSyncPaused = false
+    /// 最后一次用户操作的时刻（`CACurrentMediaTime`，秒）
+    @ObservationIgnored private var lastActivity = CACurrentMediaTime()
+    @ObservationIgnored private var autoSyncTimer: Timer?
+    /// 手一动先断同步、安静这么久再恢复
+    private static let autoSyncIdleS: TimeInterval = 30
     @ObservationIgnored private var mic: MicCapture?
     @ObservationIgnored private var sender: InputSender!
     @ObservationIgnored private var sentSettings: Quality?
@@ -794,6 +803,7 @@ final class RemoteSession {
 
     /// 输入事件（触控、键盘）。`now=false` 的会和后面的鼠标移动合并
     func input(_ events: [JSON], now: Bool = true) {
+        noteActivity()
         if !viewOnly, phase == .live { sender.send(events, now: now) }
     }
 
@@ -847,6 +857,9 @@ final class RemoteSession {
     }
 
     func setAvSync(_ on: Bool) {
+        // 开关是总闸：自动逻辑只在它打开时做事；手动一动就把暂停状态清掉
+        autoSyncPaused = false
+        lastActivity = CACurrentMediaTime()
         avSyncOn = on
         app?.settings.avSync = on
         audioLock.lock()
@@ -854,6 +867,59 @@ final class RemoteSession {
         audioLock.unlock()
         sync.setEnabled(on && playing)
         decoder.refreshTiming()
+    }
+
+    /// 记一次用户操作：同步开关打开着就先断掉同步（手一动，延迟优先），安静 `autoSyncIdleS` 后再恢复
+    private func noteActivity() {
+        lastActivity = CACurrentMediaTime()
+        guard app?.settings.avSync ?? false, !autoSyncPaused else { return }
+        autoSyncPaused = true
+        applyAvSync(false)
+    }
+
+    /// 只改这次会话的生效状态，不碰用户设置（手动开关和自动同步都走这里）
+    private func applyAvSync(_ on: Bool) {
+        if avSyncOn == on { return }
+        avSyncOn = on
+        audioLock.lock()
+        let playing = audio != nil
+        audioLock.unlock()
+        sync.setEnabled(on && playing)
+        decoder.refreshTiming()
+    }
+
+    /// 自动同步的判定循环：每秒看一眼。开关打开着、又安静了 `autoSyncIdleS` 且有声音在放，才把同步恢复回来
+    private func startAutoSyncLoop() {
+        guard autoSyncTimer == nil else { return }
+        main { [weak self] in
+            guard let self, self.autoSyncTimer == nil else { return }
+            let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.autoSyncTick() }
+            // 用 common 模式：菜单开着、画面在滚动的时候也照常数这 30 秒
+            RunLoop.main.add(t, forMode: .common)
+            self.autoSyncTimer = t
+        }
+    }
+
+    private func autoSyncTick() {
+        // 开关关着：自动逻辑不插手（同步本来也就关着）
+        guard app?.settings.avSync ?? false else {
+            if autoSyncPaused {
+                autoSyncPaused = false
+                applyAvSync(false)
+            }
+            return
+        }
+        guard autoSyncPaused else { return }
+        audioLock.lock()
+        let hasAudio = audio?.isActive() ?? false
+        audioLock.unlock()
+        let idle = CACurrentMediaTime() - lastActivity >= Self.autoSyncIdleS
+        if idle, hasAudio, !background, audioOn {
+            autoSyncPaused = false
+            applyAvSync(true)
+            // 自己开的要让人知道：画面这时才真的等声音，不说一声会以为卡了
+            app?.show(L.t("av_sync_auto_on"))
+        }
     }
 
     /// 音画同步的缓冲档位（毫秒，0 = 关闭）：只影响同步打开时的声音额外缓冲，关掉同步时不起作用
@@ -890,6 +956,11 @@ final class RemoteSession {
         }
         audioLock.unlock()
         if tell { command { Commands.audio($0, true) } }
+        // 声音开始播放：暂停状态复位，开关打开着的话同步就从这一刻起生效
+        autoSyncPaused = false
+        lastActivity = CACurrentMediaTime()
+        applyAvSync(app?.settings.avSync ?? avSyncOn)
+        startAutoSyncLoop()
     }
 
     private func stopAudio() {
@@ -901,6 +972,8 @@ final class RemoteSession {
         audioLock.unlock()
         a?.release()
         sync.setEnabled(false)
+        // 声音停了，暂停状态复位（开关本身不动，那是用户设置）
+        autoSyncPaused = false
         decoder.refreshTiming()
     }
 
@@ -1211,6 +1284,10 @@ final class RemoteSession {
         if closed { return }
         closed = true
         signal()
+        main { [weak self] in
+            self?.autoSyncTimer?.invalidate()
+            self?.autoSyncTimer = nil
+        }
         handlerIds.forEach { client.removeHandler($0) }
         let h = handle
         let s = sid

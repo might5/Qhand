@@ -218,6 +218,7 @@
     <string name="play_audio_desc">Turn on sound when connected</string>
     <string name="av_sync">A/V sync</string>
     <string name="av_sync_desc">Align picture and sound for videos, with extra control latency. Active while sound is playing.</string>
+    <string name="av_sync_auto_on">A/V sync turned on automatically</string>
     <string name="av_buffer">Sync buffer</string>
     <string name="av_buffer_desc">Extra sound buffering to absorb network jitter; the picture waits the same amount, so sync is kept</string>
     <string name="av_buffer_off">Off</string>

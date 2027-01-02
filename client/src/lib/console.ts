@@ -44,8 +44,8 @@ export interface ViewOutput {
   undecodable(codec: Codec): void;
   /** 解出了画面（之前的解码问题没了） */
   recovered(): void;
-  /** 约每秒一次：平均解码耗时、音画同步 */
-  stats(decodeMs: number, sync: AvSyncStats): void;
+  /** 约每秒一次：平均解码耗时、音画同步、现在是不是真的在出声（见 audio-decoder.ts 的 isActive） */
+  stats(decodeMs: number, sync: AvSyncStats, audio: boolean): void;
 }
 
 /** 主线程对一个会话的画面（在 Worker 里）的操作 */
@@ -289,7 +289,7 @@ export class ConsoleLink {
         this.views.get(m.id)?.recovered();
         return;
       case "stats":
-        this.views.get(m.id)?.stats(m.decodeMs, m.sync);
+        this.views.get(m.id)?.stats(m.decodeMs, m.sync, m.audio);
         return;
       case "fileData": {
         const r = this.reads.get(m.req);

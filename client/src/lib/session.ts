@@ -268,6 +268,11 @@ const GIVE_UP = new Set<Problem["kind"]>([
   "hostKeyChanged", "pairingRequired", "pairingFailed", "pairingUnavailable", "peerIncompatible",
 ]);
 /** 与服务器（网页版还有控制端服务）的连接断了：等重新连上再试，不计入重试次数 */
+/** 自动音画同步：有声音在放、而且这么久没有操作，就自动打开；一有操作马上关掉 */
+const AUTO_SYNC_IDLE_MS = 30_000;
+/** 自动音画同步多久看一次（有没有操作、声音是不是真的在响） */
+const AUTO_SYNC_TICK_MS = 1000;
+
 const NO_SERVER = new Set<Problem["kind"]>(["notConnected", "serverLost", "serverUnreachable", "consoleLost"]);
 /** 只是建议的提示：不盖住别的提示，关掉过就不再提示 */
 type TipKind = "awdl" | "windowsToGo";
@@ -423,6 +428,8 @@ export class RemoteSession {
   onConnected: ((s: RemoteSession) => void) | null = null;
   /** 画质设置变了：记进我的设备，下次用同样的画质连 */
   onSettingsChange: ((s: RemoteSession) => void) | null = null;
+  /** 自动把音画同步恢复回来了（30 秒没操作、确实有声音在放）：界面弹一条气泡告诉用户 */
+  onAutoSyncOn: (() => void) | null = null;
   /** 按设备记住的偏好，只在对方报告 mac 平台时用于输入 */
   swapCtrlCommand = false;
   onInputSettingsChange: ((s: RemoteSession) => void) | null = null;
@@ -492,6 +499,17 @@ export class RemoteSession {
   private micCapturing = false;
   /** 音画同步是否生效 */
   private syncOn = false;
+  /**
+   * 自动音画同步（见 AUTO_SYNC_IDLE_MS）：只在音画同步开关打开时才有它的事——一操作就先把同步断掉
+   * （操作要跟手），安静 30 秒且确实有声音在放再恢复（看视频要对齐）。开关关着时自动逻辑完全不插手
+   */
+  private autoSyncPaused = false;
+  /** 上次操作的时刻（performance.now()）：安静了 AUTO_SYNC_IDLE_MS 才恢复同步 */
+  private lastActivityAt = 0;
+  /** 自动音画同步的检查计时（声音播放期间才有） */
+  private autoSyncTimer: ReturnType<typeof setInterval> | undefined;
+  /** Worker 报的：最近真的解出了声音（不只是音频通道开着） */
+  private audioActive = false;
 
   // 布局
   private hostEl: HTMLElement | null = null;
@@ -645,9 +663,10 @@ export class RemoteSession {
       recovered: () => {
         if (this.notice?.kind === "h264Undecodable") { this.notice = null; this.emit(); }
       },
-      stats: (decodeMs, sync) => {
+      stats: (decodeMs, sync, active) => {
         this.decodeMs = decodeMs;
         this.videoSync = sync;
+        this.audioActive = active;
       },
     });
     this.input = this.newInput(this.screen, (x, y) => this.locate(x, y));
@@ -672,6 +691,8 @@ export class RemoteSession {
       screen,
       () => this.sid !== null && !this.disposed,
       (events) => {
+        // 有操作：自动打开的音画同步马上关掉（见 AUTO_SYNC_IDLE_MS）
+        this.noteActivity();
         if (this.sid !== null) this.command({ cmd: "input", sid: this.sid, events });
       },
       locate,
@@ -1054,6 +1075,7 @@ export class RemoteSession {
     window.removeEventListener("mouseup", this.flushViewport, true);
     window.removeEventListener("blur", this.flushViewport);
     this.input.dispose();
+    this.stopAutoSync();
     this.view.dispose();
     clearTimeout(this.viewTimer);
     if (this.sid !== null) this.command({ cmd: "disconnect", sid: this.sid });
@@ -1463,7 +1485,7 @@ export class RemoteSession {
     void api.command(c).catch(() => {});
   }
 
-  /** 音画同步当前是否生效（开关打开且正在播放声音） */
+  /** 音画同步当前是否生效（开关打开、正在播放声音，也没被自动逻辑按操作断掉） */
   get syncActive(): boolean {
     return this.syncOn;
   }
@@ -2070,12 +2092,19 @@ export class RemoteSession {
     this.emit();
   }
 
-  /** 音画同步开关：打开后画面会推迟到与声音对齐（操作反馈也会跟着变慢） */
+  /**
+   * 音画同步开关：打开后画面会推迟到与声音对齐（操作反馈也会跟着变慢）。
+   * 它也是自动音画同步的总闸：关掉就完全不同步，打开时由自动逻辑按有没有操作来断、恢复
+   */
   setAvSync(v: boolean) {
+    // 手动一动就把暂停状态清掉
+    this.autoSyncPaused = false;
     this.avSync = v;
+    this.lastActivityAt = performance.now();
     this.applySyncState();
     this.emit();
   }
+
 
   /**
    * 音画同步的缓冲档位（毫秒，0 = 关闭）：声音多缓冲这么久吸收网络抖动，
@@ -2090,8 +2119,61 @@ export class RemoteSession {
 
   /** 同步只在开关打开且正在播放声音时生效；不生效时排队的画面立即显示，声音也不再为画面额外等待 */
   private applySyncState() {
-    this.syncOn = this.avSync && this.audioOn;
+    this.syncOn = this.avSync && this.audioOn && !this.autoSyncPaused;
     this.view.setSync(this.syncOn, this.avBufferMs);
+  }
+
+  /**
+   * 有操作（鼠标、键盘、滚轮，见 newInput）：先把同步断掉让操作跟手，并重新开始计那 30 秒。
+   * 每次都调（鼠标移动很频繁）：开关没开、或者已经断掉时只记一个时刻，不让界面重画
+   */
+  private noteActivity() {
+    this.lastActivityAt = performance.now();
+    if (!this.avSync || this.autoSyncPaused) return;
+    this.autoSyncPaused = true;
+    this.applySyncState();
+    this.emit();
+  }
+
+  /** 开始检查（声音开始播放时）：暂停状态复位，开关打开着的话同步就从这一刻起生效 */
+  private startAutoSync() {
+    this.lastActivityAt = performance.now();
+    this.autoSyncPaused = false;
+    this.applySyncState();
+    if (this.autoSyncTimer !== undefined) return;
+    this.autoSyncTimer = setInterval(() => this.autoSyncTick(), AUTO_SYNC_TICK_MS);
+  }
+
+  /** 停止检查（声音停了、会话关了）：暂停状态复位，开关本身不动（那是用户设置） */
+  private stopAutoSync() {
+    if (this.autoSyncTimer !== undefined) clearInterval(this.autoSyncTimer);
+    this.autoSyncTimer = undefined;
+    if (!this.autoSyncPaused) return;
+    this.autoSyncPaused = false;
+    this.applySyncState();
+    this.emit();
+  }
+
+  /**
+   * 每秒看一次：开关打开着、又安静了 30 秒且确实有声音在放，就把同步恢复回来；开关关着时自动逻辑不插手
+   */
+  private autoSyncTick() {
+    if (this.disposed || this.sid === null) return;
+    if (!this.avSync) {
+      if (!this.autoSyncPaused) return;
+      this.autoSyncPaused = false;
+      this.applySyncState();
+      this.emit();
+      return;
+    }
+    if (!this.autoSyncPaused) return;
+    if (performance.now() - this.lastActivityAt < AUTO_SYNC_IDLE_MS) return;
+    if (!this.audioOn || !this.audioActive) return;
+    this.autoSyncPaused = false;
+    this.applySyncState();
+    this.emit();
+    // 自己开的要让人知道：画面这时才真的等声音，不说一声会以为卡了
+    this.onAutoSyncOn?.();
   }
 
   private syncAudio() {
@@ -2101,6 +2183,9 @@ export class RemoteSession {
     if (want) this.audio.enable();
     else this.audio.disable();
     this.applySyncState();
+    // 只有声音开着的这段时间需要自动音画同步；声音关了，自动打开的那个退回用户设置
+    if (want) this.startAutoSync();
+    else this.stopAutoSync();
     // 关闭时也通知被控端停止采集，不占带宽
     if (this.sid !== null) this.command({ cmd: "audio", sid: this.sid, enabled: want });
     // 被控端不再采集，之前"无法采集声音"的状态也就作废了（再打开时它会重新报告）

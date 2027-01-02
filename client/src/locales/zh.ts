@@ -538,6 +538,7 @@ export default {
   "session.soundOn": "声音 开",
   "session.soundOff": "声音 关",
   "session.avSyncOn": "已同步",
+  "session.avSyncAutoOn": "已自动开启音画同步",
   "session.micShort": "麦克风",
   "session.avSync": "音画同步",
   "session.avSyncHint": "画面等声音对齐，适合看视频；操作会变慢",

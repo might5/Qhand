@@ -148,6 +148,7 @@ enum L {
         "touch_scroll_fling": "滑动惯性", "touch_scroll_fling_desc": "双指滑动松手后继续滑一段；关掉就松手即停",
         "play_audio": "播放对方的声音", "play_audio_desc": "连接后自动打开声音",
         "av_sync": "音画同步", "av_sync_desc": "看视频时让画面与声音对齐，会增加操作延迟；播放声音时生效",
+        "av_sync_auto_on": "已自动开启音画同步",
         "av_buffer": "同步缓冲", "av_buffer_desc": "声音多缓冲这么久，吸收网络抖动；画面跟着推后，音画仍对齐",
         "av_buffer_off": "关闭", "av_buffer_ms": "%d ms",
         // 声音与画质面板的三段标题与折叠入口（说明收进 ⓘ，面板里只留标题）
@@ -454,6 +455,7 @@ enum L {
         "touch_scroll_fling": "Scroll inertia", "touch_scroll_fling_desc": "Keep gliding after the fingers lift; off means it stops at once",
         "play_audio": "Play the remote sound", "play_audio_desc": "Turn on sound after connecting",
         "av_sync": "Audio/video sync", "av_sync_desc": "Aligns the picture with the sound for videos; adds input latency. Applies while sound is playing",
+        "av_sync_auto_on": "A/V sync turned on automatically",
         "av_buffer": "Sync buffer", "av_buffer_desc": "Extra sound buffering to absorb network jitter; the picture waits the same amount, so sync is kept",
         "av_buffer_off": "Off", "av_buffer_ms": "%d ms",
         "group_common": "Common", "group_session_window": "Session & window",

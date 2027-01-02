@@ -8,7 +8,9 @@ import android.util.Log
 import android.view.Surface
 import android.view.WindowInsets
 import android.view.WindowManager
+import android.widget.Toast
 import app.qhand.android.QhandApp
+import app.qhand.android.R
 import app.qhand.android.core.ClipFiles
 import app.qhand.android.core.Codec
 import app.qhand.android.core.DecoderStats
@@ -141,6 +143,18 @@ class RemoteSession(
     val audioOn = MutableStateFlow(app.settings.value.audio)
     val avSyncOn = MutableStateFlow(app.settings.value.avSync)
     val avBufferMs = MutableStateFlow(AvSync.clampBufferMs(app.settings.value.avBufferMs))
+
+    /**
+     * 自动音画同步：只在音画同步开关（用户设置）打开时才有它的事——一动就先把同步断掉（操作要跟手），
+     * 连续 [AUTO_SYNC_IDLE_MS] 没人碰、而且确实有声音在放，再把同步恢复回来（看视频要对齐）。
+     * 开关关着时自动逻辑完全不插手。只改这次会话的生效状态，不写回用户设置
+     */
+    @Volatile
+    private var autoSyncPaused = false
+    /** 最后一次用户操作的时刻（本机单调时钟） */
+    @Volatile
+    private var lastActivityNs = System.nanoTime()
+    private var autoSyncJob: Job? = null
 
     /** 锁定鼠标：鼠标一直只发移动了多少、不发位置（被控端隐藏光标时会自动这样，这是手动打开的） */
     val mouseLock = MutableStateFlow(false)
@@ -1008,6 +1022,7 @@ class RemoteSession(
 
     /** 输入事件（触控、键盘）。`now=false` 的会和后面的鼠标移动合并 */
     fun input(events: List<Any>, now: Boolean = true) {
+        noteActivity()
         if (!viewOnly && _phase.value == Phase.Live) sender.send(events, now)
     }
 
@@ -1245,10 +1260,59 @@ class RemoteSession(
 
     @Synchronized
     fun setAvSync(on: Boolean) {
+        // 开关是总闸：自动逻辑只在它打开时做事；手动一动就把暂停状态清掉
+        autoSyncPaused = false
+        lastActivityNs = System.nanoTime()
         avSyncOn.value = on
         app.updateSettings { it.copy(avSync = on) }
         sync.setEnabled(on && audio != null)
         decoder.refreshTiming()
+    }
+
+    /** 记一次用户操作：同步开关打开着就先断掉同步（手一动，延迟优先），安静 [AUTO_SYNC_IDLE_MS] 后再恢复 */
+    private fun noteActivity() {
+        lastActivityNs = System.nanoTime()
+        if (!app.settings.value.avSync || autoSyncPaused) return
+        autoSyncPaused = true
+        applyAvSync(false)
+    }
+
+    /** 只改这次会话的生效状态，不碰用户设置（手动开关和自动同步都走这里） */
+    @Synchronized
+    private fun applyAvSync(on: Boolean) {
+        if (avSyncOn.value == on) return
+        avSyncOn.value = on
+        sync.setEnabled(on && audio != null)
+        decoder.refreshTiming()
+    }
+
+    /**
+     * 自动同步的判定循环：每秒看一眼。开关打开着、又安静了 [AUTO_SYNC_IDLE_MS] 且有声音在放，
+     * 才把同步恢复回来；开关关着时什么也不做
+     */
+    private fun ensureAutoSyncLoop() {
+        if (autoSyncJob != null) return
+        autoSyncJob = scope.launch {
+            while (true) {
+                delay(1000)
+                if (!app.settings.value.avSync) {
+                    if (autoSyncPaused) {
+                        autoSyncPaused = false
+                        applyAvSync(false)
+                    }
+                    continue
+                }
+                if (!autoSyncPaused) continue
+                val hasAudio = audio?.isActive() == true
+                val idle = System.nanoTime() - lastActivityNs >= AUTO_SYNC_IDLE_MS * 1_000_000
+                if (idle && hasAudio && !background && audioOn.value) {
+                    autoSyncPaused = false
+                    applyAvSync(true)
+                    // 自己开的要让人知道：画面这时才真的等声音，不说一声会以为卡了
+                    Toast.makeText(app, R.string.av_sync_auto_on, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
     }
 
     /** 同步缓冲档位（毫秒，0 = 关闭）：声音至少多缓冲这么久，画面跟着后移，音画仍然对齐 */
@@ -1285,6 +1349,11 @@ class RemoteSession(
             }
         }
         if (tell) command { Commands.audio(it, true) }
+        // 声音开始播放：暂停状态复位，开关打开着的话同步就从这一刻起生效
+        autoSyncPaused = false
+        lastActivityNs = System.nanoTime()
+        applyAvSync(app.settings.value.avSync)
+        ensureAutoSyncLoop()
     }
 
     @Synchronized
@@ -1294,6 +1363,8 @@ class RemoteSession(
         audio = null
         audioToken = sync.reset()
         sync.setEnabled(false)
+        // 声音停了，暂停状态复位（开关本身不动，那是用户设置）
+        autoSyncPaused = false
         decoder.refreshTiming()
     }
 
@@ -1356,6 +1427,9 @@ class RemoteSession(
 
         /** 放大的手势停下来这么久才按新的大小要分辨率 */
         private const val ZOOM_SETTLE_MS = 400L
+
+        /** 有声音在放、又这么久没人操作，就自动开音画同步（一动就关） */
+        private const val AUTO_SYNC_IDLE_MS = 30_000L
 
         /**
          * 画面区尺寸停下来这么久才报给对方（见 [scheduleViewportChanged]）：

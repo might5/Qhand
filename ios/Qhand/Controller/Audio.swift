@@ -255,6 +255,14 @@ final class AudioPlayer {
         queue.async { self.decode(p) }
     }
 
+    /// 最近这么久之内解码出过 PCM，就算"有声音在放"：比一两个抖动缓冲周期长，静音时会自己变回 false
+    private static let activeWindowNs: Int64 = 300_000_000
+
+    /// 现在是不是真有声音在放。只看"音频通道开着"的话，对方一直静音也会算有声音，自动音画同步就白白开着
+    func isActive(now: Int64 = Clock.nowNs) -> Bool {
+        running && now - lastPcmNs <= Self.activeWindowNs
+    }
+
     func release() {
         running = false
         os_unfair_lock_lock(&lock)

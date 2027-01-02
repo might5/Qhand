@@ -27,7 +27,16 @@ class AudioPlayer(
 ) {
     private val queue = LinkedBlockingQueue<AudioPacket>(32)
     @Volatile private var running = true
+    /** 最近一次解码出 PCM 的时刻（判断"现在到底有没有声音在放"，见 [isActive]） */
+    @Volatile private var lastPcmNs = System.nanoTime()
     private val thread = Thread({ loop() }, "qhand-audio").apply { start() }
+
+    /**
+     * 现在是不是真有声音在放：最近 [ACTIVE_WINDOW_NS] 内解码出过 PCM。
+     * 只用"音频通道开着"判断的话，对方一直静音也会算有声音，自动音画同步就会白白开着
+     */
+    fun isActive(nowNs: Long = System.nanoTime()): Boolean =
+        running && nowNs - lastPcmNs <= ACTIVE_WINDOW_NS
 
     fun submit(p: AudioPacket) {
         if (!running) return
@@ -64,7 +73,6 @@ class AudioPlayer(
             var pcm = ShortArray(0)
             var written = 0L
             var lastClockNs = Long.MIN_VALUE
-            var lastPcmNs = System.nanoTime()
 
             fun drain() {
                 while (running) {
@@ -182,6 +190,9 @@ class AudioPlayer(
         private const val TAG = "qhand"
         const val RATE = 48_000
         private const val FRAME_BYTES = 4
+
+        /** 这么久之内解码出过 PCM 就算"在出声"：比一两个抖动缓冲周期长，静音时会自己变回 false */
+        private const val ACTIVE_WINDOW_NS = 300_000_000L
 
         /** Opus 解码器：csd-0 是 OpusHead，csd-1 / csd-2 是编码延迟和 seek 预滚（纳秒，本机字节序） */
         fun createDecoder(): MediaCodec {

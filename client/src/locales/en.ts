@@ -528,6 +528,7 @@ const en: Record<MsgKey, Msg> = {
   "session.soundOn": "Sound on",
   "session.soundOff": "Sound off",
   "session.avSyncOn": "Synced",
+  "session.avSyncAutoOn": "A/V sync turned on automatically",
   "session.micShort": "Mic",
   "session.avSync": "A/V sync",
   "session.avSyncHint": "Video waits for the sound. Good for watching videos, but input feels slower",

@@ -212,6 +212,7 @@
     <string name="play_audio_desc">连接后自动打开声音</string>
     <string name="av_sync">音画同步</string>
     <string name="av_sync_desc">看视频时让画面与声音对齐，会增加操作延迟；播放声音时生效</string>
+    <string name="av_sync_auto_on">已自动开启音画同步</string>
     <string name="av_buffer">同步缓冲</string>
     <string name="av_buffer_desc">声音多缓冲这么久，吸收网络抖动；画面跟着推后，音画仍对齐</string>
     <string name="av_buffer_off">关闭</string>

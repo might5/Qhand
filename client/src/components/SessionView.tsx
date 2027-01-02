@@ -263,6 +263,12 @@ export function SessionView({ s }: { s: RemoteSession }) {
     return () => clearTimeout(timer);
   }, [toast]);
 
+  // 自动把音画同步恢复回来时弹一条气泡（30 秒没操作、又确实有声音在放）
+  useEffect(() => {
+    s.onAutoSyncOn = () => setToast(t("session.avSyncAutoOn"));
+    return () => { s.onAutoSyncOn = null; };
+  }, [s]);
+
   // 第一次锁定鼠标时（自动模式里被控端隐藏光标、进入游戏模式）提示怎么放开：
   // 全屏时 Esc 发给了对方，指针也碰不到顶端叫出工具栏
   const pointerLocked = s.pointerLocked;
@@ -737,7 +743,7 @@ function syncHint(s: RemoteSession): string {
 function audioValue(s: RemoteSession, t: ReturnType<typeof useT>): string {
   if (!s.audioEnabled) return t("session.soundOff");
   const parts = [t("session.soundOn")];
-  if (s.avSync) parts.push(t("session.avSyncOn"));
+  if (s.syncActive) parts.push(t("session.avSyncOn"));
   if (s.micEnabled) parts.push(t("session.micShort"));
   return parts.join(" · ");
 }
