@@ -1223,6 +1223,7 @@ private fun TvConnDefaults(onBack: () -> Unit) {
         ) { dialog = "rate" }
         TvSettingRow(stringResource(R.string.quality_fps), stringResource(R.string.fps_value, s.fps)) { dialog = "fps" }
         TvSettingRow(stringResource(R.string.codec), codecSettingName(s.codec)) { dialog = "codec" }
+        TvSettingRow(stringResource(R.string.av_sync), if (s.avSync) onText else offText) { dialog = "avSync" }
         TvSettingRow(stringResource(R.string.fill_windows), if (s.fillWindows) onText else offText) { dialog = "fill" }
         TvSettingRow(stringResource(R.string.privacy_toggle), if (s.privacy) onText else offText) { dialog = "privacy" }
         TvSettingRow(stringResource(R.string.route_pref), routeName(s.route)) { dialog = "route" }
@@ -1288,6 +1289,19 @@ private fun TvConnDefaults(onBack: () -> Unit) {
                 },
             )
         }
+        "avSync" -> ChoiceDialog(
+            title = stringResource(R.string.av_sync),
+            options = listOf(false, true),
+            selected = s.avSync,
+            label = { on -> Text(if (on) onText else offText) },
+            onDismiss = { dialog = null },
+            onSelect = { on ->
+                dialog = null
+                // 只记进「连接默认」：每次连上由 RemoteSession 的 avSyncOn 按它摆好。
+                // 它同时是自动音画同步的总闸（开着才有一动就断、安静 30 秒再恢复）
+                app.updateSettings { it.copy(avSync = on) }
+            },
+        )
         "privacy" -> ChoiceDialog(
             title = stringResource(R.string.privacy_toggle),
             options = listOf(false, true),
