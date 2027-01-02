@@ -120,7 +120,6 @@ fun TvSession(
 ) {
     val ctx = LocalContext.current
     val video by session.videoSize.collectAsState()
-    val phase by session.phase.collectAsState()
     val displays by session.displays.collectAsState()
     val current by session.currentDisplay.collectAsState()
     val name by session.hostName.collectAsState()
@@ -134,7 +133,6 @@ fun TvSession(
     var menu by remember { mutableStateOf(false) }
     // 菜单里的页：主栏 / 各分类页（和手机端同一套 Page，见 PhoneSession）
     var page by remember { mutableStateOf(Page.MAIN) }
-    var hint by remember { mutableStateOf(true) }
     // 悬浮球的落点和手机端共用一份（同一台设备上换端接进来还在原处）
     val orbPrefs = remember { ctx.getSharedPreferences("orb", Context.MODE_PRIVATE) }
     var orbSide by rememberSaveable { mutableFloatStateOf(orbPrefs.getFloat("side", 1f)) }
@@ -201,13 +199,6 @@ fun TvSession(
         displays.firstOrNull { it.index == current }?.let { view.setRemoteSize(it.width, it.height) }
     }
     LaunchedEffect(settings.tvScale) { view.scaleMode = settings.tvScale }
-    LaunchedEffect(phase, video) {
-        if (phase == RemoteSession.Phase.Live && video != null) {
-            hint = true
-            delay(6000)
-            hint = false
-        }
-    }
     LaunchedEffect(toast) {
         if (toast != null) {
             delay(2500)
@@ -338,17 +329,6 @@ fun TvSession(
 
         if (settings.showStats) InfoBar(session, name, Modifier.align(Alignment.TopStart).padding(24.dp))
 
-        AnimatedVisibility(hint && !menu, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 40.dp)) {
-            Text(
-                stringResource(R.string.tv_session_hint),
-                color = Color.White,
-                fontSize = 18.sp,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(Color.Black.copy(alpha = 0.7f))
-                    .padding(horizontal = 24.dp, vertical = 12.dp),
-            )
-        }
         toast?.let {
             Text(
                 it,

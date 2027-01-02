@@ -601,7 +601,6 @@
     <string name="lan_addr_unreachable">地址没错，但没连上。确认那台设备上 Qhand 开着，并且和本机在同一个局域网。</string>
     <string name="tv_recent">最近连接</string>
     <string name="tv_recent_empty">连接过的设备会显示在这里</string>
-    <string name="tv_session_hint">按 确认键 打开菜单 · 返回键 断开 · 接上鼠标、键盘可直接操作</string>
     <string name="tv_sound">声音</string>
     <string name="tv_info">显示连接信息</string>
     <string name="tv_device_delete_hint">删除设备：在设备卡上长按确认键 / 按菜单键</string>
